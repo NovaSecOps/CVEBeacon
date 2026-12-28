@@ -47,8 +47,11 @@ vulncheck_api_key_env = "VULNCHECK_API_TOKEN"
 # vulncheck_api_key_file = "secrets/vulncheck-api-token"
 # Shodan CVEDB is a keyless CVE database; it sends only CPE names and CVE IDs.
 shodan_cvedb_enabled = false
-# Opt-in Shodan InternetDB host exposure lookups. Off by default.
+# Allow host exposure lookups for clients that opt in to InternetDB or your account.
 shodan_internetdb_enabled = false
+# Manual account lookups also need a private key file and separate client consent.
+shodan_account_enabled = false
+# shodan_api_key_file = "secrets/shodan-api-key"
 nvd_api_key_env = "NVD_API_KEY"
 # nvd_api_key_file = "secrets/nvd-api-key"
 minimum_request_interval = 6

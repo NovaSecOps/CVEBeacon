@@ -150,8 +150,11 @@ def _parser() -> argparse.ArgumentParser:
     web = commands.add_parser("web", help="manage saved web assets and host exposure")
     web_sub = web.add_subparsers(dest="web_command", required=True)
     exposure = web_sub.add_parser(
-        "exposure-lookup", help="run one opt-in Shodan InternetDB host lookup")
+        "exposure-lookup", help="run one approved Shodan host lookup")
     exposure.add_argument("--client", required=True, metavar="LABEL")
+    exposure.add_argument("--shodan-account", action="store_true",
+                          help="use your Shodan account instead of InternetDB (separate consent required)")
+    exposure.add_argument("--consent-at", help=argparse.SUPPRESS)
     exposure.add_argument("--actor", help="account to record in the audit log")
     serve = commands.add_parser("serve", help="serve the monitoring dashboard")
     serve.add_argument("--host", default="127.0.0.1")
@@ -1667,12 +1670,16 @@ def run(args: argparse.Namespace) -> int:
             from .web_assets import client_label
             summary = run_lookup(
                 config, client_label(args.client), actor=args.actor or "cli",
+                account=args.shodan_account, consent_at=args.consent_at,
             )
             print(
                 f"{summary.client}: {summary.status}; {summary.hosts} host(s), "
                 f"{summary.addresses} address(es), {summary.queried} queried, "
                 f"{summary.cached} cached, {summary.errors} error(s)"
             )
+            if summary.message:
+                skipped = max(0, summary.addresses - summary.queried - summary.cached)
+                print(f"{summary.message} {skipped} not queried.")
             if summary.status == "cancelled":
                 return 1
             return 4 if summary.status == "partial" else 0

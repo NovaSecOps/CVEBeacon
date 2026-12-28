@@ -1,4 +1,4 @@
-"""Opt-in Shodan InternetDB host exposure lookups for allowlisted web hosts.
+"""Opt-in Shodan host exposure lookups for allowlisted web hosts.
 
 The feature is off unless the operator enables ``sources.shodan_internetdb_enabled``
 and each client explicitly acknowledges the disclosure. It sends only public
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPSConnection
 import ipaddress
 import json
 import logging
@@ -18,9 +19,11 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import ssl
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, unquote, unquote_plus, urlencode
+from urllib.request import getproxies_environment, proxy_bypass_environment
 
 from .config import AppConfig, load_config
 from .errors import CVEBeaconError, ConfigurationError, SourceError
@@ -37,6 +40,15 @@ LOG = logging.getLogger("cvebeacon")
 
 SOURCE = "shodan-internetdb"
 DISCLOSURE_VERSION = "1"
+ACCOUNT_VERSION = "account-1"
+ACCOUNT_STOPS = {401: "key-refused", 403: "key-refused", 402: "plan-refused", 429: "limit-reached"}
+ACCOUNT_MESSAGES = {
+    "key-refused": "Shodan refused the key. Check the key in Sources.",
+    "plan-refused": "Your Shodan plan does not allow this lookup. Check your plan.",
+    "limit-reached": "Shodan limit reached. Try again later.",
+    "proxy-required": "Account lookups need a direct HTTPS connection. Check your proxy settings.",
+    "selection-limited": "Some hosts or addresses were skipped because the lookup reached its limit.",
+}
 DISCLOSURE_TEXT = (
     "The public IP addresses of this client's allowlisted web hosts are sent to "
     "internetdb.shodan.io (Shodan). Hostnames are resolved locally; client names and "
@@ -81,7 +93,7 @@ STATUSES = ("ok", "cancelled", "partial")
 RESULT_STATUSES = ("ok", "no-data", "error")
 RESULT_ERROR_CODES = frozenset({
     "request-failed", "invalid-response", "response-too-large",
-    "unsupported-encoding", "lookup-failed",
+    "unsupported-encoding", "lookup-failed", *ACCOUNT_MESSAGES,
 })
 CANCELLED_CODES = frozenset({
     "cancelled", "switched-off", "authorisation-changed",
@@ -167,14 +179,16 @@ class LookupSummary:
     truncated_hosts: int
     truncated_addresses: int
     status: str = "ok"
+    message: str = ""
 
 
 def exposure_directory(config: AppConfig) -> Path:
     return config.database_path.parent / EXPOSURE_DIRECTORY
 
 
-def state_path(config: AppConfig, client: str) -> Path:
-    return exposure_directory(config) / f"{client_key(client)}.json"
+def state_path(config: AppConfig, client: str, *, account=False) -> Path:
+    suffix = ".account.json" if account else ".json"
+    return exposure_directory(config) / (client_key(client) + suffix)
 
 
 def restore_generation_path(config: AppConfig) -> Path:
@@ -316,7 +330,25 @@ def _wire_size(item: dict) -> int:
     return len(data)
 
 
-def _valid_result(item) -> bool:
+def _seen_date(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9:.+-]+Z?)?", value):
+        try:
+            return datetime.fromisoformat(value).date().isoformat()
+        except ValueError:
+            pass
+    return None
+
+
+def _valid_result(item, *, account=False) -> bool:
+    if account and isinstance(item, dict) and item.get("status") == "ok":
+        item = item.copy()
+        if "last_update" in item:
+            seen = item.pop("last_update")
+            if not seen or seen != _seen_date(seen):
+                return False
+        for field in ("hostnames", "tags", "vulns"):
+            if field in item and item[field] is None:
+                item[field] = []
     if not isinstance(item, dict) or set(item) != _RESULT_KEYS:
         return False
     if _canonical_public_ip(item["ip"]) is None or not _aware_timestamp(item["queried_at"]):
@@ -352,7 +384,7 @@ def _valid_host(item) -> bool:
             and all(_canonical_public_ip(address) is not None for address in item["addresses"]))
 
 
-def _valid_state(document: dict, client: str) -> bool:
+def _valid_state(document: dict, client: str, *, account=False) -> bool:
     keys = set(document)
     if not _STATE_REQUIRED <= keys or keys - (_STATE_REQUIRED | _STATE_OPTIONAL | _LEGACY_STATE_KEYS):
         return False
@@ -364,7 +396,7 @@ def _valid_state(document: dict, client: str) -> bool:
     if (not isinstance(hosts, list) or len(hosts) > MAX_HOSTS
             or not all(_valid_host(item) for item in hosts)
             or not isinstance(results, list) or len(results) > MAX_ADDRESSES
-            or not all(_valid_result(item) for item in results)):
+            or not all(_valid_result(item, account=account) for item in results)):
         return False
     host_names = [host["host"].casefold() for host in hosts]
     addresses = {address for host in hosts for address in host["addresses"]}
@@ -401,8 +433,8 @@ def _valid_state(document: dict, client: str) -> bool:
     return True
 
 
-def read_state(config: AppConfig, client: str) -> dict:
-    path = state_path(config, client)
+def read_state(config: AppConfig, client: str, *, account=False) -> dict:
+    path = state_path(config, client, account=account)
     try:
         data = read_bytes(path, EXPOSURE_FILE_LIMIT)
     except FileNotFoundError:
@@ -414,7 +446,7 @@ def read_state(config: AppConfig, client: str) -> dict:
     except (ValueError, CVEBeaconError) as exc:
         raise ConfigurationError("The saved Shodan exposure state could not be read") from exc
     try:
-        valid = _valid_state(document, client)
+        valid = _valid_state(document, client, account=account)
     except (TypeError, ValueError, CVEBeaconError):
         valid = False
     if not valid:
@@ -426,8 +458,8 @@ def read_state(config: AppConfig, client: str) -> dict:
     return document
 
 
-def _write_state(config: AppConfig, client: str, document: dict) -> None:
-    path = state_path(config, client)
+def _write_state(config: AppConfig, client: str, document: dict, *, account=False) -> None:
+    path = state_path(config, client, account=account)
     private_directory(path.parent, owner_only=True)
     data = json.dumps(
         document, ensure_ascii=False, allow_nan=False, sort_keys=True,
@@ -466,7 +498,16 @@ def consent_for(config: AppConfig, client: str, *, users: UserStore | None = Non
     return store.exposure_consent(client_key(client))
 
 
-def consent_active(config: AppConfig, client: str, *, users: UserStore | None = None) -> bool:
+def account_consent_stamp(config: AppConfig, client: str) -> str:
+    """Pin each manual run to one approval, even across a queue or a slow request."""
+    row = consent_for(config, client)
+    if not row or not row["at"] or row["disclosure_version"] != ACCOUNT_VERSION:
+        raise ExposureError("consent-required", "This client has not approved Shodan account lookups.")
+    return row["at"]
+
+
+def consent_active(config: AppConfig, client: str, *, users: UserStore | None = None,
+                   account=False, consent_at=None) -> bool:
     row = consent_for(config, client, users=users)
     try:
         generation = restore_generation(config)
@@ -476,7 +517,8 @@ def consent_active(config: AppConfig, client: str, *, users: UserStore | None = 
         generation
         and row
         and row["enabled"]
-        and row["disclosure_version"] == DISCLOSURE_VERSION
+        and row["disclosure_version"] == (ACCOUNT_VERSION if account else DISCLOSURE_VERSION)
+        and (consent_at is None or row["at"] == consent_at)
         and row["generation"] == generation
         and client_key(row["client"]) == client_key(client)
     )
@@ -490,6 +532,15 @@ def live_global_enabled(config: AppConfig) -> bool:
         return False
 
 
+def account_available(config: AppConfig) -> bool:
+    try:
+        live = load_config(config.config_path)
+        return bool(live.sources.shodan_internetdb_enabled and live.sources.shodan_account_enabled
+                    and live.shodan_api_key())
+    except (CVEBeaconError, OSError, ValueError):
+        return False
+
+
 def is_enabled(config: AppConfig, client: str) -> bool:
     if not config.sources.shodan_internetdb_enabled or not live_global_enabled(config):
         return False
@@ -499,19 +550,22 @@ def is_enabled(config: AppConfig, client: str) -> bool:
         return False
 
 
-def require_enabled(config: AppConfig, client: str, *, users: UserStore | None = None) -> UserStore:
+def require_enabled(config: AppConfig, client: str, *, users: UserStore | None = None,
+                    account=False, consent_at=None) -> UserStore:
     """Refuse a lookup unless the live operator switch and consent allow it."""
     store = users or _users(config)
     _require_accounts(store)
     if not live_global_enabled(config):
         raise ExposureError(
             "operator-disabled",
-            "Shodan InternetDB host lookups are disabled by the operator",
+            "Shodan host lookups are disabled by the operator",
         )
-    if not consent_active(config, client, users=store):
+    if account and not account_available(config):
+        raise ExposureError("account-disabled", "Check the Shodan account switch and key in Sources.")
+    if not consent_active(config, client, users=store, account=account, consent_at=consent_at):
         raise ExposureError(
             "consent-required",
-            "Shodan InternetDB host lookups are not enabled for this client",
+            "This client has not approved this host lookup source.",
         )
     return store
 
@@ -561,14 +615,16 @@ def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
             if not live_global_enabled(config):
                 raise ExposureError(
                     "operator-disabled",
-                    "Shodan InternetDB host lookups are disabled by the operator",
+                    "Shodan host lookups are disabled by the operator",
                 )
             if not acknowledged:
                 raise ExposureError(
                     "acknowledgement-required",
                     "Acknowledge the host lookup disclosure before enabling this client",
                 )
-            if submitted != DISCLOSURE_VERSION:
+            if submitted == ACCOUNT_VERSION and not account_available(config):
+                raise ExposureError("account-disabled", "Check the Shodan account switch and key in Sources.")
+            if submitted not in (DISCLOSURE_VERSION, ACCOUNT_VERSION):
                 raise ExposureError(
                     "stale-disclosure",
                     "Review the current host lookup disclosure and acknowledge it again",
@@ -588,12 +644,12 @@ def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
             enabled
             and current
             and current["enabled"]
-            and current["disclosure_version"] == DISCLOSURE_VERSION
+            and current["disclosure_version"] == submitted
             and current["generation"] == generation
         ):
             return current
         stamp = _utc(now).isoformat()
-        version = DISCLOSURE_VERSION if enabled else (
+        version = submitted if enabled else (
             current["disclosure_version"] if current else DISCLOSURE_VERSION
         )
         return users.set_exposure_consent(
@@ -824,6 +880,82 @@ def fetch(http, ip: str, *, before_attempt=None, counter: list[int] | None = Non
         raise _LookupFailure(code) from exc
 
 
+def _echoes_key(value, key):
+    if isinstance(value, dict):
+        return any(_echoes_key(k, key) or _echoes_key(v, key) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_echoes_key(v, key) for v in value)
+    return isinstance(value, str) and (key in value or key in unquote(value) or key in unquote_plus(value))
+
+
+def _account_fetch(config, ip, key, before_attempt, counter):
+    """Keep the secret request target out of URL logs and transport diagnostics."""
+    host = "api.shodan.io"
+    proxies = getproxies_environment()
+    if (proxies.get("https") or proxies.get("all")) and not proxy_bypass_environment(host, proxies):
+        raise _LookupFailure("proxy-required")
+    empty = dict(ports=[], cpes=[], hostnames=[], tags=[], vulns=[], detail="")
+    failure = "request-failed"
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_default_certs()
+        connection = HTTPSConnection(host, timeout=config.http.connect_timeout, context=context)
+        connection.set_debuglevel(0)
+        try:
+            target = f"/shodan/host/{ip}?" + urlencode({"key": key, "minify": "true"})
+            before_attempt(connection.connect)
+            connection.sock.settimeout(config.http.read_timeout)
+            counter[0] += 1
+            connection.request("GET", target, headers=REQUEST_HEADERS)
+            with connection.getresponse() as response:
+                if response.status == 404:
+                    return dict(empty, status="no-data")
+                if response.status != 200:
+                    raise _LookupFailure(ACCOUNT_STOPS.get(response.status, failure))
+                if response.getheader("Content-Encoding", "identity").lower() != "identity":
+                    raise _LookupFailure("unsupported-encoding")
+                if response.length is None and not response.chunked:
+                    raise _LookupFailure(failure)
+                body = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise _LookupFailure("response-too-large")
+                if response.length:
+                    raise _LookupFailure(failure)
+        finally:
+            connection.close()
+        failure = "invalid-response"
+        data = decode_json(body, max_items=MAX_RESPONSE_ITEMS)
+        # Check the whole wire body and JSON escapes, including unused fields.
+        if (_echoes_key(body.decode("utf-8"), key) or _echoes_key(data, key)
+                or not isinstance(data, dict) or data.get("ip_str") != ip
+                or ("ip" in data and (type(data["ip"]) is not int
+                                      or data["ip"] != int(ipaddress.ip_address(ip))))):
+            raise _LookupFailure(failure)
+        ports = _bounded_list(data, "ports", MAX_PORTS, lambda p: type(p) is int and 1 <= p <= 65535)
+        result = dict(empty, status="ok", ports=sorted(ports))
+        if seen := _seen_date(data.get("last_update")):
+            result["last_update"] = seen
+        for name, limit, validator in (
+            ("hostnames", MAX_HOSTNAMES, lambda v: _valid_text(v, 253)),
+            ("tags", MAX_TAGS, lambda v: _valid_text(v, 64)),
+            ("vulns", MAX_VULNS, _valid_vuln),
+        ):
+            value = data.get(name)
+            if name == "vulns" and isinstance(value, (list, dict)) and len(value) <= limit:
+                value = [v for v in value if not (isinstance(v, str) and v.startswith("!"))]
+            try:
+                result[name] = _bounded_list({name: value}, name, limit, validator)
+            except SourceError:
+                result[name] = None
+        return result
+    except (_LookupFailure, _Cancelled):
+        raise
+    except Exception:
+        pass
+    # Do not chain an exception containing request or response bytes.
+    raise _LookupFailure(failure)
+
+
 def _fresh(value: str, now: datetime) -> bool:
     try:
         moment = datetime.fromisoformat(value)
@@ -880,6 +1012,8 @@ def _guard(
     *,
     host: str | None = None,
     address: str | None = None,
+    account_key=None,
+    consent_at=None,
 ) -> None:
     """Fail closed unless every live authorisation still permits this dispatch."""
     try:
@@ -890,7 +1024,14 @@ def _guard(
             raise _Cancelled("authorisation-changed")
         if state_path(live, client).resolve() != state_path(config, client).resolve():
             raise _Cancelled("authorisation-changed")
-        if not consent_active(config, client, users=users):
+        if account_key is not None and (
+            not live.sources.shodan_account_enabled
+            or live.sources.shodan_api_key_file != config.sources.shodan_api_key_file
+            or live.shodan_api_key() != account_key
+        ):
+            raise _Cancelled("authorisation-changed")
+        if not consent_active(config, client, users=users, account=account_key is not None,
+                              consent_at=consent_at):
             raise _Cancelled("switched-off")
         _, revision = read_allowlist(_allowlist_path(config, client), client)
         if revision != snapshot.revision:
@@ -958,12 +1099,19 @@ def _merge_fresh_cache(
 
 def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                now: datetime | None = None, actor: str = "web-detect",
+               account=False, consent_at=None,
                monotonic=time.monotonic,
                sleep=time.sleep) -> LookupSummary:
     """Resolve, filter, cache and query the allowlisted hosts for one client."""
-    users = require_enabled(config, client)
+    if account and consent_at is None:
+        consent_at = account_consent_stamp(config, client)
+    users = require_enabled(config, client, account=account, consent_at=consent_at)
+    version = ACCOUNT_VERSION if account else DISCLOSURE_VERSION
+    account_key = config.shodan_api_key() if account else None
+    if account and not account_key:
+        raise ExposureError("account-disabled", "Check the Shodan account key in Sources.")
     try:
-        document = read_state(config, client)
+        document = read_state(config, client, account=account)
     except ConfigurationError:
         # Corrupt cached results must never block a fresh permitted run.
         document = default_state(client)
@@ -977,34 +1125,42 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
     _audit_row(config, "shodan_exposure_run_start", actor, {
         "key": client_key(client),
         "hosts": len(hosts),
-        "disclosure": DISCLOSURE_VERSION,
+        "disclosure": version,
         "status": "started",
     }, users=users, required=True)
 
     resolve = resolver or resolve_addresses
     pacer = _Pacer(PACE_SECONDS, monotonic=monotonic, sleep=sleep)
+    if account:
+        pacer.started()  # Leave a gap after a previous job released the shared lock.
     host_rows, unique, seen = [], [], set()
     address_hosts: dict[str, list[str]] = {}
     truncated_addresses = 0
     status = "ok"
     results, queried, cached, errors = [], 0, 0, 0
     codes: set[str] = set()
+    stop_code = ""
     previous = {item["ip"]: item for item in document["results"]}
 
     def guard(host=None, address=None):
+        authority = {"account_key": account_key, "consent_at": consent_at} if account else {}
         _guard(
             config, client, users, snapshot, address_hosts, clock,
-            host=host, address=address,
+            host=host, address=address, **authority,
         )
 
     def before_attempt(ip: str):
-        def check() -> None:
+        def check(connect=None) -> None:
             # Check before waiting so a switched-off run stops at once, and
             # again after the wait so no request is sent after it changed.
             # The start is recorded only after the final check, just before
             # dispatch, so a slow check cannot shorten the next interval.
             guard(address=ip)
             pacer.wait()
+            if connect is not None:
+                guard(address=ip)
+                pacer.started()
+                connect()
             _clear_cookies(client_http)
             guard(address=ip)
             pacer.started()
@@ -1048,6 +1204,9 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                         seen.add(address)
                         unique.append(address)
 
+            if account and (truncated_hosts or truncated_addresses):
+                errors += 1
+                codes.add("selection-limited")
             for ip in unique:
                 guard(address=ip)
                 old = previous.get(ip)
@@ -1056,7 +1215,7 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                     results.append(old)
                     cached += 1
                     continue
-                if client_http is None:
+                if not account and client_http is None:
                     if owned:
                         client_http = HttpClient(
                             replace(
@@ -1070,16 +1229,17 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                         client_http = http
                 attempts = [0]
                 try:
-                    result = fetch(
-                        client_http, ip,
-                        before_attempt=before_attempt(ip),
-                        counter=attempts,
-                    )
+                    if account:
+                        result = _account_fetch(config, ip, account_key, before_attempt(ip), attempts)
+                    else:
+                        result = fetch(client_http, ip, before_attempt=before_attempt(ip), counter=attempts)
                 except _Cancelled:
                     raise
                 except _LookupFailure as exc:
                     errors += 1
                     codes.add(exc.code)
+                    if account and exc.code in ACCOUNT_MESSAGES:
+                        stop_code = exc.code
                     result = {"status": "error", "ports": [], "cpes": [], "hostnames": [],
                               "tags": [], "vulns": [], "detail": exc.code}
                 except Exception:
@@ -1091,10 +1251,10 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                     if attempts[0]:
                         queried += 1
                 if isinstance(result, dict):
-                    result.update(ip=ip, queried_at=moment.isoformat())
+                    result.update(ip=ip, queried_at=(clock() if account else moment).isoformat())
                 else:
                     result = {"ip": ip, "queried_at": moment.isoformat()}
-                if not _valid_result(result):
+                if not _valid_result(result, account=account):
                     try:
                         oversized = _wire_size(result) > MAX_RESULT_BYTES
                     except (KeyError, TypeError, ValueError):
@@ -1108,6 +1268,8 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                         "ip": ip, "queried_at": moment.isoformat(),
                     }
                 results.append(result)
+                if stop_code:
+                    break
         finally:
             if owned and client_http is not None:
                 client_http.close()
@@ -1131,7 +1293,7 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         if status == "cancelled":
             last_error = next(iter(codes), "switched-off")
         elif errors:
-            last_error = sorted(codes)[0] if codes else "lookup-failed"
+            last_error = stop_code or (sorted(codes)[0] if codes else "lookup-failed")
         document.update(
             client=client,
             hosts=host_rows,
@@ -1144,7 +1306,7 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         publication_error: BaseException | None = None
         try:
             try:
-                _write_state(config, client, document)
+                _write_state(config, client, document, account=account)
             except (CVEBeaconError, OSError, ValueError, TypeError):
                 storage_failed = True
                 errors += 1
@@ -1163,6 +1325,7 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                 cached=cached, results=sum(item["status"] == "ok" for item in results),
                 errors=errors, truncated_hosts=truncated_hosts,
                 truncated_addresses=truncated_addresses, status=status,
+                message=ACCOUNT_MESSAGES.get(last_error, ""),
             )
             try:
                 _audit_row(config, "shodan_exposure_run", actor, {
@@ -1175,7 +1338,7 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                     "results": summary.results,
                     "errors": summary.errors,
                     "codes": sorted(codes),
-                    "disclosure": DISCLOSURE_VERSION,
+                    "disclosure": version,
                 }, users=users, required=True)
             except (CVEBeaconError, OSError, ValueError, TypeError) as exc:
                 raise ExposureError(

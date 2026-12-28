@@ -18,6 +18,14 @@ from your installed version through each later row, working up the table.
 Plan changes now. Follow the upgrade steps below before editing files.
 Skip the “Going back” sections unless you are returning to an older release.
 
+**Shodan host lookups after 0.9.0.** Existing InternetDB approvals stay
+keyless. [Account lookups](USER_GUIDE.md#optional-shodan-host-exposure) start
+off and need separate approval. To return to 0.9.0, disable account lookups
+for each client first. Stop writers and keep a private copy of the key.
+Use the matching 0.9.0 configuration and backup. Leave out
+`shodan_account_enabled`, `shodan_api_key_file` and `*.account.json` files.
+Review and approve InternetDB again after a restore.
+
 | Installed version | Start here |
 | --- | --- |
 | 0.8.x | [Client lists, CVE evidence and alert text](#upgrading-from-08x-to-090) |

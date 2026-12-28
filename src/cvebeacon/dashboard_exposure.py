@@ -1,4 +1,4 @@
-"""Dashboard controls and private results for opt-in Shodan InternetDB lookups."""
+"""Dashboard controls and private results for opt-in Shodan lookups."""
 
 from __future__ import annotations
 
@@ -19,12 +19,13 @@ from .errors import CVEBeaconError, ConfigurationError
 from .watch.store import WatchStore
 
 RESULT_MESSAGES = {
-    "enabled": "Shodan InternetDB host lookups are enabled for this client.",
-    "disabled": "Shodan InternetDB host lookups are disabled for this client.",
+    "enabled": "Host lookups are enabled for this client.",
+    "disabled": "Host lookups are disabled for this client.",
     "started": "The host lookup was started in the background.",
 }
 ERROR_MESSAGES = {
-    "operator-disabled": "Shodan InternetDB host lookups are disabled by the operator.",
+    "operator-disabled": "Host lookups are disabled by the operator.",
+    "account-disabled": "Check the Shodan account switch and key in Sources.",
     "acknowledgement-required": (
         "Acknowledge the host lookup disclosure before enabling this client."
     ),
@@ -35,7 +36,7 @@ ERROR_MESSAGES = {
         "A restore or another consent change is in progress. Try again."
     ),
     "consent-required": (
-        "Shodan InternetDB host lookups are not enabled for this client."
+        "This client has not approved this host lookup source. Review the disclosure."
     ),
     "accounts-required": (
         "Host lookups require the dashboard account store and an enabled account."
@@ -119,15 +120,6 @@ def create_blueprint(config):
         if "view" not in g.permissions:
             abort(403)
         global_enabled = shodan_internetdb.live_global_enabled(config)
-        state = shodan_internetdb.default_state(client)
-        state_error = None
-        try:
-            state = shodan_internetdb.read_state(config, client)
-        except (CVEBeaconError, OSError, ValueError):
-            state_error = (
-                "The saved exposure state could not be read; stored results unreadable. "
-                "Check the private files."
-            )
         accounts_available = False
         accounts_error = None
         consent = None
@@ -153,13 +145,23 @@ def create_blueprint(config):
                 "The dashboard account store is unavailable; host lookup consent "
                 "cannot be read or changed."
             )
+        account = bool(consent and consent["disclosure_version"] == shodan_internetdb.ACCOUNT_VERSION)
         enabled = bool(
             consent
             and consent["enabled"]
             and generation is not None
-            and consent["disclosure_version"] == shodan_internetdb.DISCLOSURE_VERSION
+            and (account or consent["disclosure_version"] == shodan_internetdb.DISCLOSURE_VERSION)
             and consent["generation"] == generation
         )
+        state_error = None
+        try:
+            state = shodan_internetdb.read_state(config, client, account=account)
+        except (CVEBeaconError, OSError, ValueError):
+            state = shodan_internetdb.default_state(client)
+            state_error = (
+                "The saved exposure state could not be read; stored results unreadable. "
+                "Check the private files."
+            )
         results = {item["ip"]: item for item in state["results"]}
         groups = [
             {"host": row["host"], "addresses": [
@@ -168,7 +170,7 @@ def create_blueprint(config):
             for row in state["hosts"]
         ]
         cve_ids = {
-            cve for item in state["results"] for cve in item["vulns"]
+            cve for item in state["results"] for cve in (item["vulns"] or [])
         }
         history_unavailable = False
         try:
@@ -181,6 +183,10 @@ def create_blueprint(config):
             client=client,
             key=key,
             global_enabled=global_enabled,
+            account=account,
+            account_available=global_enabled and shodan_internetdb.account_available(config),
+            account_version=shodan_internetdb.ACCOUNT_VERSION,
+            stop_message=shodan_internetdb.ACCOUNT_MESSAGES.get(state["last_error"]),
             accounts_available=accounts_available,
             accounts_error=accounts_error,
             consent=consent,
@@ -216,9 +222,14 @@ def create_blueprint(config):
             return render(client, key=key, notice=notice)
         action = _text(request.form, "action", required=True)
         try:
-            if action == "enable":
+            account = action in ("enable-account", "run-account")
+            if action in ("enable", "enable-account"):
                 version = _text(request.form, "disclosure_version", required=True, limit=16)
-                if _text(request.form, "acknowledge", limit=8) != "yes":
+                expected = shodan_internetdb.ACCOUNT_VERSION if account else shodan_internetdb.DISCLOSURE_VERSION
+                if version != expected:
+                    raise shodan_internetdb.ExposureError("stale-disclosure", ERROR_MESSAGES["stale-disclosure"])
+                field = "acknowledge_account" if account else "acknowledge"
+                if _text(request.form, field, limit=8) != "yes":
                     raise shodan_internetdb.ExposureError(
                         "acknowledgement-required",
                         "Acknowledge the host lookup disclosure before enabling this client",
@@ -231,14 +242,15 @@ def create_blueprint(config):
             if action == "disable":
                 shodan_internetdb.set_enabled(config, client, False, actor=g.user.username)
                 return redirect(url_for(".index", key=key, result="disabled"), code=303)
-            if action == "run":
-                shodan_internetdb.require_enabled(config, client)
+            if action in ("run", "run-account"):
+                stamp = shodan_internetdb.account_consent_stamp(config, client) if account else None
+                shodan_internetdb.require_enabled(config, client, account=account, consent_at=stamp)
                 manager = current_app.extensions.get("dashboard_jobs")
                 if manager is None:
                     raise CVEBeaconError("The dashboard job manager is unavailable.")
                 argv = build_command(
                     config, EXPOSURE_LOOKUP_OPERATION, client=client,
-                    actor=g.user.username,
+                    actor=g.user.username, account_consent=stamp,
                 )
                 job = manager.submit(
                     EXPOSURE_LOOKUP_OPERATION, started_by=g.user.username,

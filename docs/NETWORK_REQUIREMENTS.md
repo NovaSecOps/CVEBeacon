@@ -55,6 +55,19 @@ or local paths. Shodan describes keyless CVEDB access as free for
 non-commercial use; check Shodan's and VulnCheck's terms of use for your use
 case. See [source limits](SOURCES.md).
 
+## Optional host exposure lookups
+
+Both sources are off by default. Each client must approve the chosen source.
+The local resolver sees the client's approved web hostnames. InternetDB gets
+only public IP addresses at `internetdb.shodan.io`. Manual account lookups
+send a public IP address and the configured key to `api.shodan.io` over HTTPS.
+Neither source receives names or inventory.
+
+Account requests need direct HTTPS access. A configured HTTPS proxy blocks
+them unless the destination is exempt. The key is part of the encrypted
+request URL. Protect logs on systems that inspect TLS traffic.
+See [host exposure](USER_GUIDE.md#optional-shodan-host-exposure).
+
 ## Optional update checks
 
 `cvebeacon update check` makes one anonymous HTTPS request to `api.github.com`;

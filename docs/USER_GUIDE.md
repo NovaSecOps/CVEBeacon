@@ -428,18 +428,30 @@ finish, run the displayed restore command again. See
 
 ### Optional Shodan host exposure
 
-Host exposure lookups are off by default and need two explicit switches.
+Host exposure lookups are off by default.
 An account with `view` and `edit_sources` can enable
 `sources.shodan_internetdb_enabled` under **Configuration → Sources**.
 The client page then links to **Host exposure** if the client has an allowlist.
 An account with `view` and `manage_web_assets` can enable lookups for that
 client after acknowledging the current disclosure.
 
-The disclosure states that the public IP addresses of the client's allowlisted
+**InternetDB** needs no key. The public IP addresses of the client's allowlisted
 web hosts are sent to internetdb.shodan.io (Shodan). Hostnames are resolved
 locally; client names and inventory are never sent. Shodan returns open ports,
 product CPEs, tags and CVE IDs it has recorded for each IP. Check
 [Shodan's terms of use](https://www.shodan.io/terms) for your use case.
+
+**Your Shodan account** is a separate choice. Check that your Shodan plan allows this use.
+In **Configuration → Sources**, keep host exposure on, turn on
+`shodan_account_enabled` and set `shodan_api_key_file` to an owner-only file.
+Use **New secret value** to save the key. Never put it in the path field.
+Environment variables can appear in process listings, so this key uses a file only.
+
+On **Host exposure**, read and accept the account disclosure. This replaces
+InternetDB approval for that client. Choose **Run lookup with your Shodan account**
+each time. Only public IP addresses and the key go to `api.shodan.io`. No names
+are sent. The lookup uses the key's account. CVEBeacon does not check your
+plan or estimate credits. To go back, disable lookups and approve InternetDB again.
 
 Lookups use only the client's currently attested web allowlist and send only
 public unicast addresses. Private, loopback, link-local, multicast, reserved,
@@ -447,8 +459,8 @@ carrier-grade NAT, documentation and unique-local addresses are refused, as are
 scoped IPv6 literals, Teredo, NAT64, IPv4-mapped and IPv4-compatible forms,
 site-local space and 6to4 addresses embedding a nonpublic IPv4 address. A run
 checks at most 32 hosts and 64 addresses, with at most four addresses per host,
-retries each address at most once, starts at most one request per second, and
-caches each address for 24 hours.
+starts at most one request per second and caches successful answers and
+missing records for 24 hours per source. Only InternetDB retries a request, at most once.
 Each request uses the normal HTTP client connect and read timeouts; there is no
 separate run deadline. With up to 64 addresses at one request per second, a full
 run usually takes about a minute or more.
@@ -457,7 +469,7 @@ Shodan data can be weeks old and is not verified. Only public addresses of
 allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
 hosting show the provider's servers, not yours.
 
-**Run lookup now** starts a background job and returns at once; the page shows
+Starting a lookup creates a background job. The page shows
 **Lookup running** while it is queued or running and the stored result with its
 time afterwards. Only one lookup per client can be active. The same lookup can
 be started from the command line with:
@@ -466,7 +478,8 @@ be started from the command line with:
 cvebeacon --config CONFIG web exposure-lookup --client=CLIENT
 ```
 
-It can also run after a successful web detection run for clients that opted in.
+Add `--shodan-account` for an approved account lookup. A different approval
+stops the command before any lookup. Only InternetDB can run after web detection.
 Normal inventory scans do not run host lookups.
 
 Consent is stored in the dashboard account database, in the same transaction as
@@ -479,12 +492,22 @@ if the restore fails or rolls back, and the page asks you to review the
 disclosure and consent again. Turning either off, or changing the
 disclosure version, stops the run
 before the next request with status `cancelled` (shown as "stopped: switched
-off"). Turning the operator switch off hides the per-client control, stops
+off"). Turning the operator switch off stops
 scheduled lookups even if clients remain opted in, and leaves the stored results
-and last-run time visible. Shodan documents `200` and `422` responses; a `404`
-is treated locally as "no data". The results page shows open ports, CPEs, tags
-and CVE IDs labelled "Reported by Shodan InternetDB; unverified". The results
-are informational: they never create inventory rows, findings or alerts.
+and last-run time visible. A 404 means Shodan has no record for that address.
+Both sources show ports, tags, hostnames and CVE IDs. Only InternetDB shows
+CPEs. CVE IDs link to the local CVE page when available. Account results can
+also show **Last seen by Shodan**, the date Shodan last observed the address.
+The lookup time tells you when CVEBeacon received the result. **Not supplied**
+means a field was missing or unusable. **None reported** means the list was
+empty after excluding IDs marked as not vulnerable. Neither confirms that a
+host is safe. Results are unverified and never enter inventory, findings,
+alerts or exports.
+
+For account lookups, a refused key
+(401 or 403), plan restriction (402) or limit (429) stops the run. Finished
+rows keep their times. **Not queried** marks skipped addresses. Check the
+message before starting another run. There is no switch to InternetDB.
 Enabling, disabling and each run are recorded in the chained audit log with the
 client, actor, time, disclosure version and counts, including the number of
 addresses actually queried, never with IP addresses or hostnames. A run-start

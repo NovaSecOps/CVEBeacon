@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .errors import ConfigurationError
+from .errors import ConfigurationError, CVEBeaconError
 from .release_repository import valid_repository
 from .watch.catalog import DEFAULT_LANGUAGE, canonical_language
 from .watch.channels import ChannelConfig, parse_channels, validate_rule_channels
@@ -158,6 +158,8 @@ class SourceConfig:
     vulncheck_api_key_file: Path | None = None
     shodan_cvedb_enabled: bool = False
     shodan_internetdb_enabled: bool = False
+    shodan_account_enabled: bool = False
+    shodan_api_key_file: Path | None = None
     nvd_api_key_env: str = "NVD_API_KEY"
     nvd_api_key_file: Path | None = None
     minimum_request_interval: float = 6.0
@@ -320,6 +322,18 @@ class AppConfig:
     def vulncheck_active(self) -> bool:
         """Whether the effective scan and display state has a usable token."""
         return bool(self.sources.vulncheck_enabled and self.vulncheck_api_key())
+
+    def shodan_api_key(self) -> str | None:
+        # A child process's environment can be visible in process listings.
+        from .web_inventory import read_bytes
+        path = self.sources.shodan_api_key_file
+        if path is None:
+            return None
+        try:
+            key = read_bytes(path, 16 * 1024).decode("utf-8").strip()
+        except (CVEBeaconError, OSError, ValueError):
+            return None
+        return key if key and key.isprintable() else None
 
     def cvedb_active(self) -> bool:
         return bool(self.sources.shodan_cvedb_enabled)
@@ -653,6 +667,9 @@ def load_config(
             shodan_internetdb_enabled=_boolean(
                 source_data, "shodan_internetdb_enabled", False,
                 "sources.shodan_internetdb_enabled"),
+            shodan_account_enabled=_boolean(
+                source_data, "shodan_account_enabled", False, "sources.shodan_account_enabled"),
+            shodan_api_key_file=secret_file("shodan_api_key_file"),
             nvd_api_key_env=nvd_api_key_env.strip(),
             nvd_api_key_file=nvd_api_key_file,
             minimum_request_interval=_positive_number(

@@ -275,7 +275,7 @@ SECTIONS = {
 RULE_FIELDS = defaults(Rule)
 MAPPING_FIELDS = dict.fromkeys(("vendor", "product", "cpe"))
 BOOLEAN_FIELDS = {"managed", "web_snapshots", "enabled", "secure_cookie", "allow_insecure", "notify_reported",
-                  "compress", "inventory_auto_remove", "shodan_internetdb_enabled"}
+                  "compress", "inventory_auto_remove", "shodan_internetdb_enabled", "shodan_account_enabled"}
 NUMBER_FIELDS = {"port", "max_items", "priority", "min_interval_seconds", "timeout_seconds",
                  "connect_timeout", "read_timeout", "retries", "backoff_seconds", "header_row",
                  "minimum_request_interval", "backfill_days", "overlap_minutes",
@@ -310,6 +310,7 @@ _SESSION_SAFE_TABLES = {
     "sources": {"osv_enabled", "nvd_enabled", "cve_enabled", "euvd_enabled", "cisa_kev_enabled",
                 "eu_kev_enabled", "epss_enabled", "vulncheck_enabled", "vulncheck_api_key_env",
                 "vulncheck_api_key_file", "shodan_cvedb_enabled", "shodan_internetdb_enabled",
+                "shodan_account_enabled", "shodan_api_key_file",
                 "nvd_api_key_env", "nvd_api_key_file", "minimum_request_interval"},
     "inventory": {"path", "format", "worksheet", "header_row", "records_path", "delimiter", "encoding", "web_snapshots", "managed"},
     "web": {"inventory_sync", "removal_grace_days", "inventory_auto_remove"},
@@ -1006,6 +1007,10 @@ def source_effective_states(config):
         ),
         "vulncheck_env": sources.vulncheck_api_key_env,
         "shodan_cvedb": "on" if sources.shodan_cvedb_enabled else "off: disabled",
+        "shodan_account": (
+            "off: disabled" if not (sources.shodan_internetdb_enabled and sources.shodan_account_enabled)
+            else "on" if config.shodan_api_key() else "off: no key"
+        ),
     }
 
 
@@ -1033,6 +1038,8 @@ def _config_reference_paths(configs):
             result.add(config.sources.nvd_api_key_file.resolve())
         if config.sources is not None and config.sources.vulncheck_api_key_file is not None:
             result.add(config.sources.vulncheck_api_key_file.resolve())
+        if config.sources is not None and config.sources.shodan_api_key_file is not None:
+            result.add(config.sources.shodan_api_key_file.resolve())
         for channel in config.watch.channels:
             for key in CREDENTIAL_FIELDS.get(channel.type, ()):
                 if not key.endswith("_file"):
@@ -1991,6 +1998,8 @@ def effective_reference_path(config, reference):
         return config.sources.nvd_api_key_file
     if reference == ("sources", "vulncheck_api_key_file"):
         return config.sources.vulncheck_api_key_file
+    if reference == ("sources", "shodan_api_key_file"):
+        return config.sources.shodan_api_key_file
     if (len(reference) >= 4 and reference[0] == "watch"
             and reference[1] == "channels" and reference[-1].endswith("_file")):
         channel = next((item for item in config.watch.channels
@@ -2013,6 +2022,7 @@ def credential_identities(config):
             "source", config.sources.vulncheck_api_key_env,
             config.sources.vulncheck_api_key_file,
         ),
+        ("source", "shodan_api_key"): ("source", None, config.sources.shodan_api_key_file),
         ("notifications", "teams"): config.teams,
         ("notifications", "email"): config.email,
     }
@@ -2168,6 +2178,8 @@ def _config_reference_map(config):
         values[("sources", "nvd_api_key_file")] = str(config.sources.nvd_api_key_file)
     if config.sources.vulncheck_api_key_file is not None:
         values[("sources", "vulncheck_api_key_file")] = str(config.sources.vulncheck_api_key_file)
+    if config.sources.shodan_api_key_file is not None:
+        values[("sources", "shodan_api_key_file")] = str(config.sources.shodan_api_key_file)
     for channel in config.watch.channels:
         for key in CREDENTIAL_FIELDS.get(channel.type, ()):
             if not key.endswith("_file"):
@@ -2245,6 +2257,8 @@ def effective_paths(config):
         values[("source", "nvd_api_key_file")] = config.sources.nvd_api_key_file
     if config.sources.vulncheck_api_key_file is not None:
         values[("source", "vulncheck_api_key_file")] = config.sources.vulncheck_api_key_file
+    if config.sources.shodan_api_key_file is not None:
+        values[("source", "shodan_api_key_file")] = config.sources.shodan_api_key_file
     for channel in config.watch.channels:
         for key in CREDENTIAL_FIELDS.get(channel.type, ()):
             if not key.endswith("_file"):

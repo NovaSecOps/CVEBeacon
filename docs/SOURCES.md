@@ -5,6 +5,8 @@ CVEBeacon uses primary public sources with distinct roles. Source coverage is no
 Most vulnerability sources below support anonymous core access. The optional
 NVD and VulnCheck keys improve access or enable a source; no GitHub token is used
 to fetch public CVE records. Shodan CVEDB is keyless but opt-in.
+The separate [host exposure lookup](USER_GUIDE.md#optional-shodan-host-exposure)
+can use InternetDB or your Shodan account. Neither contributes to findings.
 
 ## Open Source Vulnerabilities (OSV)
 

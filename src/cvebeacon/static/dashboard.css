@@ -711,6 +711,10 @@ dt .help, dd .help { display: block; margin-top: 2px; }
 /* Details and inline help */
 details { margin: var(--space-3) 0; }
 .compact-table td > details { margin-block: var(--space-1) 0; }
+.account-results tbody th { white-space: normal; text-transform: none; letter-spacing: normal; }
+.account-results ul { list-style: none; margin: 0; padding: 0; }
+.account-results .help { text-wrap: balance; }
+.account-results .shodan-tags .badge { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
 summary { cursor: pointer; color: var(--link); }
 details.disclosure { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-3) var(--space-4); }
 details.disclosure > summary { font-weight: 600; }

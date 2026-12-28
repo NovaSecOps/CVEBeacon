@@ -102,6 +102,10 @@ The backup contains:
 - referenced secret files only when **include secret files** is selected (or
   `--include-secrets` is passed).
 
+The Shodan account key follows the same rule as the VulnCheck token file.
+Keep a separate private copy if you omit secrets. After a restore, review
+the key and approve the chosen source again for each client.
+
 `web-exposure/`, lock files, temporary files and secret files are never
 included as managed data. An entry with an unrecognized name in the managed
 folders is skipped and counted in the manifest's `excluded` count; when that
@@ -251,7 +255,8 @@ The `web-exposure/` directory holds informational host-exposure results and the
 restore generation, not monitoring or inventory data. It does not need to be
 copied for a complete backup and scans, findings and alerts do not use it. If
 you want to keep the stored results and last-run times, copy only its
-`<client-key>.json` files; do not copy or restore `restore-generation` or
+`<client-key>.json` (InternetDB) and `<client-key>.account.json` (Shodan account)
+files. To keep earlier approvals inactive, do not copy or restore `restore-generation` or
 `consent.lock` (see the restore note below).
 
 Restore writes to the database paths recorded in the backup and refuses
@@ -366,9 +371,9 @@ inclusion only when the backup location is at least as protected as the live
 secret directory, and remember to protect and dispose of those copies with the
 same care as the originals.
 
-API key files named by `sources.nvd_api_key_file` and
-`sources.vulncheck_api_key_file` follow the same rule: excluded from a default
-backup and copied under `secrets/` only when secret inclusion is selected.
+The files named by `sources.nvd_api_key_file`, `sources.vulncheck_api_key_file`
+and `sources.shodan_api_key_file` are copied under `secrets/` only when
+secret inclusion is selected.
 Configuration backups and rollback diffs contain only the file references, not
 the token or key contents.
 
