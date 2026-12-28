@@ -114,6 +114,13 @@ class VersionSummary:
         return sum(kev for kev, _ in self.priorities.values())
 
     @property
+    def kind(self) -> str:
+        cves = all(key.startswith("CVE-") for key in self.priorities)
+        if len(self.priorities) == 1:
+            return "CVE" if cves else "advisory"
+        return "CVEs" if cves else "advisories"
+
+    @property
     def top(self) -> list[str]:
         return sorted(self.priorities, key=lambda key: (
             not self.priorities[key][0], -self.priorities[key][1], key,
@@ -122,12 +129,9 @@ class VersionSummary:
     def text(self, *, at_least: bool = False, label_limit: int | None = None, kev_label: str = "known exploited") -> str:
         count = len(self.priorities)
         prefix = "at least " if at_least else ""
-        kind = "CVE" if all(key.startswith("CVE-") for key in self.priorities) else "advisory"
-        if count != 1:
-            kind = "CVEs" if kind == "CVE" else "advisories"
         name = display_label(self.client, label_limit) if label_limit else self.client
         product = display_label(self.product, label_limit) if label_limit else self.product
         client = f"Client {name}" if name else "No client"
-        return (f"{client} · {product}, no version: {prefix}{count:,} possible {kind}, "
+        return (f"{client} · {product}, no version: {prefix}{count:,} possible {self.kind}, "
                 f"{prefix}{self.exploited:,} {kev_label} · "
                 + ", ".join(display_label(key, min(32, label_limit or 32)) for key in self.top))

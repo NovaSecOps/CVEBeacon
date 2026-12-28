@@ -9,7 +9,10 @@ import pytest
 from cvebeacon import web_assets
 from cvebeacon.client_progress import client_progress
 from cvebeacon.client_reports import workbook
+from cvebeacon.models import Vulnerability
+from cvebeacon.notifications import alert_items, render_text
 from cvebeacon.state import StateStore
+from cvebeacon.web_inventory import web_system_id
 from test_client_progress import scan
 from test_notifications import version_result
 from test_web_assets_inventory import blank, client_key, preview, save_inventory, save_products, write_managed
@@ -263,3 +266,73 @@ def test_preview_all_respects_ignore_and_limit(blank, monkeypatch):
     assert response.status_code == 200 and "1 more eligible" in response.text
     assert save_inventory(browser, response).status_code == 303
     assert managed_rows(config) == [row("php", "")]
+
+
+def test_saved_version_ends_the_web_assets_notice(blank):
+    config, _, browser = setup(blank, "off")
+    save_products(config, [direct()])
+    for version, unknown in (("", True), ("8.3", False)):
+        write_managed(config, [row("php", version)])
+        for path in ("", "/products"):
+            text = browser.get("/web-assets" + path, query_string={"client": "Acme"}).text
+            assert ("Version unknown · 1 product" in text) == unknown, (version, path)
+        assert ("Version unknown" in inventory(browser)) == unknown
+
+
+def test_card_finds_sites_saved_with_other_capitals(blank):
+    config, _, browser = setup(blank, "off")
+    write_managed(config, [row("other", "1", client="ACME")], "ACME")
+    save_products(config, [direct()])
+    text = inventory(browser)
+    assert "Version unknown · 1 product" in text and BASE_SITE[1] in text
+
+
+def test_advisories_without_a_cve_agree_with_the_alert(blank):
+    config, _, browser = setup(blank, "off")
+    asset = replace(row("lodash", ""), ecosystem="npm", purl="pkg:npm/lodash")
+    write_managed(config, [asset])
+    result = version_result(asset, 1)
+    advisory = replace(result.findings[0], vulnerability=Vulnerability("GHSA-aaaa-bbbb-cccc", cvss_score=9.0))
+    store = StateStore(config.database_path)
+    store.record_scan([replace(result, findings=(advisory,))], channels=("teams",))
+    assert "1 possible advisory" in render_text(alert_items(store.pending_events("teams")))
+    text = inventory(browser)
+    assert "1 possible advisory" in text and "not known yet" not in text
+    assert "/findings?exact_advisory=GHSA-aaaa-bbbb-cccc&amp;client=Acme" in text
+    both = replace(result, findings=(*result.findings, advisory))
+    for stamp in ("2025-12-31", "2026-01-30"):
+        scan(store, stamp + "T12:00:00+00:00", both)
+    report = client_progress(config.database_path, month=date(2026, 1, 1), client="Acme")
+    text = str(list(load_workbook(BytesIO(workbook(report, report["clients"][0])[1]))["Advisories"].values))
+    assert "1 known exploited · 2 possible advisories" in text
+
+
+def test_many_sites_never_hide_the_numbers(blank, monkeypatch):
+    """The same product repeats its results at every site."""
+    from cvebeacon import tech_report
+
+    config, _, browser = setup(blank, "off")
+    assets = [row("php", "", site=("https", f"s{n}.example.invalid", 443, "/")) for n in range(6)]
+    write_managed(config, assets)
+    results = [version_result(asset, 3) for asset in assets]
+    # A result that needs review for another reason at one site still counts from the next one.
+    results[0] = replace(results[0], findings=tuple(replace(f, reason="other") for f in results[0].findings))
+    StateStore(config.database_path).record_scan(results)
+    monkeypatch.setattr(tech_report, "FINDINGS_CAP", 5)
+    text = inventory(browser)
+    assert "6 sites · s0.example.invalid, s1.example.invalid, s2.example.invalid and 3 more" in text
+    assert "3 known exploited · 3 possible CVEs" in text
+
+
+def test_excel_counts_snapshot_sites_without_their_internal_id(blank):
+    config, _, _ = setup(blank, "off")
+    hidden = web_system_id("Acme", "one.example.invalid")
+    assets = [replace(row("php", ""), system_id=hidden), row("php", "", site=("https", "two.example.invalid", 443, "/")),
+              replace(row("cms", ""), system_id=hidden)]
+    store = StateStore(config.database_path)
+    for stamp in ("2025-12-31", "2026-01-30"):
+        scan(store, stamp + "T12:00:00+00:00", *(version_result(a, 1) for a in assets))
+    report = client_progress(config.database_path, month=date(2026, 1, 1), client="Acme")
+    text = str(list(load_workbook(BytesIO(workbook(report, report["clients"][0])[1]))["Advisories"].values))
+    assert hidden not in text
+    assert "2 sites · two.example.invalid and 1 more\\n" in text and "'1 site\\n" in text

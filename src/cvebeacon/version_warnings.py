@@ -2,13 +2,16 @@
 
 from dataclasses import dataclass, field
 import json
+import re
 
 from . import web_inventory_actions as actions
 from .alert_groups import VersionSummary, risk, version_group, version_product
-from .applicability import VERSION_UNKNOWN_REASON
 from .clients import MAX_CLIENT_FINDINGS, _read
 from .sources.common import cve_id
 from .web_inventory import inferred_only, matches_target, unknown_release
+
+# Snapshot rows save this digest in place of the site name.
+_HIDDEN_SITE = re.compile(r"web-[0-9a-f]{16}")
 
 
 @dataclass
@@ -66,15 +69,21 @@ class VersionWarnings:
         for summary in self.groups.values():
             total = len(summary.priorities)
             known = summary.exploited
-            counts = f"{total:,} possible CVE{'s' if total != 1 else ''}"
+            counts = f"{total:,} possible {summary.kind}"
             if known:
                 counts = f"{known:,} known exploited · {counts}"
             if not total:
                 counts = ("0 possible CVEs returned. Coverage is uncertain." if summary.empty
                           else "Possible CVEs are not known yet.")
             names = sorted(summary.sites | summary.implied)
-            sites = [name if name in summary.sites else f"{name} (Inferred)" for name in names[:3]]
-            rows.append(dict(product=summary.product, sites=sites, site_count=len(names),
+            shown = [name if name in summary.sites else f"{name} (Inferred)"
+                     for name in names if not _HIDDEN_SITE.fullmatch(name)][:3]
+            sites = f"{len(names)} site{'s' if len(names) != 1 else ''}" if names else ""
+            if shown:
+                sites += " · " + ", ".join(shown)
+                if more := len(names) - len(shown):
+                    sites += f" and {more} more"
+            rows.append(dict(product=summary.product, sites=sites,
                              counts=counts, top=summary.top, exploited=known, unmonitored=summary.unmonitored))
         rows.sort(key=lambda r: (-r["exploited"], r["product"].casefold()))
         return rows[:MAX_CLIENT_FINDINGS]
@@ -87,34 +96,38 @@ def inventory_warnings(config, client, assets, products, targets, scan):
         warnings.register(asset.to_dict())
     warnings.detections(client, products, targets)
     if scan and warnings.by_asset:
-        from .tech_report import FINDINGS_CAP
-
         def read(db):
-            records = db.execute(
-                """SELECT c.asset_id,d.advisory_id,coalesce(d.payload_json,a.payload_json)
+            scanned = []
+            for identity, payload, found in db.execute(
+                """SELECT c.asset_id,a.payload_json,EXISTS (SELECT 1 FROM scan_findings f
+                     WHERE f.run_id=c.run_id AND f.asset_id=c.asset_id)
                    FROM scan_asset_clients c CROSS JOIN scan_assets a USING(run_id,asset_id)
-                   LEFT JOIN scan_finding_details d USING(run_id,asset_id)
-                   WHERE c.run_id=? AND c.client_key=? AND c.asset_id IN (SELECT value FROM json_each(?))
-                     AND (json_extract(d.payload_json,'$.reason')=? OR
-                          (d.asset_id IS NULL AND NOT EXISTS (SELECT 1 FROM scan_findings f
-                           WHERE f.run_id=c.run_id AND f.asset_id=c.asset_id))) LIMIT ?""",
-                (scan.run_id, client.casefold(), json.dumps(list(warnings.by_asset)),
-                 VERSION_UNKNOWN_REASON, FINDINGS_CAP + 1),
-            )
+                   WHERE c.run_id=? AND c.client_key=? AND c.asset_id IN (SELECT value FROM json_each(?))""",
+                (scan.run_id, client.casefold(), json.dumps(list(warnings.by_asset))),
+            ):
+                if matches_target(live.get(identity) or targets.get(identity), json.loads(payload)["asset"]):
+                    scanned.append(identity)
+                    warnings.by_asset[identity].empty |= not found
             vulncheck, cvedb = config.vulncheck_active(), config.cvedb_active()
-            for index, (identity, advisory, payload) in enumerate(records):
-                if index == FINDINGS_CAP:
-                    return False
-                finding = json.loads(payload)
-                if not matches_target(live.get(identity) or targets.get(identity), finding["asset"]):
-                    continue
+            counted = set()
+            for identity, advisory in db.execute(
+                """SELECT asset_id,advisory_id FROM scan_finding_details
+                   WHERE run_id=? AND asset_id IN (SELECT value FROM json_each(?))""",
+                (scan.run_id, json.dumps(scanned)),
+            ).fetchall():
                 summary = warnings.by_asset[identity]
-                if advisory is None:
-                    summary.empty = True
+                # One scan returns the same details for a product at every site.
+                if (id(summary), advisory) in counted:
                     continue
-                vuln = finding["vulnerability"]
-                if version_group(finding) and (identifier := cve_id(vuln.get("cve_id") or advisory)):
-                    summary.add_priority(identifier, *risk(vuln, vulncheck=vulncheck, cvedb=cvedb))
+                finding = json.loads(db.execute(
+                    "SELECT payload_json FROM scan_finding_details WHERE run_id=? AND asset_id=? AND advisory_id=?",
+                    (scan.run_id, identity, advisory)).fetchone()[0])
+                if version_group(finding):
+                    counted.add((id(summary), advisory))
+                    vuln = finding["vulnerability"]
+                    identifier = vuln.get("cve_id") or advisory
+                    summary.add_priority(cve_id(identifier) or identifier,
+                                         *risk(vuln, vulncheck=vulncheck, cvedb=cvedb))
             return True
 
         if not _read(config.database_path, read, False):
