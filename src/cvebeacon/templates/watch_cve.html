@@ -85,8 +85,8 @@
 <pre class="break">{{ cve_id }} · {{ view.status | capitalize }} · {{ stored }}
 {% for row in evidence %}{{ row.source }} · {{ row.statement }}{% if row.date %} · {{ row.date }}{% endif %} · {{ row.url }}
 {% endfor %}{% if nav_can.view and ticket_assets %}Matching assets from the last successful scan
-{% for item in ticket_assets[:20] %}{{ item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
-{% endfor %}{% if ticket_assets | length > 20 %}and {{ ticket_assets | length - 20 }} more
+{% for item in ticket_assets %}{{ item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
+{% endfor %}{% if ticket_assets[0].total > 20 %}and {{ ticket_assets[0].total - 20 }} more
 {% endif %}{% endif %}{{ caution }}</pre>
 </details>
 {% endcall %}
