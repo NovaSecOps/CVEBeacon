@@ -708,7 +708,8 @@ def _parse_jira(table, label, base, common):
                 raise ValueError
         except ValueError:
             _fail(f"{label} {key}", "must be an HTTPS address with an optional site path")
-        options[key] = url.rstrip("/")
+        # One spelling per site, so that two channels share the ticket check.
+        options[key] = f"https://{parts.netloc.lower().removesuffix(':443')}{parts.path.rstrip('/')}"
     project = _string(table, "project", label, required=True, maximum=100)
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", project):
         _fail(f"{label} project", "must be a project key such as OPS")

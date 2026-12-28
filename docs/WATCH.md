@@ -455,6 +455,7 @@ fragment. Set `token_file` or `token_env` as described under [Privacy](#privacy)
 For a [scoped Cloud token](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/),
 set `site = "https://api.atlassian.com/ex/jira/<id>"` with your Cloud ID.
 Set `link_site` to the HTTPS site where you open tickets. Only `site` receives the token.
+The token needs the scopes `read:jira-work`, `write:jira-work` and `read:jira-user`.
 The sign-in option selects the REST v2 search path. Cloud uses
 [`search/jql`](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/).
 Data Center and Server use [`search`](https://docs.atlassian.com/software/jira/docs/api/REST/9.1.0/#api/2/search).
@@ -471,7 +472,10 @@ Data Center and Server use [`search`](https://docs.atlassian.com/software/jira/d
 3. Add `"tickets"` to the rule's `channels` list. Every CVE in a group or first
    digest gets a separate check, regardless of `grouping` or `max_items`.
    A large backfill can open many tickets over several runs. Each run handles
-   up to ten CVEs per channel. The rest stay queued.
+   up to ten CVEs per channel. New alerts go first and the rest stay queued.
+   There is no limit on the total. Before a backfill or `watch evaluate --all`,
+   check how many CVEs match the rule or leave Jira out of it.
+   Jira runs after the other channels.
 
 Watch searches the project for a label such as `cvebeacon-cve-2026-1234`
 before creating a ticket. Keep this reserved label on the ticket. Closed
@@ -479,17 +483,21 @@ tickets count too. **Sent** means Watch found or created the ticket.
 Select its key in **Alerts** or **Events** on the CVE page. Links disappear
 when the channel is removed or points to a different project or API site.
 Queued deliveries still use the channel name. Choose a new name for a new destination.
+If Jira changes the project key, change `project` too. Watch then finds the existing tickets.
+If someone deletes a ticket, Watch keeps its key and does not open another one.
 
 Later matches reuse the ticket. To add a single comment for changes such as
 a higher severity, turn on `comment_updates` in the full form or file.
 Grant Add Comments and keep the update reference in the comment so a retry
-can recognise it. First matches, initial digests and report notices add no
+can recognise it. Comments also reach a ticket that moved to another project.
+First matches, initial digests and report notices add no
 comments. Leave `notify_reported` and `allow_insecure` off.
 
 **If the reply is lost**, the delivery stays **Unsure**. Check Jira before
 using `watch notify --channel tickets --retry-ambiguous`. Watch waits at
 least five minutes before retrying and searches again. Jira search can lag.
 Wait until a new ticket is visible, including after a backup restore.
+Later alerts for the same CVE stay **Waiting** until this retry succeeds.
 Watch reuses a saved key during indexing. A missing label, hidden ticket,
 outdated backup or two independent senders can still cause duplicates.
 Use one sender and give its account access to all matching tickets.
@@ -497,7 +505,11 @@ Use one sender and give its account access to all matching tickets.
 For HTTP 401 check the token or password. For 403 check permissions and token
 access. For 404 check the site path and project key. For 400 check the named
 fields on the create screen. A 429 pauses delivery to that API site for
-`Retry-After`, even across runs. Watch never follows a redirect.
+`Retry-After`, at most one day, even across runs. Watch never follows a redirect.
+
+**Before going back to 0.10.0 or older**, remove the Jira channel from the
+configuration and from every rule. Older versions stop at the unknown type.
+The database needs no change and keeps the ticket keys for a later upgrade.
 
 ### Generic webhook
 

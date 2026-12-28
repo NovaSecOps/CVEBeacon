@@ -153,12 +153,17 @@ def _teams_client(value: str) -> str:
 
 # Some Jira v2 text fields still use the wiki renderer. Neutralize its
 # delimiters in untrusted values only, leaving the built-in links intact.
-_JIRA_PUNCTUATION = str.maketrans({c: chr(ord(c) + 0xFEE0) for c in r"[]{}!*_+^~|#<>\\@?:`"})
+# Keep a character where Jira gives it no meaning, such as my_file or "Foo: bar".
+_JIRA_MARKUP = re.compile(
+    r"[\[\]{}!*+^~|#\\`]|(?<!\w)[_@]|_(?!\w)|<(?=[A-Za-z/!?])|\?(?=\?)|(?<=\?)\?"
+    r"|:(?![\s\d]|$)|;(?=\))"
+)
 
 
 def _jira_text(value: str) -> str:
     text = re.sub(r"(?i)\b(h[1-6]|bq)\.", r"\1．", _clean(value))
-    return re.sub(r"(?<!\w)-|-(?!\w)", "‐", text.translate(_JIRA_PUNCTUATION))
+    text = re.sub(r"\(([/xiyn]|on|off|flag|flagoff)\)", r"（\1）", text)  # Jira icons.
+    return re.sub(r"(?<!\w)-|-(?!\w)", "‐", _JIRA_MARKUP.sub(lambda match: chr(ord(match[0]) + 0xFEE0), text))
 
 
 def _client_escape(style: str):
@@ -1394,7 +1399,7 @@ def build_messages(
     ordered = sort_events(events)
     if channel_type == "jira":
         by_cve = {}
-        for event in ordered:
+        for event in sorted(ordered, key=lambda event: event.initial):  # News before the backlog.
             if event.kind not in NOTICE_KINDS:
                 by_cve.setdefault(event.cve_id, []).append(event)
         tickets = []
@@ -1403,7 +1408,8 @@ def build_messages(
             for block in _group_events(group, STYLE_PLAIN, catalog):
                 facts = _event_facts(block, names, catalog, language, clients, unassigned_assets)
                 lines.extend(_event_lines(facts, "jira", catalog))
-            summary = _jira_text(f"{cve} {_clean(group[0].view.description, 250)}")
+            # Jira shows the summary as plain text.
+            summary = _clean(f"{cve} {_clean(group[0].view.description, 250)}")
             # Jira also runs on Java versions that count UTF-16 code units.
             summary = summary.encode("utf-16-le")[:510].decode("utf-16-le", "ignore")
             body = "\n".join(lines)

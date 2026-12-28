@@ -1032,6 +1032,7 @@ def _ask_gotify(base: Path, name: str) -> ChannelDraft:
 
 
 def _ask_jira(base: Path, name: str) -> ChannelDraft:
+    print("Every CVE that matches a rule gets a ticket, up to ten per run, including older CVEs in a first digest.")
     site = _ask_validated("Jira HTTPS site or scoped Cloud API address", "", _validate_https_url)
     values = {"type": "jira", "site": site, "project": _ask_text("Project key", required=True),
               "issue_type": _ask_text("Issue type name", "Task")}

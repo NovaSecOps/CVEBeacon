@@ -17,6 +17,9 @@ _FIELD_IDS = _SUPPLIED | {
     "assignee", "components", "duedate", "environment", "fixVersions", "priority",
     "reporter", "security", "timetracking", "versions", "parent", "resolution", "attachment",
 }
+MAX_PAUSE_SECONDS = 86400
+# Lists of allowed values and long comments need far more than a normal reply.
+_LIST_LIMIT = 8 * 1024 * 1024
 _BAD_REPLY = "Jira returned an incomplete answer. Check the site and sign-in."
 
 
@@ -31,6 +34,15 @@ def retry_key(channel: ChannelConfig) -> str:
 
 def _valid_key(project, key):
     return isinstance(key, str) and re.fullmatch(rf"{project}-[1-9][0-9]{{0,18}}", key)
+
+
+def _check_key(project, key, *, ambiguous=False):
+    if _valid_key(project, key):
+        return key
+    if isinstance(key, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*-[1-9][0-9]{0,18}", key):
+        raise DeliveryFailure("Jira uses another project key now. Change the project key of this channel.",
+                              ambiguous=ambiguous)
+    raise DeliveryFailure(_BAD_REPLY, ambiguous=ambiguous)
 
 
 def ticket_links(channels, event, *, state=None, channel=None):
@@ -76,7 +88,7 @@ class Jira:
             text = f"{options['username']}:{token}"
             self.auth = "Basic " + base64.b64encode(text.encode()).decode("ascii")
 
-    def request(self, path, *, body=None, fallback=False, **params):
+    def request(self, path, *, body=None, fallback=False, limit=65536, **params):
         remaining = self.deadline - self.monotonic()
         if remaining <= 0:
             raise DeliveryFailure("Jira check ran out of time.")
@@ -87,11 +99,12 @@ class Jira:
                 self.http, "POST" if writing else "GET", url,
                 headers={"Authorization": self.auth, "Accept": "application/json"},
                 json_body=body, timeout=min(remaining, self.channel.timeout_seconds),
+                body_limit=limit,
             )
         except DeliveryFailure as exc:
             raise DeliveryFailure(exc.category, ambiguous=writing and exc.ambiguous) from None
         status = result.status_code
-        data = _json_body(result) if len(result.body) < 65536 else None
+        data = _json_body(result) if len(result.body) < limit else None
         if status == (201 if writing else 200) and isinstance(data, dict):
             return data
         if fallback and status == 404:
@@ -107,7 +120,7 @@ class Jira:
             hint = _fields(errors) if isinstance(errors, dict) else ""
             raise DeliveryFailure(f"Jira HTTP {status}. Check the project and required fields." + hint)
         if status == 429:
-            wait = HttpClient._retry_after(result.headers.get("retry-after"), 300, float("inf"))
+            wait = HttpClient._retry_after(result.headers.get("retry-after"), 300, MAX_PAUSE_SECONDS)
             raise DeliveryFailure("Jira HTTP 429. Wait before trying again.", retry_after=wait)
         if 300 <= status < 400:
             raise DeliveryFailure("Jira redirected the request. Use the final HTTPS site address.")
@@ -121,13 +134,11 @@ class Jira:
         )
         issues = result.get("issues")
         if issues == [] and result.get("isLast", True) is True and not any(
-            result.get(key) for key in ("nextPageToken", "total", "warningMessages", "errorMessages", "errors")
+            result.get(key) for key in ("nextPageToken", "total", "warnings", "warningMessages", "errorMessages", "errors")
         ):
             return None
         if isinstance(issues, list) and issues and isinstance(issues[0], dict):
-            key = issues[0].get("key")
-            if _valid_key(self.project, key):
-                return key
+            return _check_key(self.project, issues[0].get("key"))
         raise DeliveryFailure(_BAD_REPLY)
 
     def send(self, store, events, message):
@@ -136,24 +147,19 @@ class Jira:
             raise DeliveryFailure("Invalid CVE ID for Jira.")
         label = "cvebeacon-" + cve.lower()
         target = destination(self.channel)
-        found = self.search(label)
-        key = found or store.jira_key(cve, target)
+        key = self.search(label) or store.jira_key(cve, target)
         if key is None:
             response = self.request("issue", body={"fields": {
                 "project": {"key": self.project}, "issuetype": {"name": self.issue_type},
                 "summary": message.subject, "description": message.body,
                 "labels": [label, *self.channel.options["labels"]],
             }})
-            key = response.get("key")
-            if not _valid_key(self.project, key):
-                raise DeliveryFailure(_BAD_REPLY, ambiguous=True)
+            key = _check_key(self.project, response.get("key"), ambiguous=True)
         elif not _valid_key(self.project, key):
             raise DeliveryFailure(_BAD_REPLY)
         elif self.channel.options["comment_updates"] and any(
             not event.initial and event.kind != "match" for event in events
         ):
-            if not found:
-                raise DeliveryFailure("The saved Jira ticket is missing from search. Check its label and visibility.")
             self._comment(key, events, message.body)
         return target, key
 
@@ -162,7 +168,11 @@ class Jira:
         path = f"issue/{key}/comment"
         ids = sorted((e.event_id, e.kind, e.rule, e.created_at) for e in events)
         reference = "CVEBeacon update " + hashlib.sha256(repr(ids).encode()).hexdigest()[:20]
-        for comment in self._pages(path, "comments"):
+        # The saved key still works after a move or without the label.
+        comments = self._pages(path, "comments", fallback=True)
+        if comments is None:
+            raise DeliveryFailure(f"Ticket {key} was deleted or this account cannot see it.", one_ticket=True)
+        for comment in comments:
             if not isinstance(comment.get("body"), str):
                 raise DeliveryFailure(_BAD_REPLY)
             if reference in comment["body"]:
@@ -175,7 +185,7 @@ class Jira:
         items = []
         for _ in range(50):
             data = self.request(path, startAt=len(items), maxResults=20,
-                                fallback=fallback and not items)
+                                fallback=fallback and not items, limit=_LIST_LIMIT)
             if data is None:
                 return None
             page = data.get(field, data.get("values"))
@@ -185,7 +195,8 @@ class Jira:
                 raise DeliveryFailure(_BAD_REPLY)
             items.extend(page)
             total = data.get("total")
-            if data.get("isLast") is True or (total == len(items) and data.get("isLast") is not False):
+            last = data.get("isLast", data.get("last"))
+            if last is True or (total == len(items) and last is not False):
                 return items
             if not page:
                 break
@@ -206,7 +217,7 @@ class Jira:
         if self.channel.options["comment_updates"]:
             names += ("ADD_COMMENTS",)
         permissions = self.request("mypermissions", projectKey=self.project,
-                                   permissions=",".join(names)).get("permissions", {})
+                                   permissions=",".join(names), limit=_LIST_LIMIT).get("permissions", {})
         if not all(permissions.get(name, {}).get("havePermission") is True for name in names):
             rights = "Browse Projects and Create Issues"
             if self.channel.options["comment_updates"]:
@@ -216,7 +227,7 @@ class Jira:
         types = self._pages(path, "issueTypes", fallback=not self.cloud)
         if types is None:  # Server before 8.4 only has the combined endpoint.
             data = self.request("issue/createmeta", projectKeys=self.project,
-                                issuetypeNames=self.issue_type, expand="projects.issuetypes.fields")
+                                issuetypeNames=self.issue_type, expand="projects.issuetypes.fields", limit=_LIST_LIMIT)
             project = next((p for p in data.get("projects", []) if p.get("key") == self.project), {})
             fields = self._type(project.get("issuetypes", [])).get("fields", {})
         else:

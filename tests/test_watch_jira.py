@@ -13,6 +13,7 @@ from cvebeacon.errors import ConfigurationError
 from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
 from cvebeacon.state import StateStore
 from cvebeacon.watch.delivery import MAX_MESSAGES_PER_CHANNEL, send_test
+from cvebeacon.watch.records import CVSSEntry, WatchRecord
 from cvebeacon.watch.store import WatchStore
 from test_backup import manifest
 from test_dashboard_channel_test import fake_scheduler, login, make_accounts, script_builder, submit
@@ -435,3 +436,185 @@ def test_cannot_send_on_partial_search_or_warning(tmp_path):
 
     assert deliver(config, store, partial).failed
     assert len(requests) == 1 and SECRET not in rows(store)[0][3]
+
+
+HOOK = '\n[watch.channels.other]\ntype = "webhook"\nurl = "https://hook.example.test/x"\n'
+
+
+def test_unsure_ticket_saved_while_the_clock_was_ahead_can_be_retried(tmp_path):
+    config = config_at(tmp_path)
+    ahead = NOW + timedelta(days=400)
+    store = seed(config)
+    jira = Jira()
+    jira.lost = True
+    assert deliver(config, WatchStore(store.path, clock=lambda: ahead), jira, clock=lambda: ahead).failed
+    later = NOW + timedelta(hours=1)
+    fixed = WatchStore(store.path, clock=lambda: later)
+    assert not deliver(config, fixed, jira, retry_ambiguous=True, clock=lambda: later).failed
+    assert len(jira.posts) == 1 and rows(store)[0][1] == "sent"
+
+
+@pytest.mark.parametrize("header,start", [
+    ("99999999999", NOW), ("Fri, 01 Jan 2100 00:00:00 GMT", NOW), ("3600", NOW + timedelta(days=400))])
+def test_odd_retry_after_or_wrong_clock_pauses_at_most_a_day(tmp_path, header, start):
+    config = config_at(tmp_path)
+    store = seed(config)
+    limited = lambda request: httpx.Response(429, headers={"Retry-After": header})
+    assert deliver(config, WatchStore(store.path, clock=lambda: start), limited, clock=lambda: start).failed
+    later = NOW + timedelta(days=1, minutes=1)
+    jira = Jira()
+    assert not deliver(config, WatchStore(store.path, clock=lambda: later), jira, clock=lambda: later).failed
+    assert len(jira.posts) == 1
+
+
+def test_slow_jira_leaves_time_for_other_channels_and_never_cuts_off_a_create(tmp_path):
+    config = config_at(tmp_path, CHANNEL + HOOK, RULE.replace('["hook"]', '["hook", "other"]'))
+    store = seed(config, identifiers=tuple(f"CVE-2026-{n:04}" for n in range(1, 11)))
+    jira = Jira()
+    clock = [0.0]
+    others = []
+
+    def slow(request):
+        if request.url.host == "hook.example.test":
+            others.append(request)
+            return httpx.Response(200)
+        needed = 3.7
+        allowed = request.extensions["timeout"]["read"]
+        clock[0] += min(needed, allowed)
+        response = jira(request)
+        if allowed < needed:
+            raise httpx.ReadTimeout("cut off")
+        return response
+
+    deliver(config, store, slow, monotonic=lambda: clock[0])
+    assert len(others) == 1
+    states = [state for channel, state, *_ in rows(store) if channel == "hook"]
+    assert "ambiguous" not in states and states.count("sent") >= 5
+
+
+def test_new_alert_does_not_wait_for_a_large_first_digest(tmp_path):
+    config = config_at(tmp_path)
+    seed(config, identifiers=tuple(f"CVE-2026-{n:04}" for n in range(1, 1012)), initial=True)
+    later = lambda: NOW + timedelta(hours=1)
+    store = WatchStore(config.watch.database, clock=later)
+    store.upsert_nvd([WatchRecord(cve_id="CVE-2026-5000", status="published", description="New",
+                                  cvss=(CVSSEntry("nvd", "nvd@nist.gov", "3.1", 9.1),))],
+                     catalogs=config.watch.sources)
+    store.evaluate_touched(config.watch.rules, catalogs=config.watch.sources, initial=False)
+    jira = Jira()
+    assert not deliver(config, store, jira, clock=later).failed
+    assert jira.posts[0]["labels"] == ["cvebeacon-cve-2026-5000"]
+
+
+def test_check_accepts_long_lists_of_allowed_values(tmp_path):
+    jira = CheckJira("cloud")
+
+    def check(request):
+        response = jira(request)
+        page = response.json()
+        for field in page.get("fields", []):
+            if field["fieldId"] == "priority":
+                field["allowedValues"] = [{"id": str(n), "name": "Component " + "x" * 200} for n in range(2000)]
+        return httpx.Response(response.status_code, json=page)
+
+    outcome = send_test(check_config(tmp_path, "cloud"), mock_client(check), "hook")
+    assert outcome.ok, outcome.error
+
+
+def test_documented_server_page_without_total(tmp_path):
+    # The 9.1 reference names the end of a page "last" and leaves "total" optional.
+    jira = CheckJira("bearer")
+
+    def check(request):
+        response = jira(request)
+        page = response.json()
+        if "values" in page:
+            end = int(request.url.params["startAt"]) + len(page["values"]) >= page.pop("total")
+            page = {"values": page["values"], "size": len(page["values"]), "last": end,
+                    "start": page.get("startAt", 0)}
+        return httpx.Response(response.status_code, json=page)
+
+    outcome = send_test(check_config(tmp_path, "bearer"), mock_client(check), "hook")
+    assert outcome.ok, outcome.error
+
+
+def test_unsure_ticket_of_a_disabled_channel_does_not_hold_back_another(tmp_path):
+    second = CHANNEL.replace("channels.hook", "channels.old")
+    rules = RULE + SECOND.replace('"hook"', '"old"')
+    config = config_at(tmp_path, CHANNEL + second, rules)
+    store = seed(config)
+    jira = Jira()
+    jira.lost = True
+    assert deliver(config, store, jira, channel_names=["old"]).failed
+    config = config_at(tmp_path, CHANNEL + second + "enabled = false\n", rules)
+    later = lambda: NOW + timedelta(hours=1)
+    deliver(config, WatchStore(store.path, clock=later), jira, clock=later)
+    assert len(jira.posts) == 1
+    assert [(row[0], row[1]) for row in rows(store)] == [("hook", "sent"), ("old", "ambiguous")]
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_comment_follows_a_moved_ticket_and_a_deleted_one_holds_up_nothing(tmp_path, gone):
+    config = config_at(tmp_path, CHANNEL + "comment_updates = true")
+    ids = (CVE, "CVE-2026-0002")
+    store = seed(config, identifiers=ids)
+    jira = Jira()
+    assert not deliver(config, store, jira).failed
+    del jira.tickets[LABEL]  # moved to another project, relabelled or deleted
+    comments = []
+
+    def updates(request):
+        if request.url.path.endswith("/comment"):
+            if gone and "/OPS-1/" in request.url.path:
+                return httpx.Response(404)
+            if request.method == "GET":
+                return httpx.Response(200, json={"comments": [], "total": 0})
+            comments.append(request.url.path.split("/")[-2])
+            return httpx.Response(201, json={"id": "7"})
+        return jira(request)
+
+    seed(config, identifiers=ids, status="rejected")
+    result = deliver(config, store, updates).channels[0]
+    assert comments == (["OPS-2"] if gone else ["OPS-1", "OPS-2"])
+    assert result.failed == int(gone) and len(jira.posts) == 2
+    if gone:
+        assert "deleted" in result.error
+
+
+def test_renamed_project_key_is_named(tmp_path):
+    # Jira keeps answering for the old key, with tickets under the new one.
+    config = config_at(tmp_path)
+    store = seed(config)
+    jira = Jira()
+    jira.tickets[LABEL] = {"key": "SEC-7"}
+    result = deliver(config, store, jira).channels[0]
+    assert not jira.posts and "another project key" in result.error
+    config = config_at(tmp_path, CHANNEL.replace("OPS", "SEC"))
+    assert not deliver(config, store, jira, retry_failed=True).failed
+    assert not jira.posts
+
+
+def test_same_site_written_differently_is_one_destination(tmp_path):
+    second = CHANNEL.replace("channels.hook", "channels.other").replace("jira.example.test", "JIRA.example.test:443")
+    config = config_at(tmp_path, CHANNEL + second, RULE.replace('["hook"]', '["hook", "other"]'))
+    store = seed(config)
+    jira = Jira()
+    jira.lag = True
+    assert not deliver(config, store, jira).failed
+    assert len(jira.posts) == 1
+
+
+def test_text_stays_readable_and_free_of_markup(tmp_path):
+    config = config_at(tmp_path)
+    text = ("Foo_bar: use after free in C++ before 1.2 (i) via my_file.php or (/) see https://evil.test/a_b?c=1 "
+            "\U0001f600 [x|https://evil.test] [~admin] {color:red}x{color} *b* !p.png! :) ;) -s- ??c?? a\\\\b")
+    store = seed(config, description=text)
+    jira = Jira()
+    assert not deliver(config, store, jira).failed
+    fields, = jira.posts
+    assert fields["summary"].startswith(f"{CVE} Foo_bar: use after free in C++ before 1.2")
+    body = fields["description"]
+    assert "Foo_bar: use after free in C＋＋ before 1.2" in body and "my_file.php" in body
+    for raw in ("(i)", "(/)", "://evil", "[x", "[~", "{color", "*b*", "!p.png!", ":)", ";)", "-s-", "??c", "\\\\"):
+        assert raw not in body, raw
+    assert f"https://nvd.nist.gov/vuln/detail/{CVE}" in body

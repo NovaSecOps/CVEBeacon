@@ -357,7 +357,8 @@ def _render_form(item: WizardType, version: str, *, index: int, name: str = "",
     return render_template(
         "channel_wizard_form.html",
         title=PAGE_TITLE,
-        lead=("Enter your project and sign-in details. Tickets can include client names and asset counts."
+        lead=("Enter your project and sign-in details. Tickets can include client names and asset counts. "
+              "Every CVE that matches a rule gets a ticket, up to ten per run, including older CVEs in a first digest."
               if item.kind == "jira" else DETAILS_LEAD),
         eyebrow=item.title,
         step_labels=STEPS,

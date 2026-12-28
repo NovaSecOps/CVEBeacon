@@ -3320,7 +3320,8 @@ class WatchStore:
             parameters.extend(selected)
         with self.read() as db:
             found = db.execute(
-                base + " ORDER BY e.created_at, e.id LIMIT ?",
+                base + (" ORDER BY e.initial, e.created_at, e.id LIMIT ?" if include_initial
+                        else " ORDER BY e.created_at, e.id LIMIT ?"),
                 (*parameters, limit),
             ).fetchall()
             marks = self._reported_marks_in(
@@ -3740,9 +3741,12 @@ class WatchStore:
                         + ",".join("?" for _ in jira_channels) + ")",
                         (jira_cve, *jira_channels),
                     )
-                    cutoff = _clock_value(self._clock) - timedelta(minutes=5)
+                    current = _clock_value(self._clock)
+                    cutoff = current - timedelta(minutes=5)
+                    # A later time was saved while the clock was ahead.
+                    ahead = current + timedelta(seconds=DELIVERY_RECOVERY_SECONDS)
                     if any(row["status"] == "sending" or "ambiguous" not in allowed
-                           or datetime.fromisoformat(row["updated_at"]) > cutoff for row in waiting):
+                           or cutoff < datetime.fromisoformat(row["updated_at"]) <= ahead for row in waiting):
                         return False
                 changed = 0
                 # Keep each statement well below SQLite's variable limit while

@@ -47,6 +47,7 @@ from .store import (
 )
 
 DELIVERY_BUDGET_SECONDS = 60.0
+JIRA_RESERVE_SECONDS = 15.0
 MAX_MESSAGES_PER_CHANNEL = 10
 AUTH_MAX_ATTEMPTS = 3
 INITIAL_WEBHOOK_CHUNK = 1000
@@ -61,6 +62,7 @@ class DeliveryFailure(Exception):
     ``ambiguous`` means the request or SMTP DATA may have reached the provider.
     ``attempts_limit`` stops automatic retries earlier than the default cap,
     which keeps repeated authentication failures from locking an account.
+    ``one_ticket`` means that the channel can go on with other CVEs.
     """
 
     def __init__(
@@ -71,12 +73,14 @@ class DeliveryFailure(Exception):
         attempts_limit: int | None = None,
         retry_after: float = 0,
         deferred: bool = False,
+        one_ticket: bool = False,
     ) -> None:
         self.category = category
         self.ambiguous = ambiguous
         self.attempts_limit = attempts_limit
         self.retry_after = retry_after
         self.deferred = deferred
+        self.one_ticket = one_ticket
         super().__init__(category)
 
 
@@ -173,6 +177,7 @@ def _http_call(
     data: Mapping[str, Any] | None = None,
     content: bytes | str | None = None,
     timeout: float,
+    body_limit: int = 65536,
 ) -> HttpResult:
     try:
         return http.request_once(
@@ -183,6 +188,7 @@ def _http_call(
             data=data,
             content=content,
             timeout=timeout,
+            body_limit=body_limit,
         )
     except (
         httpx.ConnectError,
@@ -939,7 +945,8 @@ def deliver_pending(
         or ""
     )[:10] or None
     summaries: list[ChannelSummary] = []
-    for channel in channels:
+    # Jira needs several requests per CVE and must not use up the time of other channels.
+    for channel in sorted(channels, key=lambda item: item.type == "jira"):
         if not channel.enabled:
             summaries.append(
                 ChannelSummary(channel.name, channel.type, skipped=True)
@@ -948,11 +955,13 @@ def deliver_pending(
         jira_channels = ()
         now = clock()
         if channel.type == "jira":
-            from .jira import destination, retry_key
+            from .jira import MAX_PAUSE_SECONDS, destination, retry_key
 
             jira_channels = tuple(item.name for item in config.watch.channels
-                                  if item.type == "jira" and destination(item) == destination(channel))
-            if float(metadata.get(retry_key(channel), 0)) > now.timestamp():
+                                  if item.type == "jira" and item.enabled
+                                  and destination(item) == destination(channel))
+            # A longer pause was saved while the clock was ahead.
+            if 0 < float(metadata.get(retry_key(channel), 0)) - now.timestamp() <= MAX_PAUSE_SECONDS:
                 summaries.append(ChannelSummary(channel.name, channel.type,
                                                 error="Jira is waiting for Retry-After."))
                 continue
@@ -1334,7 +1343,8 @@ def deliver_pending(
                         break
                     if messages_sent + len(group) > MAX_MESSAGES_PER_CHANNEL:
                         break
-                    if monotonic() >= deadline:
+                    # A create that is cut off by the deadline would end as Unsure.
+                    if monotonic() >= deadline - (JIRA_RESERVE_SECONDS if jira_channels else 0):
                         break
                     if pace_needed and interval > 0:
                         remaining = deadline - monotonic()
@@ -1434,6 +1444,8 @@ def deliver_pending(
                             )
                             failed += len(event_ids)
                         error = failure.category
+                        if failure.one_ticket:
+                            continue
                         stop_channel = True
                         break
                     store.mark_delivery(event_ids, channel.name, "sent", jira_ticket=jira_ticket)
