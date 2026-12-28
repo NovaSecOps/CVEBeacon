@@ -217,9 +217,10 @@ def _read_technologies(config, client, notices, output):
         try:
             _, managed_assets = _read_managed(config, client)
         except ConfigurationError:
+            managed_assets = None
             notices.append("The managed inventory could not be read. Managed inventory coverage is unavailable.")
-    targets = match_products(client, products, snapshots if snapshots_on else {}, managed_assets)
-    ready = actions.ready_count(products)
+    targets = match_products(client, products, snapshots if snapshots_on else {}, managed_assets or [])
+    ready = None if managed_assets is None else actions.ready_count(products)
     return _group_products(products), targets, ready, reviews
 
 
@@ -280,10 +281,10 @@ class _ObservedFindings(list):
 
 
 def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None, summary=False):
-    """Read bounded, client-scoped findings in one read-only transaction."""
+    """Return bounded findings and the full scoped count only on overflow."""
     by_asset = {}
     if not targets or not path.exists():
-        return by_asset, False
+        return by_asset, 0
     asset_ids = sorted(targets)
     connection = (nullcontext(db) if db is not None else
                   closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)))
@@ -292,7 +293,7 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None, summa
         if not db.in_transaction:
             db.execute("BEGIN")
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='current_findings' AND type='table'").fetchone():
-            return by_asset, False
+            return by_asset, 0
 
         @lru_cache(maxsize=500)
         def matches(identifier, payload):
@@ -321,6 +322,7 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None, summa
             "f.first_seen, f.last_seen, json_extract(f.payload_json, '$.vulnerability') AS vulnerability"
         )
         remaining = FINDINGS_CAP
+        omitted = 0
         for start in range(0, len(asset_ids), 500):
             chunk = asset_ids[start:start + 500]
             placeholders = ",".join("?" for _ in chunk)
@@ -339,15 +341,19 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None, summa
             if not observed:
                 continue
             placeholders = ",".join("?" for _ in observed)
-            statement = (
-                f"SELECT f.asset_id, f.cve_id, {fields}, "
-                "json_extract(f.payload_json, '$.applicability') AS applicability "
+            source = (
                 f"FROM current_findings f WHERE f.asset_id IN ({placeholders}) "
                 "AND report_matches(f.asset_id, json_extract(f.payload_json, '$.asset')) "
                 "AND COALESCE(json_extract(f.payload_json, '$.applicability'), '') != 'not_affected' "
                 f"{cvedb_clause}"
                 "AND NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
-                "AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) ORDER BY f.asset_id, f.cve_id LIMIT ?"
+                "AND a.alias=f.cve_id AND a.primary_id!=f.cve_id)"
+            )
+            allowance = remaining
+            statement = (
+                f"SELECT f.asset_id, f.cve_id, {fields}, "
+                "json_extract(f.payload_json, '$.applicability') AS applicability "
+                f"{source} ORDER BY f.asset_id, f.cve_id LIMIT ?"
             )
             if summary:
                 # Apply the cap before aggregation. Keep IDs to deduplicate across sites.
@@ -371,9 +377,15 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None, summa
                     finding["versions"] = [found.version]
                     found.append(finding)
                     remaining -= 1
-                if not remaining:
-                    return by_asset, True
-    return by_asset, False
+            if not remaining:
+                # The last allowed row can also be the last match. Count the
+                # rest with identical scope, without loading further details.
+                omitted += db.execute("SELECT COUNT(*) " + source, (*observed, *cvedb_values)).fetchone()[0] - allowance
+    return by_asset, FINDINGS_CAP + omitted if omitted else 0
+
+
+def findings_limit_notice(total):
+    return f"Showing results from {FINDINGS_CAP:,} of {total:,} findings. Narrow the site or technology filters."
 
 
 def read_results(config, rows, targets, *, vulncheck=False, summary=False):
@@ -545,18 +557,20 @@ def build_report(config, client, args, *, export=False, now=None):
     categories = sorted({category for row in technologies for category in row["categories"]}, key=str.casefold)
     vulncheck_on = bool(getattr(config, "vulncheck_active", lambda: False)())
     filters = read_filters(args, sites, categories, vulncheck=vulncheck_on)
+    if ready is None:
+        filters["status"] = "any"
     selected = [row for row in technologies if _technology_matches(row, filters)]
-    unmonitored = sum(row["status"] != "monitored" for row in selected)
-    by_asset, findings_capped = read_results(config, selected, targets, vulncheck=vulncheck_on)
+    unmonitored = None if ready is None else sum(row["status"] != "monitored" for row in selected)
+    by_asset, overflow_total = read_results(config, selected, targets, vulncheck=vulncheck_on)
     if by_asset is None:
         notices.append("Current CVE findings could not be read. Counts for monitored technologies are unavailable.")
-    if findings_capped:
-        notices.append(f"Results were truncated at {FINDINGS_CAP:,} findings; narrow the window or filters.")
+    if overflow_total:
+        notices.append(findings_limit_notice(overflow_total))
 
     rows, chip_sets, severities = [], defaultdict(set), {}
     incomplete_sites = set()
     site_cves, site_totals = defaultdict(dict), {}
-    matched_rows = monitored = retained_cves = 0
+    matched_rows = monitored = retained_cves = matching_cves = 0
     cves_capped = False
     with ExitStack() as stack:
         lookup = _watch_exploitation(config, stack)
@@ -566,6 +580,8 @@ def build_report(config, client, args, *, export=False, now=None):
             return exploitation_cache.get(identifier) or lookup(identifier)
 
         for row in selected:
+            if ready is None and not row["covered_ids"]:
+                row["coverage"] = row["status"] = "unavailable"
             coverage = row["coverage"]
             current = _current_cves(row, by_asset) if coverage in {"monitored", "coverage_unknown"} else ()
             if current:
@@ -576,6 +592,7 @@ def build_report(config, client, args, *, export=False, now=None):
             if not cves and not filters["show_empty"] and coverage in {"monitored", "unmonitored"}:
                 continue
             matched_rows += 1
+            matching_cves += len(cves)
             monitored += row["status"] == "monitored"
             chip_sets["sites"].add(row["site"])
             site = row["site"] or "Site not recorded"
@@ -619,6 +636,9 @@ def build_report(config, client, args, *, export=False, now=None):
                                           for cve in retained)
                 retained_cves += len(retained)
                 cves_capped |= capped
+    if matching_cves > EXPORT_CVES:
+        prefix = "Showing" if export else "Exports include the first"
+        notices.append(f"{prefix} {EXPORT_CVES:,} of {matching_cves:,} matching CVE entries.")
     if not vulncheck_on:
         for row in rows:
             row.pop("vulncheck_kev", None)
@@ -629,6 +649,8 @@ def build_report(config, client, args, *, export=False, now=None):
     if vulncheck_on:
         summary_keys = ("sites", "cisa_kev", "eu_kev", "vulncheck_kev", "active")
     for site, group in site_totals.items():
+        if ready is None:
+            group["monitored"] = None
         group["technologies"] = sorted(group["technologies"], key=str.casefold)
         entries = site_cves[site].values()
         group["severity"] = SEVERITIES[max((entry["severity"] for entry in entries), default=0)]
@@ -646,6 +668,8 @@ def build_report(config, client, args, *, export=False, now=None):
         "high": sum(rank == SEVERITIES.index("high") for rank in severities.values()),
         "technologies": matched_rows, "monitored": monitored, "unmonitored": matched_rows - monitored,
     }
+    if ready is None:
+        summary["monitored"] = summary["unmonitored"] = None
     if incomplete_sites:
         for key in ("cves", "critical", "high", *summary_keys[1:]):
             summary[key] = summary[key] or "—"
@@ -655,7 +679,7 @@ def build_report(config, client, args, *, export=False, now=None):
         "sites": sites, "categories": categories, "unmonitored": unmonitored,
         "total_technologies": len(technologies), "site_totals": site_totals,
         "tab_counts": {} if export else section_tab_counts(
-            config, client, output=output, document=document, ready_count=ready, reviews=reviews),
+            config, client, output=output, document=document, ready_count=ready or 0, reviews=reviews),
         "show_changes": show_changes,
-        "rows_capped": matched_rows > len(rows), "cves_capped": cves_capped, "findings_capped": findings_capped,
+        "rows_capped": matched_rows > len(rows), "cves_capped": cves_capped, "findings_capped": bool(overflow_total),
     }

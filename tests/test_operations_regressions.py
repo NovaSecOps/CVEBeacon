@@ -245,8 +245,9 @@ def test_cancel_audits_requester_and_removes_queued_id(tmp_path, monkeypatch):
     assert outcome.actor == "runner" and outcome.username == "admin"
 
 
-@pytest.mark.parametrize("action", ["install", "remove"])
+@pytest.mark.parametrize("action", ["install", "remove", "pause", "resume"])
 def test_schedule_audit_failure_prevents_mutation(tmp_path, monkeypatch, action):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
     config = make_config(tmp_path)
     new_accounts(config)
     app = dashboard.create_app(config)
@@ -254,6 +255,11 @@ def test_schedule_audit_failure_prevents_mutation(tmp_path, monkeypatch, action)
     login(client)
     runner, calls = fake_scheduler({})
     app.extensions["dashboard_schedule_runner"] = runner
+    if action in {"pause", "resume"}:
+        scheduling.install(scheduling.make_plan(config.config_path, 4), run=runner)
+        if action == "resume":
+            scheduling.set_paused(config, True, run=runner)
+        calls.clear()
     monkeypatch.setattr(dashboard_ops, "_running_as_root", lambda: False)
     monkeypatch.setattr(app.extensions["dashboard_users"], "record_action", lambda *a, **kw: (_ for _ in ()).throw(StateError("audit unavailable")))
     response = submit(client, f"/operations/schedule/{action}", mode="interval", every="4", command="watch", confirm="remove")

@@ -1,17 +1,16 @@
 # Native scheduling
 
-CVEBeacon supports a single narrowly owned native schedule: the exact Windows task name `CVEBeacon Monitor`, one marked block in the current Linux user’s crontab, or a root-owned systemd timer with dashboard schedule control.
+On Windows, CVEBeacon manages the task named `CVEBeacon Monitor`. On Linux,
+use one marked block in the current user's crontab or a root-owned systemd
+timer. If both are active, the same job can run twice.
 
-Install the default four-hour schedule:
-
-```console
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install
-```
-
-Preview without modifying the host:
+From the data folder, preview the four-hour schedule. Check the account,
+configuration and command before installing.
 
 ```console
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install --every 4 --dry-run
+cvebeacon schedule install --every 4 --dry-run
+cvebeacon schedule install --every 4
+cvebeacon schedule status
 ```
 
 With no `--every` or `--times` value, setup asks for an interval and defaults to four hours. `--hours` is accepted as an alias for `--every`. For unattended installation, use a value such as `--every 4h --yes`. Windows accepts whole hours from 2 through 24. Linux cron accepts only divisors of 24 (2, 3, 4, 6, 8, 12, 24), preventing a shorter interval when the hour field wraps at midnight. NVD asks automated clients not to request modified data more often than every two hours.
@@ -21,7 +20,7 @@ With no `--every` or `--times` value, setup asks for an interval and defaults to
 Use `--times` with one to twelve distinct local times in `HH:MM` form:
 
 ```console
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install --times 07:00,19:00
+cvebeacon schedule install --times '07:00,19:00'
 ```
 
 `--times` and `--every` are mutually exclusive. Duplicate times, `24:00`, a
@@ -63,6 +62,9 @@ status` shows the account when the task XML has a `UserId`, and whether the task
 runs while logged off. S4U is not used: Windows refuses passwordless S4U for
 this setup, and a password-logon task is the documented alternative.
 
+For account names and paths with accents, CVEBeacon reads the task details
+in UTF-16, UTF-8 or the Windows OEM code page.
+
 ## What runs
 
 `--command scan|watch|both` chooses the scheduled action. With no value, it
@@ -77,6 +79,9 @@ follows the configuration:
 `<executable> --config <path> run`: `scan` when a configured or uploaded inventory is available,
 then `watch run` when `[watch].enabled` is true, in that order in one process.
 It is one cron line or one Windows task action, never shell chaining.
+
+To hear about new KEV entries sooner, use `schedule install --command both --every 2`.
+This scans your inventory and updates Watch every two hours, making more requests to outside sources.
 
 `run` reports the most severe result of its parts:
 
@@ -140,10 +145,15 @@ Use **Operations → Schedule** to select an interval from 2 to 24 hours or fixe
 local times. Saving requires review and is recorded in the account audit
 trail. The service account owns both the cadence and the admission history in
 `schedule.json`. Checks skip when the recorded start is in the future and
-report an error when history is more than five minutes ahead. An account that
-can edit the file also has
-authority to start monitoring directly. Systemd unit changes require an
-administrator.
+report an error when history is more than five minutes ahead. In that case,
+`run --if-due` exits with code 2 and leaves the schedule unchanged. **Home**
+warns while the clock is behind by more than five minutes. Check the server
+time and clock synchronisation. The timer checks again at the next tick.
+If the clock was ahead earlier and is correct now, save the schedule again. This
+clears the future start.
+
+An account that can edit the file also has authority to start monitoring
+directly. Systemd unit changes require an administrator.
 
 The root-only commands are idempotent:
 
@@ -154,8 +164,140 @@ sudo cvebeacon schedule timer-control disable
 
 `disable` removes the two `dashboard-schedule.conf` drop-ins and reloads the
 original unit configuration. It restarts a previously active timer and keeps
-an inactive timer stopped. If a switch is interrupted, repeat the command to
-recover the previous unit configuration before retrying the change.
+an inactive timer stopped. The current reference service runs `run --if-due`,
+so it still follows the saved schedule and pause. A service without `--if-due`
+ignores a saved pause until you enable dashboard control again. Use
+`schedule resume` to restart automatic runs. If a switch is interrupted,
+repeat the command to recover the previous unit configuration before retrying
+the change.
+
+## Pause and resume
+
+Use **Schedule → Pause** before maintenance. Choose **Resume** when you are
+ready. For cron and Windows, use the same account, configuration and program
+path as the installed schedule. If the schedule shows **Unknown**, check
+`schedule status` before trying to pause or resume it.
+
+```console
+cvebeacon --config CONFIG schedule pause
+cvebeacon --config CONFIG schedule status
+cvebeacon --config CONFIG schedule resume
+```
+
+Pause and resume ask for confirmation. Use `--yes` to skip the prompt or
+`--dry-run` to preview the change. Repeating either action leaves the schedule
+unchanged. A run in progress continues. You can still start a scan by hand.
+Status keeps showing the times and commands. Installing a replacement makes it
+active. You can also remove a paused cron block or Windows task.
+The native updater refuses a paused cron block too, so remove it before an update.
+
+If CVEBeacon cannot pause a cron block you edited by hand, it leaves the
+block unchanged. Use `crontab -e` to restore the original lines, or replace
+the block with `schedule install`. Then try again.
+
+Cron skips missed times. Windows keeps the task and its missed-start policy.
+With dashboard timer control, checks continue every 15 minutes and log that
+the schedule is paused. After you resume, the next check catches up at most
+one missed run. The service still
+sets the command. Change its times with **Schedule** or `schedule install`.
+Removing a cron block leaves the systemd timer alone.
+
+On Linux, if the matching timer is off and disabled at boot, `schedule status`
+shows cron alone. Otherwise it shows the timer state and whether it starts
+at boot. It also shows an active managed cron schedule
+for the same program and configuration under the current account. A stopped
+or paused timer does not stop cron. A service using `--if-due` follows a
+saved pause even with a custom timer interval. If the saved schedule is
+unreadable, check the error and the cron times separately. If both are
+active, check for duplicate runs before deciding which schedule to keep.
+
+For a direct systemd timer, ask an administrator to run
+`sudo systemctl stop cvebeacon.timer` and later
+`sudo systemctl start cvebeacon.timer`. A timer enabled at boot can start
+again after a restart.
+
+To use cron instead of the timer, first run
+`sudo systemctl disable --now cvebeacon.timer`. The dashboard and the
+`schedule` commands then use the cron block.
+
+**Going back to 0.5.0.** Cron entries stay commented and the Windows task
+stays disabled, although 0.5.0 does not label them paused.
+For dashboard timer control, stop the timer and run `schedule resume` with
+the newer release before switching back, because 0.5.0 rejects `paused_at`
+in `schedule.json` and skips the run with `schedule data file is invalid`.
+
+## Monthly client reports
+
+Use one separate schedule for [client workbooks](USER_GUIDE.md#monthly-client-workbooks).
+Run it on day 1 after midnight UTC, away from scans. The examples use
+05:30 UTC. Adjust local times for the time zone and daylight saving.
+Use absolute paths and an account that can read the configuration and
+scan history and write private files in the output directory. Keep logs private.
+If your installation has no `/opt/cvebeacon/current` folder, use
+`/opt/cvebeacon/.venv/bin/cvebeacon` in the Linux examples.
+**The ZIP contains data for all clients.** Check every workbook for findings
+before you send it. Check for clients no longer in the current inventory. A repeat run leaves the existing ZIP in place.
+
+### Cron
+
+On a host where cron uses UTC, add this line to the service account's
+crontab outside the CVEBeacon schedule block.
+
+```cron
+30 5 1 * * /opt/cvebeacon/current/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml client-reports --output-dir /var/lib/cvebeacon/monthly
+```
+
+Check the command output. Exit `0` means the ZIP was written, even if
+**Incomplete comparisons** or **Shortened lists** names clients. A client
+can appear on both lines. Exit `4` means there was nothing to
+compare and no ZIP. Exit `2` means an error.
+
+### Systemd timer
+
+Save these files in `/etc/systemd/system/`. Set `User` to the service account.
+
+`cvebeacon-monthly.service`
+
+```ini
+[Service]
+Type=oneshot
+User=cvebeacon
+ExecStart=/opt/cvebeacon/current/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml client-reports --output-dir /var/lib/cvebeacon/monthly
+```
+
+`cvebeacon-monthly.timer`
+
+```ini
+[Timer]
+OnCalendar=*-*-01 05:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Run `sudo systemctl daemon-reload` and
+`sudo systemctl enable --now cvebeacon-monthly.timer`.
+Check `journalctl -u cvebeacon-monthly.service` for the file path and
+both lists, **Incomplete comparisons** and **Shortened lists**.
+A written ZIP returns `0`. Systemd flags both
+`4` (nothing to compare, no ZIP) and `2` (error) as failed runs.
+
+### Windows Task Scheduler
+
+Choose **Create Task** and select the service account. Add a **Monthly**
+trigger for day **1** of every month at a local time after midnight UTC.
+Choose **Start a program**. Set **Program/script** to the full path of
+`cvebeacon.exe` and put the following in **Add arguments**.
+
+```text
+--config "C:\CVEBeacon\data\cvebeacon.toml" client-reports --output-dir "C:\CVEBeacon\data\monthly"
+```
+
+Choose **Run whether user is logged on or not** for unattended runs.
+Check **Last Run Result** and the output folder each month. A result of
+`0x0` means the ZIP was written, `0x4` means there was nothing to compare
+and no ZIP, and `0x2` from CVEBeacon means an error.
 
 ## Single-flight lock
 
@@ -186,8 +328,9 @@ shared-directory lock only once, and releases any partial acquisition if a
 later lock is busy. Inventory-only or watch-only runs take only the applicable
 lock. Configurations sharing either storage location therefore coordinate even
 when their other location differs. The dashboard's background jobs take the
-same locks. A second interactive CLI or scheduled run fails immediately with
-`another run is in progress` and exit code `2`; it does not wait. Dashboard
+same locks. If a lock is busy, the timer check (`run --if-due`) exits `0`
+without recording a start. Other interactive or scheduled runs fail immediately with
+`another run is in progress` and exit code `2`. Dashboard
 manual jobs queue instead (see below). No run changes state concurrently. The
 operating system releases the lock when a process exits, including after a
 crash.
@@ -199,8 +342,24 @@ cvebeacon schedule status
 cvebeacon schedule remove
 ```
 
-`schedule status` shows the installed times or interval and the commands, each
-listed once. Removal requires confirmation unless `--yes` is used. It never
+`schedule status` shows the installed times or interval and the commands.
+When CVEBeacon manages cron or a Windows task, `schedule status` and
+`schedule install` warn about a different configuration or program path. Links to the
+same launcher count as the same program. A different Python interpreter
+can trigger a warning even in the same directory. Separate virtual environments
+can also share a system Python and still run different copies of CVEBeacon.
+Check the path before confirming replacement. With `--yes`, installation prints the
+warning and replaces the schedule without asking. A preview for another
+platform cannot check the schedule on that platform. If the scheduler cannot
+be read, you can still preview the plan. Installation stops.
+
+On Windows, CVEBeacon reads Unicode replies or uses the console output code
+page. Without a console, it tries UTF-8 and then the system OEM code page.
+The Windows result code identifies a missing task in any language. An account
+lookup error, a stopped scheduler service or a permission error means the
+task could not be checked.
+
+Removal requires confirmation unless `--yes` is used. It never
 performs wildcard deletion. On Linux, only text between
 `# BEGIN CVEBEACON MANAGED` and `# END CVEBEACON MANAGED` is replaced or
 removed; unrelated crontab entries are preserved byte for byte, including
@@ -213,8 +372,9 @@ the original final newline state.
 The generated command uses absolute executable and configuration paths. A packaged executable schedules itself. A source invocation uses the installed console launcher when available, or the active Python interpreter with `-m cvebeacon`.
 
 Cron, Task Scheduler, interactive commands and dashboard jobs share storage locks.
-If a scheduled or interactive command encounters a held lock, it exits `2` with
-the holder's account, host, PID, UTC start and short command label when readable.
+When a command reports a held lock, it includes the holder's account, host,
+PID, UTC start and short command label when readable.
+With dashboard timer control, the next check tries again.
 Wait for that run to finish; cancellation from Operations is offered only when
 the holder is a dashboard job. The dashboard shows external holders in its
 **Active run** panel without a cancel button. Its manual jobs wait in the queue
@@ -241,6 +401,11 @@ Before timer control is enabled, the page shows the current schedule and the
 one-time root command for eligible installations. With control enabled, the
 dashboard edits the private data-directory schedule and shows the last
 scheduled monitoring start separately from the last timer check.
+
+For a direct systemd timer, **Schedule** and **Home** show **Finished with
+warnings** for exit code 4. The scan may have finished with inconclusive
+results for some assets, or it may be incomplete. Check **Latest attempt**
+on **Home** for the scan result.
 
 Other standalone installs use the native Windows task or managed Linux
 crontab editor. When an administrator update policy is present and the

@@ -2,7 +2,7 @@
     and the notice area. Import with context, or include it after setting
     `section` to a dict with page, endpoint, description and optional primary
     action fields. It never contains inline style or script. -#}
-{% from 'ui.html' import page_header, section_tabs, callout %}
+{% from 'ui.html' import page_header, section_tabs, callout, inventory_scan %}
 {% from 'web_assets_import_card.html' import notice as import_notice with context %}
 {% set counts = tab_counts | default({}) %}
 
@@ -23,12 +23,12 @@
 <div class="client-switcher-panel">
 <form method="get" action="{{ url_for(section.endpoint) }}">
 <div class="field"><label for="web-client-switch">Client name</label><input id="web-client-switch" name="client" value="{{ client }}" list="inventory-client-names" required maxlength="256"><datalist id="inventory-client-names">{% for name in inventory_clients %}<option value="{{ name }}">{% endfor %}</datalist></div>
-<div class="form-actions"><button class="btn btn-small" type="submit">Open</button></div>
+<div class="form-actions"><button class="btn btn-small" type="submit" aria-label="Open selected client">Open</button></div>
 </form>
 {% if clients %}
 <p class="help">Saved clients</p>
 <ul>{% for name in clients[:8] %}<li><a href="{{ url_for(section.endpoint, client=name) }}"{% if name == client %} aria-current="true"{% endif %}>{{ name }}</a></li>{% endfor %}</ul>
-{% if clients | length > 8 %}<p class="help"><a href="{{ url_for('watch.clients') }}">All clients</a></p>{% endif %}
+{% if clients | length > 8 %}<p class="help">Showing 8 of {{ clients|length }} saved clients. <a href="{{ url_for('watch.clients') }}">All clients</a></p>{% endif %}
 {% endif %}
 </div>
 </details>
@@ -60,11 +60,28 @@
   {'label': 'Report', 'url': url_for('tech_report.index', client=client), 'current': section.page == 'report'}
 ] %}
 {{ section_tabs(tabs, 'Web assets') }}
+{% if counts.get('unknown') %}
+{% call callout('warning', 'Version unknown · ' ~ counts.unknown ~ (' product' if counts.unknown == 1 else ' products')) %}
+<p><a href="{{ url_for('web.products', client=client, version='without') }}">Review products and sites</a>. Ask the client for the installed version. Enter it in inventory or mark the product as reported.</p>
+{% if counts.unmonitored %}<p>Add a missing product to inventory and scan it to see possible CVEs. Verify inferred products first.</p>{% endif %}
+{% if section.page == 'products' and versions_hidden %}<p>{% if can_add and counts.blank_candidates %}Choosing <strong>Add without a version</strong> also selects the product. {% endif %}Possible matches need review.</p>{% endif %}
+{% if section.page == 'products' and can_add and counts.blank_candidates %}
+<form method="post" class="form-actions" action="{{ url_for('web.inventory_preview') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">
+<button type="submit" class="btn btn-small btn-secondary" name="action" value="without-version">Preview all eligible products without a version</button>
+</form>
+{% endif %}
+{% endcall %}
+{% endif %}
 {% endif %}
 
 {% if error %}{% call callout('danger', 'The change was not saved') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 {% if client and section.page in ('overview', 'changes') and request.args.get('sync_result') == 'update' %}
-{% call callout('success') %}<p>Version saved. {% if can('run') and has_client_inventory and not g.restore_warning %}<a href="{{ url_for('client_inventory.detail', key=client_key, _anchor='scan-inventory') }}">Run an inventory scan</a>{% else %}Run an inventory scan{% endif %} to check it.</p>{% endcall %}
+{% set can_scan = can('run') and has_client_inventory and not g.restore_warning %}
+{% call callout('success') %}
+<p>Version saved. {% if can_scan and section.page == 'overview' %}<a href="{{ url_for('client_inventory.detail', key=client_key, _anchor='scan-inventory') }}">Run an inventory scan</a>{% else %}Run an inventory scan{% endif %} to check it.</p>
+{% if can_scan and section.page == 'changes' %}{{ inventory_scan(csrf, client) }}{% endif %}
+{% endcall %}
 {% endif %}
 {% if added and client %}{% call callout('success', 'Products added') %}<p>Added {{ added }} product{{ '' if added == 1 else 's' }} to {{ client }}'s inventory. The next scan checks {{ 'it' if added == 1 else 'them' }} for CVEs. <a href="{{ url_for('client_inventory.detail', key=client_key, name=client) }}">Open the client's inventory</a>.</p>
 {% if section.page == 'products' %}<p>{{ added }} in this batch · {{ ready_shown }} remaining ready to add{% if flt.active %} with these filters{% endif %}.</p>{% endif %}{% endcall %}

@@ -2,7 +2,7 @@
 {% set nav_active = 'client_inventory.index' if is_unassigned else 'watch.clients' %}
 {% from 'watch_macros.html' import stamp %}
 {% from 'macros.html' import client_warning, current_assets, review_assets, inconclusive_assets %}
-{% from 'ui.html' import button, card, callout, empty_state, link_button, page_header, pagination, steps, table_wrap %}
+{% from 'ui.html' import button, card, callout, empty_state, inventory_scan, link_button, page_header, pagination, steps, table_wrap %}
 {% block title %}{{ profile.name }} · CVEBeacon{% endblock %}
 {% block content %}
 {% set can_manage = enabled and accounts and 'manage_inventory' in permissions and not read_only %}
@@ -10,11 +10,7 @@
 <div class="client-detail">
 {% call page_header(profile.name, 'Review this inventory and its saved rows. No client is assigned.' if is_unassigned else none) %}
 {% if can_scan %}
-<form method="post" id="scan-inventory" action="{{ url_for('operations.run_job') }}">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <input type="hidden" name="operation" value="scan">
-  {{ button('Run a scan now for all clients') }}
-</form>
+{{ inventory_scan(csrf, none if is_unassigned else profile.name) }}
 {% endif %}
 {% if can_manage and is_unassigned %}
 {{ link_button('Add inventory', upload_href) }}
@@ -35,23 +31,39 @@
 
 {% if error %}{% call callout('danger', 'Inventory action could not be completed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 {% if warning %}{% call callout('warning', 'Inventory needs attention') %}<p>{{ warning }}</p>{% endcall %}{% endif %}
-{% if notice %}{% call callout('success') %}<p>{{ notice }}</p>{% endcall %}{% endif %}
+{% if notice %}{% call callout('success', focus=true) %}<p>{{ notice }}</p>{% endcall %}{% endif %}
 {% if not enabled %}
 {% call callout('warning', 'Uploads are unavailable') %}<p>Ask an administrator to check inventory settings.</p>{% endcall %}
 {% endif %}
 
 {{ client_warning(scan_status) }}
+{% if reminders %}
+{% call card('Version unknown · ' ~ reminder_count ~ (' product' if reminder_count == 1 else ' products'), id='version-unknown') %}
+<p>Ask the client for the installed version and enter it in inventory. Possible matches need confirmation.</p>
+{% for item in reminders %}
+{% if loop.index == 4 %}<details><summary>Show {{ reminders|length - 3 }} more</summary>{% endif %}
+<p class="break"><strong>{{ item.product }}</strong>{% if item.sites %} · {{ item.sites }}{% endif %}
+<br>{{ item.counts }}{% if item.top %}. Check first
+{% for identifier in item.top %}<a href="{{ url_for('watch.cve', cve_id=identifier, client=profile.name) if identifier.startswith('CVE-') else url_for('findings', exact_advisory=identifier, client=profile.name) }}">{{ identifier }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+{% endif %}</p>
+{% if loop.last and loop.index >= 4 %}</details>{% endif %}
+{% endfor %}
+{% if reminder_count > reminders|length %}<p>Showing {{ reminders|length }} of {{ reminder_count }} products.</p>{% endif %}
+{% if reminders|selectattr('unmonitored')|first %}<p>Add a missing product to inventory and scan it to see possible CVEs. Verify inferred products first.</p>{% endif %}
+{% if web_asset_count or reminders|selectattr('unmonitored')|first %}<a href="{{ url_for('web.products', client=profile.name, version='without') }}">Review products and sites or add products without a version</a>{% endif %}
+{% endcall %}
+{% endif %}
 {% if summary %}<h2 class="section-heading">At last successful scan</h2>
 <p>{{ summary.assets }} scanned · {{ inconclusive_assets(summary.inconclusive) }}</p>{% endif %}
 <div class="card client-summary">
 <dl>
   {% if not is_unassigned %}
-  <div><dt>Affected advisories</dt><dd>{% if summary %}<a href="#affected">{{ summary.affected }}</a>{% else %}—{% endif %}</dd></div>
-  <div><dt>Advisories needing review</dt><dd>{% if summary %}<a href="#needs-review">{{ summary.needs_review }}</a>{% else %}—{% endif %}</dd></div>
+  <div><dt>Affected advisories</dt><dd>{% if summary %}<a aria-label="{{ summary.affected }} affected advisories" href="#affected">{{ summary.affected }}</a>{% else %}—{% endif %}</dd></div>
+  <div><dt>Advisories needing review</dt><dd>{% if summary %}<a aria-label="{{ summary.needs_review }} advisories needing review" href="#needs-review">{{ summary.needs_review }}</a>{% else %}—{% endif %}</dd></div>
   <div><dt>Assets needing review</dt><dd>{{ review_assets(summary) if summary else '—' }}</dd></div>
   {% endif %}
   <div><dt>Assets{% if count is not none %}<span class="visually-hidden"> in the uploaded inventory</span>{% endif %}</dt>
-    <dd>{% if count is not none %}<a href="{{ url_for('client_inventory.unassigned_detail', rows_page=1) if is_unassigned else url_for('client_inventory.detail', key=key, name=profile.name, rows_page=1) }}#saved-inventory">{{ count }}</a>{% elif summary %}{{ current_assets(profile.name, current_count) }}{% else %}—{% endif %}</dd></div>
+    <dd>{% if count is not none %}<a aria-label="{{ count }} saved assets" href="{{ url_for('client_inventory.unassigned_detail', rows_page=1) if is_unassigned else url_for('client_inventory.detail', key=key, name=profile.name, rows_page=1) }}#saved-inventory">{{ count }}</a>{% elif summary %}{{ current_assets(profile.name, current_count) }}{% else %}—{% endif %}</dd></div>
 </dl>
 <dl class="client-dates">
   <dt>Last inventory change</dt><dd>{% if restored %}Restored {% endif %}{% if last_saved %}<time>{{ stamp(last_saved) }}</time>{% else %}{{ stamp(last_saved) }}{% endif %}{% if upload %} by {{ upload[0] }}{% endif %}</dd>
@@ -60,6 +72,7 @@
   <dd>{% if scan_schedule == 'scan' and count is none %}Scans are scheduled.
     {% elif scan_schedule == 'scan' %}Your next scheduled scan will include this inventory.
     {% elif scan_schedule == 'watch' %}Your schedule runs watch jobs only.
+    {% elif scan_schedule == 'paused' %}The schedule is paused.
     {% elif scan_schedule == 'none' %}There is no installed native schedule.
     {% else %}Unknown.{% endif %}
     {% if scan_schedule != 'scan' %}{% if accounts and 'manage_schedule' in permissions %}<a href="{{ url_for('operations.schedule') }}">Schedule</a>{% else %}Ask an administrator to change the schedule.{% endif %}{% endif %}
@@ -79,8 +92,13 @@
   {% if count_for_status > items|length %}<p class="muted">{{ count_for_status - items|length }} more advisories not shown.</p>{% endif %}
 {% endfor %}
 <p class="muted">The latest successful scan covered {{ summary.assets }} asset{{ '' if summary.assets == 1 else 's' }}. Missing results are not proof that the client is unaffected.</p>
-{% if current_count %}{{ link_button('View findings for this client', url_for('findings', client=profile.name), kind='secondary') }}{% endif %}
+<div class="form-actions">
+{% set counts = finding_counts(client=profile.name) %}
+{% for title, total, target in [('Last successful scan', counts.latest, url_for('findings', scan_client=profile.name)), ('Include older findings', counts.total, url_for('findings', client=profile.name))] %}
+{{ link_button(title ~ (' · ' ~ total ~ (' finding' if total == 1 else ' findings') if counts else ''), target, kind='secondary') }}
+{% endfor %}
 {{ link_button('View alerts for this client', url_for('watch.events', client=summary.name), kind='secondary') }}
+</div>
 {% endcall %}
 {% elif not is_unassigned and not scan_status.incomplete %}
 {{ empty_state('No scan results for ' ~ profile.name, 'Run a successful inventory scan to see findings for this client.') }}
@@ -98,13 +116,11 @@
 <details{% if rows_open %} open{% endif %}>
 <summary>Show assets · rows {{ row_start }}–{{ row_end }} of {{ count }}</summary>
 <div>
-{% call table_wrap('Saved assets') %}
-<table class="table-dense review-table" role="table">
+{% call table_wrap('Saved assets', 'table-dense review-table', stacked=true) %}
   <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset ID</th><th role="columnheader" scope="col">Vendor</th><th role="columnheader" scope="col">Product</th><th role="columnheader" scope="col">Version</th><th role="columnheader" scope="col">Client</th></tr></thead>
   <tbody role="rowgroup">{% for asset in assets %}
   <tr role="row"><th role="rowheader" data-label="Asset ID" scope="row" class="break">{{ asset.asset_id }}</th><td role="cell" data-label="Vendor">{{ asset.vendor }}</td><td role="cell" data-label="Product">{{ asset.product }}</td><td role="cell" data-label="Version">{{ asset.version }}</td><td role="cell" data-label="Client">{{ asset.client or 'No client' }}</td></tr>
   {% else %}<tr role="row"><td role="cell" colspan="5">No rows are saved in this inventory.</td></tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 {% if row_pages > 1 %}{{ pagination(row_page, row_previous ~ '#saved-inventory' if row_previous else none, row_next ~ '#saved-inventory' if row_next else none, noun='saved assets') }}{% endif %}
 </div>

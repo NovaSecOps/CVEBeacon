@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from io import BytesIO
 from importlib.metadata import version as package_version
 import ipaddress
@@ -25,11 +26,13 @@ from . import restore_marker
 from .inventory_journal import InventoryUnavailable, pending_exists
 from .alert_groups import VersionSummary, version_group, version_product
 from .applicability import VERSION_UNKNOWN_REASON
+from .client_calls import finding_ids
+from .clients import scanned_client_keys
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
 from .inventory import has_control_characters, load_inventory, validate_records
-from .managed_inventory import ManagedInventoryCollision, inventory_files
+from .managed_inventory import ManagedInventoryCollision, client_key, inventory_files
 from .models import Applicability, Asset, QueryCVE, QueryResult
 from .optional_sources import (
     filter_health,
@@ -39,7 +42,7 @@ from .optional_sources import (
 )
 from .reporting import write_json, write_xlsx
 from .sources.common import cve_id, cve_ids
-from .state import SNAPSHOT_PARTS, StateStore
+from .state import INTERRUPTED_SCAN, SNAPSHOT_PARTS, StateStore, scan_clock_warning
 from .web_inventory import matches_target, unknown_release
 from .watch.users import BOOTSTRAP, UserStore
 from .watch.permissions import PERMISSIONS
@@ -344,18 +347,15 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
     clients: dict[str | None, dict] = {}
     for row in rows:
         asset = row["finding"]["asset"]
-        client = row["display_client"]
-        client_key = client or None
-        client_group = clients.setdefault(
-            client_key, {"label": client or "No client", "assets": {}})
+        client_group = clients.setdefault(row["display_client"] or None, {"assets": {}})
         asset_id = str(asset.get("asset_id") or "")
         asset_group = client_group["assets"].setdefault(
             asset_id, {"rows": []})
         asset_group["rows"].append(row)
     groups = []
-    for client_key in sorted(
+    for name in sorted(
             clients, key=lambda value: (value is None, (value or "").casefold(), value or "")):
-        source = clients[client_key]
+        source = clients[name]
         assets = []
         counts: Counter = Counter()
         for asset_id in sorted(source["assets"], key=lambda value: (value.casefold(), value)):
@@ -384,7 +384,7 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
             asset_group["badges"] = _finding_badges(asset_counts)
             assets.append(asset_group)
         groups.append({
-            "label": source["label"],
+            "name": name,
             "assets": assets,
             "asset_count": len(assets),
             "finding_count": sum(asset["count"] for asset in assets),
@@ -457,10 +457,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         TRUSTED_HOSTS=None if wildcard else list({host, "localhost", "127.0.0.1", "[::1]"}),
     )
     store = StateStore(config.database_path)
-    from . import dashboard_decisions as decisions
-    from .dashboard_home import HomeContextCache
+    from . import dashboard_calls, dashboard_decisions as decisions
+    from .dashboard_home import HomeContextCache, _path_fingerprint
     from .dashboard_watch import register_watch
     app.extensions["client_asset_counts"] = HomeContextCache()
+    finding_summaries = HomeContextCache()
     register_watch(app, config)
 
     @app.before_request
@@ -684,7 +685,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False,
                  parts=SNAPSHOT_PARTS, summarize_findings: bool = False,
-                 asset_id: str | None = None, now: datetime | None = None, db=None, prior=None):
+                 asset_id: str | None = None, now: datetime | None = None, db=None, prior=None,
+                 reuse_summaries=False):
         vulncheck_on = config.vulncheck_active()
         cvedb_on = config.cvedb_active()
         now = now or datetime.now(timezone.utc)
@@ -692,6 +694,18 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             parts = parts | {"reviews"}
         if "findings" in parts:
             parts = parts | {"observations"}
+        cache = None
+        if reuse_summaries and not g.restore_warning:
+            # Capture before the first read in this transaction. Never publish
+            # a snapshot if a writer changed the database while we read it.
+            stamp = _path_fingerprint(config.database_path)
+
+            def cache(run_id, records):
+                def key():
+                    return (run_id, stamp) if stamp == _path_fingerprint(config.database_path) else object()
+
+                return finding_summaries.get(key, lambda: tuple(records()))
+
         data = store.dashboard_snapshot(
             include_cvedb_only=cvedb_on,
             include_vulncheck=vulncheck_on,
@@ -699,6 +713,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             parts=parts,
             review_keys=prior or (),
             summarize_findings=summarize_findings,
+            summary_cache=cache,
             summarize_health=home,
             asset_id=asset_id,
             now=now,
@@ -886,7 +901,36 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             data["assets"] = []
         return data
 
+    @app.template_global()
+    def finding_counts(*, cve=None, client=None):
+        """Use the same visible rows and client assignments as the two Findings links."""
+        from .clients import _read
+
+        def read(db):
+            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, db=db,
+                            reuse_summaries=True)
+            rows = data["findings"]
+            if client:
+                total = sum(row["display_client"].casefold() == client.casefold() for row in rows)
+                latest = store.client_scan_findings(db, data, client)
+                return None if data["findings_incomplete"] else dict(latest=len(latest), total=total)
+            owners = Counter(row["display_client"].casefold() for row in rows
+                             if cve in {v.upper() for v in finding_ids(row["finding"]["vulnerability"])})
+            return dict(total=owners.total(), unassigned=owners[""], clients=len(owners.keys() - {""}),
+                        incomplete=data["findings_incomplete"])
+
+        try:
+            if getattr(g, "read_only_storage", False):
+                return None
+            if cve and not config.database_path.exists():
+                return dict(total=0, incomplete=False)
+            return _read(config.database_path, read, None)
+        except CVEBeaconError:
+            return None
+
     decisions.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
+    if config.dashboard.client_contacts:
+        dashboard_calls.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
 
     def mark_findings(rows, data, now, db):
         """Say which findings are for the current inventory and the latest scan."""
@@ -987,6 +1031,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         return render_template(
             "overview.html",
             data=data,
+            interrupted=data["attempt"] and data["attempt"]["message"] == INTERRUPTED_SCAN,
+            clock_warning=scan_clock_warning(data["latest"] and data["latest"]["completed_at"], datetime.now(timezone.utc)),
             home=home,
             setup=gather(config, viewer=Viewer.from_flask(app)),
         )
@@ -1059,6 +1105,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         client = filters["client"].casefold()
         search = wanted or query or client or filters["exact_asset"] or filters["exact_advisory"] or filters["exact_cve"]
 
+        @lru_cache(maxsize=512)
+        def search_ids(identifiers):
+            return (" ".join(identifiers), " ".join(value for value in identifiers if value.startswith("CVE-")))
+
         def text_matches(asset, vuln, label):
             if client and client != label.casefold():
                 return False
@@ -1066,13 +1116,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return False
             if vuln and filters["exact_advisory"] and filters["exact_advisory"] != (vuln.get("advisory_id") or vuln.get("cve_id")):
                 return False
-            identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
-            if vuln and filters["exact_cve"] and filters["exact_cve"].upper() not in {value.upper() for value in identifiers}:
+            if vuln and filters["exact_cve"] and filters["exact_cve"].upper() not in {value.upper() for value in finding_ids(vuln)}:
                 return False
             if not (wanted or query):
                 return True
-            fields = {"asset": asset["asset_id"], "client": label or "No client", **{key: asset.get(key, "") for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")},
-                      "advisory": " ".join(sorted(identifiers)), "cve": " ".join(sorted(value for value in identifiers if value.startswith("CVE-")))}
+            advisory, cve = search_ids(tuple(sorted(finding_ids(vuln))))
+            fields = {"asset": asset["asset_id"], "client": label or "No client", **{key: asset.get(key, "") for key in asset_keys[1:]},
+                      "advisory": advisory, "cve": cve}
             return (all(value in str(fields[key]).casefold() for key, value in wanted.items()
                         if vuln or key in asset_keys)
                     and (not vuln and advisory_query
@@ -1103,7 +1153,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         with store.reading() as db:
             prior = decisions.latest(users)
             data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db, prior=prior,
-                            asset_id=web_asset or None)
+                            asset_id=web_asset or None, reuse_summaries=not web_asset)
             if web_asset:
                 from .tech_report import _read_findings
 
@@ -1162,6 +1212,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if len(page_rows) != len(selected):
                 rows[start:start + len(selected)] = page_rows
             mark_findings(page_rows, data, now, db)
+            if config.dashboard.client_contacts and g.accounts and page_rows:
+                call_data = (snapshot(parts={"assets", "findings"}, summarize_findings=True, now=now, db=db)
+                             if web_asset else data)
+                # Another person can save an entry while this page is read. Take the time again.
+                dashboard_calls.attach(config, users, db, call_data, page_rows, datetime.now(timezone.utc))
         summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
         cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in exposure)
         # Older Coverage links use applicability. Keep the finding filter separate on round trips.
@@ -1188,22 +1243,33 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         back = findings_url(page=page if "page" in request.args else None)
         for row in page_rows:
             row["back"] = back
+
+        def summary_url(applicability=None):
+            # Counts link to their matching rows. A zero offers a different list.
+            key, value = ("applicability", applicability) if applicability else ("cisa", "yes")
+            count = summary_counts[applicability] if applicability else cisa[True]
+            if count:
+                return findings_url(work="", **{key: value})
+            if filters[key] == value:
+                return findings_url()
+            return findings_url(applicability=applicability, cisa="" if applicability else "yes")
+
         summary = [
-            {"label": "Affected findings", "value": summary_counts["affected"],
+            {"label": "Affected findings", "filter_label": "Affected", "value": summary_counts["affected"],
              "help": "", "tone": "critical",
-             "url": findings_url(work="", applicability="affected")},
-            {"label": "Findings needing review", "value": summary_counts["needs_review"],
+             "url": summary_url("affected")},
+            {"label": "Findings needing review", "filter_label": "Needs review", "value": summary_counts["needs_review"],
              "help": "A person must decide", "tone": "warning",
-             "url": findings_url(work="", applicability="needs_review")},
-            {"label": "Findings with unknown coverage", "value": summary_counts["coverage_unknown"],
+             "url": summary_url("needs_review")},
+            {"label": "Findings with unknown coverage", "filter_label": "Coverage unknown", "value": summary_counts["coverage_unknown"],
              "help": "The scan could not check these", "tone": "warning",
-             "url": findings_url(work="", applicability="coverage_unknown")},
-            {"label": "CISA KEV findings", "value": cisa[True],
+             "url": summary_url("coverage_unknown")},
+            {"label": "CISA KEV findings", "filter_label": "CISA KEV", "value": cisa[True],
              "help": f"CISA KEV · listed · {cisa[None]} unknown", "tone": None,
-             "url": findings_url(work="", cisa="yes")},
-            {"label": "Findings marked not affected", "value": summary_counts["not_affected"],
+             "url": summary_url()},
+            {"label": "Findings marked not affected", "filter_label": "Not affected", "value": summary_counts["not_affected"],
              "help": "Check the observation date", "tone": None,
-             "url": findings_url(work="", applicability="not_affected")},
+             "url": summary_url("not_affected")},
         ]
 
         filter_labels = {
@@ -1275,6 +1341,22 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             )
         page = min(page, total_pages)
         groups = _finding_groups(page_rows, data["inventory"])
+        # A retained finding can outlive both the scanned client and its profile.
+        names = [group["name"] for group in groups if group["name"]]
+        scanned = (scanned_client_keys(config.database_path, data["successful"]["run_id"], names)
+                   if names and data["successful"] else set())
+        for group in groups:
+            name = group["name"]
+            if not name:
+                continue
+            try:
+                key = client_key(name)
+            except ConfigurationError:
+                continue
+            if name.casefold() in scanned or (
+                config.managed_inventory and (config.inventory_directory / f"{key}.client").is_file()
+            ):
+                group["profile"] = url_for("client_inventory.detail", key=key, name=name)
         previous_url = findings_url(page=str(page - 1)) if page > 1 else None
         next_url = findings_url(page=str(page + 1)) if page < total_pages else None
         coverage_counts = Counter(row["coverage"] for row in data["coverage"])
@@ -1310,9 +1392,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         cursor = _text(request.args, "before")
         if cursor and (not cursor.isascii() or not cursor.isdigit() or not 1 <= int(cursor) <= 2**63 - 1):
             abort(400)
-        rows = store.history(asset_id=asset_id or None, cve_id=cve_id or None, limit=200, before_event_id=int(cursor) if cursor else None)
-        return render_template("history.html", rows=rows, asset_id=asset_id, cve_id=cve_id,
-                               next_cursor=rows[-1]["event_id"] if len(rows) == 200 else None)
+        rows = store.history(asset_id=asset_id or None, cve_id=cve_id or None, limit=201, before_event_id=int(cursor) if cursor else None)
+        return render_template("history.html", rows=rows[:200], asset_id=asset_id, cve_id=cve_id,
+                               next_cursor=rows[199]["event_id"] if len(rows) > 200 else None)
 
     @app.get("/event/<int:event_id>")
     @requires("view")
@@ -1590,22 +1672,119 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 error = str(exc)
         return render_template("roles.html", roles=users.roles(), capabilities=sorted(PERMISSIONS), error=error), 400 if error else 200
 
-    @app.template_filter("removal_summary")
-    def removal_summary(detail):
-        try:
-            data = json.loads(detail)
-            name, count = data["client"], data["files"]
-            if isinstance(name, str) and type(count) is int and count >= 0:
-                return f"{name} · {count} file{'s' if count != 1 else ''}"
-        except (ValueError, KeyError, TypeError, RecursionError):
-            pass
-        return ""
+    @app.template_filter("audit_summary")
+    def audit_summary(detail, action):
+        from .dashboard_jobs import OPERATION_LABELS
 
-    @app.get("/audit")
+        def count(n, noun):
+            if type(n) is not int or n < 0:
+                raise ValueError
+            return f"{n} {noun}{'' if n == 1 else 's'}"
+
+        try:
+            if action in {"client_restore_started", "role_delete", "update_request", "remove_version", "cve_refresh_requested",
+                          "finding_dismissed", "finding_reopened", "backup_download", "backup_download_requested"}:
+                return detail
+            if action == "audit_export":
+                return detail.upper().replace(":", " · ")
+            if action.startswith("job_"):
+                job, operation = detail.split(":")
+                return f"#{int(job)} · {OPERATION_LABELS[operation]}"
+            if action == "role_save":
+                role, permissions = detail.split(":")
+                names = permissions.split(",") if permissions else []
+                if not role or len(set(names)) != len(names) or not set(names) <= PERMISSIONS:
+                    return ""
+                return role + " · " + count(len(names), "permission")
+            if action == "user_edit":
+                return detail.replace(":", " · ")
+            if action == "config_save":
+                section, lines, secrets = detail.split(":")
+                if not lines.startswith("changed_lines=") or not secrets.startswith("secrets="):
+                    return ""
+                name = {"http": "Network requests", "system": "Storage", "notifications": "Scan-report notifications"}
+                return " · ".join((name.get(section, section.replace("-", " ").capitalize()),
+                                   count(int(lines.removeprefix("changed_lines=")), "line") + " changed",
+                                   count(int(secrets.removeprefix("secrets=")), "secret") + " written"))
+            if action == "backup_prune":
+                if not detail.startswith("removed="):
+                    return ""
+                return count(int(detail.removeprefix("removed=")), "backup") + " deleted"
+            if action.startswith("backup_"):
+                backup, *flags = detail.split(":")
+                labels = {"secrets": "Include secrets", "omit-managed": "Omit managed data",
+                          "compress-state": "Compressed scan history requested"}
+                return " · ".join(["New backup" if backup == "new" else backup, *(labels[f] for f in flags)])
+            data = json.loads(detail)
+            if not isinstance(data, dict) or not isinstance(data.get("client", ""), str):
+                return ""
+            if action.startswith(("timer_schedule_", "schedule_")):
+                parts = [data.get("command", "").capitalize()]
+                parts.append(data["times"].replace(",", ", ") if data.get("times")
+                             else "Every " + count(data["every"], "hour"))
+            elif action.startswith("shodan_exposure_run"):
+                parts = ["Complete" if data["status"] == "ok" else data["status"].capitalize(), count(data["hosts"], "host")]
+                if action == "shodan_exposure_run":
+                    parts.extend((count(data["results"], "result"), count(data["errors"], "error")))
+            else:
+                parts = [data["client"] or "Unassigned"]
+                if action.startswith("contact_"):
+                    parts.append(data["cve"])
+                elif action in {"client_deleted", "client_restored"}:
+                    parts.append(count(data["files"], "file"))
+                elif action in {"inventory_saved", "inventory_removed"}:
+                    rows = count(data["row_count"], "row")
+                    parts.append(rows + " remaining" if action == "inventory_removed" else rows)
+                elif action == "web_inventory_sync_mode":
+                    from .web_inventory_sync import MODE_CHOICES, REMOVAL_CHOICES
+
+                    mode, removal = data["mode"], data["auto_remove"]
+                    if mode not in MODE_CHOICES or removal not in REMOVAL_CHOICES:
+                        return ""
+                    parts.append(mode.capitalize())
+                    if removal == "default":
+                        parts.append("Automatic removal uses the default")
+                    elif mode == "auto":
+                        parts.append("Automatic removal " + removal)
+                    else:
+                        parts.append("Automatic removal in Auto mode is " + removal)
+                elif action == "web_inventory_sync_handover":
+                    if not isinstance(data["asset_ids"], list):
+                        return ""
+                    parts.append(count(len(data["asset_ids"]), "asset"))
+                elif action.startswith("web_inventory_sync_"):
+                    parts.append(data["asset_id"])
+                elif action == "web_asset_import" or action.startswith("web_report_"):
+                    parts.append(count(data["count"], "site" if action == "web_asset_import" else "product"))
+                elif action.startswith("web_asset_"):
+                    parts.append(data["host"])
+            summary = " · ".join(filter(None, parts))
+            summary.encode("utf-8")  # JSON can decode an isolated surrogate from damaged text.
+            return summary
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return ""
+
+    @app.route("/audit", methods=["GET", "POST"])
     @requires("view_audit")
     def audit():
         account_required()
-        return render_template("audit.html", entries=users.audit_entries(), broken=users.verify_audit())
+        if request.method == "POST":
+            from .audit_export import export_audit
+            start, end, kind = (_text(request.form, key) for key in ("from", "to", "format"))
+            try:
+                payload = export_audit(users, start, end, kind, actor=g.user.username)
+            except ConfigurationError as exc:
+                return render_template("error.html", code=400, message=str(exc)), 400
+            except StateError:
+                return render_template("error.html", code=503, message=(
+                    "No audit file was sent. Run cvebeacon users verify and check that the export can be recorded."
+                )), 503
+            return send_file(payload, as_attachment=True, download_name=f"audit-{start}-{end}.{kind}",
+                             mimetype="text/csv" if kind == "csv" else "application/json")
+        page = _page_number(request.args)
+        entries = users.audit_entries(newest=101, offset=(page - 1) * 100)
+        return render_template("audit.html", entries=entries[:100], broken=users.verify_audit(),
+                               page=page, more=len(entries) > 100)
 
     @app.route("/account", methods=["GET", "POST"])
     @requires("self")
@@ -1680,7 +1859,11 @@ def serve(config: AppConfig, *, host="127.0.0.1", port=8787, allow_unauthenticat
     try:
         server = create_server(app, host=host, port=port, threads=4, expose_tracebacks=False, max_request_body_size=app.config["MAX_CONTENT_LENGTH"] or 8192)
     except OSError as exc:
-        raise CVEBeaconError("dashboard could not bind the requested address and port") from exc
+        alternative = 8788 if port == 8787 else 8787
+        raise CVEBeaconError(
+            f"dashboard could not bind to {host} port {port}. Check the address and whether the port is in use. "
+            f"To use another port on this computer, start it again with --port {alternative}."
+        ) from exc
     address = f"[{host}]" if ":" in host else host
     print(f"CVEBeacon dashboard listening at http://{address}:{port}", flush=True)
     jobs = app.extensions["dashboard_jobs"]

@@ -5,6 +5,11 @@ CVEBeacon uses DNS and outbound HTTPS over TCP 443. It does not require inbound 
 By default, the HTTP client sends `CVEBeacon/<installed version>` as its
 User-Agent. An explicit `[http]` setting such as `user_agent = "CVEBeacon/0.1"`
 keeps sending that value. Remove the setting to follow installed versions.
+If you set `user_agent`, use printable ASCII characters.
+
+Web detection sends `CVEBeacon-web-detect/<version>`. From 0.6.0,
+Automation sends `CVEBeacon-Automation/<version>` by default. These clients
+use their own package versions independently of Core's `[http]` setting.
 
 ## Anonymous core vulnerability sources
 
@@ -54,6 +59,19 @@ or local paths. Shodan describes keyless CVEDB access as free for
 non-commercial use; check Shodan's and VulnCheck's terms of use for your use
 case. See [source limits](SOURCES.md).
 
+## Optional host exposure lookups
+
+Both sources are off by default. Each client must approve the chosen source.
+The local resolver sees the client's approved web hostnames. InternetDB gets
+only public IP addresses at `internetdb.shodan.io`. Manual account lookups
+send a public IP address and the configured key to `api.shodan.io` over HTTPS.
+Neither source receives names or inventory.
+
+Account requests need direct HTTPS access. A configured HTTPS proxy blocks
+them unless the destination is exempt. The key is part of the encrypted
+request URL. Protect logs on systems that inspect TLS traffic.
+See [host exposure](USER_GUIDE.md#optional-shodan-host-exposure).
+
 ## Optional update checks
 
 `cvebeacon update check` makes one anonymous HTTPS request to `api.github.com`;
@@ -77,6 +95,9 @@ client secret is file-only. See [Teams bot setup](TEAMS.md). The Teams webhook U
 When explicitly enabled, notifications send finding summaries, asset IDs, category/system labels, client labels and advisory IDs to configured recipients and providers. They are disabled by default and are independent of public vulnerability lookups. Client labels remain internal and are never sent to public vulnerability sources.
 
 Corporate proxies and TLS inspection can affect certificate validation or outbound access. Configure proxy behavior through the standard environment supported by the HTTP client (`HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`) and install the organization’s trusted CA according to local policy. Do not disable TLS verification.
+
+If CVEBeacon reports a proxy error, check the address, scheme and port in
+`HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`.
 
 ## Build traffic
 

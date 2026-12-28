@@ -47,6 +47,7 @@ from .store import (
 )
 
 DELIVERY_BUDGET_SECONDS = 60.0
+JIRA_RESERVE_SECONDS = 15.0
 MAX_MESSAGES_PER_CHANNEL = 10
 AUTH_MAX_ATTEMPTS = 3
 INITIAL_WEBHOOK_CHUNK = 1000
@@ -61,6 +62,7 @@ class DeliveryFailure(Exception):
     ``ambiguous`` means the request or SMTP DATA may have reached the provider.
     ``attempts_limit`` stops automatic retries earlier than the default cap,
     which keeps repeated authentication failures from locking an account.
+    ``one_ticket`` means that the channel can go on with other CVEs.
     """
 
     def __init__(
@@ -71,12 +73,14 @@ class DeliveryFailure(Exception):
         attempts_limit: int | None = None,
         retry_after: float = 0,
         deferred: bool = False,
+        one_ticket: bool = False,
     ) -> None:
         self.category = category
         self.ambiguous = ambiguous
         self.attempts_limit = attempts_limit
         self.retry_after = retry_after
         self.deferred = deferred
+        self.one_ticket = one_ticket
         super().__init__(category)
 
 
@@ -118,8 +122,17 @@ class TestOutcome:
     recipients: tuple[RecipientResult, ...] = ()
 
 
+def jira_test_result(outcome: TestOutcome) -> str:
+    result = "Jira access checked." if outcome.ok else f"Jira check failed. {outcome.error}"
+    return f"{outcome.channel} (jira): {result} No ticket was created."
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def delivery_label(status: str) -> str:
+    return {"pending": "Waiting", "ambiguous": "Unsure"}.get(status, status)
 
 
 def format_channel_line(summary: ChannelSummary) -> str:
@@ -130,7 +143,7 @@ def format_channel_line(summary: ChannelSummary) -> str:
         line += f"; {summary.failed} failed"
     ambiguous = summary.ambiguous_total or summary.ambiguous
     if ambiguous:
-        line += f"; {ambiguous} ambiguous"
+        line += f"; {ambiguous} Unsure"
     if summary.given_up:
         line += (
             f"; {summary.given_up} given up "
@@ -147,8 +160,8 @@ def format_recipient_results(results: Sequence[RecipientResult]) -> str:
     from collections import Counter
 
     counts = Counter(result.status for result in results)
-    total = ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
-    details = ", ".join(f"destination {result.destination_index + 1} part {result.part_index + 1}: {result.status}"
+    total = ", ".join(f"{count} {delivery_label(status)}" for status, count in sorted(counts.items()))
+    details = ", ".join(f"destination {result.destination_index + 1} part {result.part_index + 1}: {delivery_label(result.status)}"
                         for result in results[:10])
     omitted = f", +{len(results) - 10} more" if len(results) > 10 else ""
     return f"; recipients: {total} [{details}{omitted}]"
@@ -164,6 +177,7 @@ def _http_call(
     data: Mapping[str, Any] | None = None,
     content: bytes | str | None = None,
     timeout: float,
+    body_limit: int = 65536,
 ) -> HttpResult:
     try:
         return http.request_once(
@@ -174,6 +188,7 @@ def _http_call(
             data=data,
             content=content,
             timeout=timeout,
+            body_limit=body_limit,
         )
     except (
         httpx.ConnectError,
@@ -197,7 +212,7 @@ def _http_call(
 def _json_body(result: HttpResult) -> Any:
     try:
         return json.loads(result.body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, TypeError):
+    except (UnicodeDecodeError, ValueError, TypeError, RecursionError):
         return None
 
 
@@ -762,7 +777,12 @@ def _send(
     recipient_results: list[RecipientResult] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     wall_time: Callable[[], float] = time.time,
-) -> None:
+) -> tuple[str, str] | None:
+    if channel.type == "jira":
+        from .jira import Jira
+
+        assert store is not None and deadline is not None
+        return Jira(channel, http, deadline, monotonic).send(store, events, message)
     if channel.type == "teams_bot":
         from .teams_bot import send_bot
 
@@ -912,21 +932,42 @@ def deliver_pending(
     deadline = started + max(1.0, budget_seconds)
     names = rule_display_names(config.watch.rules)
     metadata = store.metadata()
+    # An earlier sync or manual evaluation may already have queued the first digest.
+    hold_initial = (
+        metadata.get("initial_mode", config.watch.initial) in ("backfill", "full")
+        and "initial_evaluated_at" not in metadata
+        and (bool(metadata.get("sync_nvd_error"))
+             or ("initial_mode" in metadata and "initialized_at" not in metadata))
+    )
     since = (
         metadata.get("initial_window_start")
         or metadata.get("initialized_at")
         or ""
     )[:10] or None
     summaries: list[ChannelSummary] = []
-    for channel in channels:
+    # Jira needs several requests per CVE and must not use up the time of other channels.
+    for channel in sorted(channels, key=lambda item: item.type == "jira"):
         if not channel.enabled:
             summaries.append(
                 ChannelSummary(channel.name, channel.type, skipped=True)
             )
             continue
+        jira_channels = ()
+        now = clock()
+        if channel.type == "jira":
+            from .jira import MAX_PAUSE_SECONDS, destination, retry_key
+
+            jira_channels = tuple(item.name for item in config.watch.channels
+                                  if item.type == "jira" and item.enabled
+                                  and destination(item) == destination(channel))
+            # A longer pause was saved while the clock was ahead.
+            if 0 < float(metadata.get(retry_key(channel), 0)) - now.timestamp() <= MAX_PAUSE_SECONDS:
+                summaries.append(ChannelSummary(channel.name, channel.type,
+                                                error="Jira is waiting for Retry-After."))
+                continue
         if retry_failed:
             store.reset_failed(channel.name)
-        now = clock()
+        jira_ticket = None
         include_ambiguous = retry_ambiguous
         messages_sent = 0
         events_sent = 0
@@ -947,6 +988,7 @@ def deliver_pending(
             client_impacts: Mapping[str, ClientImpacts] | None = None,
             unassigned_impacts: Mapping[str, UnassignedAssetImpacts] | None = None,
         ) -> tuple[int, int, DeliveryFailure | None, bool, bool]:
+            nonlocal jira_ticket
             try:
                 if channel.type == "teams_bot":
                     if messages and messages[0].initial:
@@ -989,7 +1031,7 @@ def deliver_pending(
                     break
                 timeout = max(0.5, min(channel.timeout_seconds, remaining))
                 try:
-                    _send(
+                    jira_ticket = _send(
                         channel,
                         message,
                         covered,
@@ -1008,6 +1050,10 @@ def deliver_pending(
                     )
                 except DeliveryFailure as exc:
                     failure = exc
+                    if jira_channels and exc.retry_after:
+                        key = retry_key(channel)
+                        metadata[key] = str(clock().timestamp() + exc.retry_after)
+                        store.set_metadata({key: metadata[key]})
                     if delivered and not exc.deferred:
                         failure = DeliveryFailure(
                             exc.category,
@@ -1029,7 +1075,7 @@ def deliver_pending(
                 pace = True
             return delivered, sent, failure, expired, pace
 
-        if selected_events is None and monotonic() < deadline:
+        if not jira_channels and selected_events is None and not hold_initial and monotonic() < deadline:
             if channel.type == "webhook":
                 # Initial events are JSON documents of at most 1,000 rows.
                 while (
@@ -1205,6 +1251,7 @@ def deliver_pending(
                 now=now,
                 include_ambiguous=include_ambiguous,
                 event_ids=selected_events,
+                include_initial=bool(jira_channels) and not hold_initial and selected_events is None,
             )
             notices = tuple(
                 sorted(
@@ -1296,7 +1343,8 @@ def deliver_pending(
                         break
                     if messages_sent + len(group) > MAX_MESSAGES_PER_CHANNEL:
                         break
-                    if monotonic() >= deadline:
+                    # A create that is cut off by the deadline would end as Unsure.
+                    if monotonic() >= deadline - (JIRA_RESERVE_SECONDS if jira_channels else 0):
                         break
                     if pace_needed and interval > 0:
                         remaining = deadline - monotonic()
@@ -1332,7 +1380,9 @@ def deliver_pending(
                             else ("pending", "failed")
                         )
                         claimed = store.claim_delivery(
-                            event_ids, channel.name, statuses=claim_statuses
+                            event_ids, channel.name, statuses=claim_statuses,
+                            jira_cve=covered[0].cve_id if jira_channels else None,
+                            jira_channels=jira_channels,
                         )
                     if not claimed:
                         # Another run owns these rows, or an earlier notice
@@ -1394,9 +1444,11 @@ def deliver_pending(
                             )
                             failed += len(event_ids)
                         error = failure.category
+                        if failure.one_ticket:
+                            continue
                         stop_channel = True
                         break
-                    store.mark_delivery(event_ids, channel.name, "sent")
+                    store.mark_delivery(event_ids, channel.name, "sent", jira_ticket=jira_ticket)
                     events_sent += len(event_ids)
         if channel.type == "teams_bot":
             store.prune_teams_bot_batches(channel.name, channel.options["tenant_id"], channel.options["app_id"])
@@ -1450,7 +1502,11 @@ def send_test(
     )
     recipient_results = []
     try:
-        if channel.type == "webhook":
+        if channel.type == "jira":
+            from .jira import Jira
+
+            Jira(channel, http, time.monotonic() + timeout_seconds, time.monotonic).check()
+        elif channel.type == "webhook":
             headers: dict[str, str] = {}
             header_name = channel.options.get("header_name")
             if header_name:

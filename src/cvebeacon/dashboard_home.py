@@ -11,6 +11,7 @@ from threading import RLock
 import time
 
 from .errors import CVEBeaconError
+from .notifications import configured_channels
 from .state import coverage_week_keys
 from .watch.reported import NOTICE_KINDS
 from .watch.store import DELIVERY_MAX_ATTEMPTS, DELIVERY_STATE_SQL
@@ -118,6 +119,11 @@ def _path_fingerprint(path) -> tuple:
         except OSError:
             stamps.append(None)
         else:
+            # Closing the last SQLite connection can remove an empty WAL.
+            # No transaction was lost or added in that case.
+            if candidate != path and not details.st_size:
+                stamps.append(None)
+                continue
             stamps.append((details.st_mtime_ns, details.st_size, details.st_mode,
                            details.st_uid, details.st_gid, details.st_ctime_ns))
     return tuple(stamps)
@@ -218,7 +224,7 @@ def _watch_delivery_counts(store) -> list[dict] | None:
     try:
         db = store._connect_readonly()
         rows = db.execute(
-            f"SELECT d.channel, {DELIVERY_STATE_SQL} AS state, COUNT(*) AS count "
+            f"SELECT d.channel, {DELIVERY_STATE_SQL} AS state, COUNT(*) AS count, MAX(d.updated_at) AS updated_at "
             "FROM watch_delivery d JOIN watch_event e ON e.id=d.event_id "
             "WHERE e.kind NOT IN (?, ?) GROUP BY d.channel, state",
             (DELIVERY_MAX_ATTEMPTS, *NOTICE_KINDS),
@@ -586,6 +592,13 @@ def build_home_context(
             })
 
     watch_counts = _watch_delivery_counts(watch_store) if config.watch.enabled else None
+    scan_counts = sorted(data.get("delivery_counts", ()), key=_delivery_order)
+    watch_channels = {channel.name for channel in config.watch.channels if channel.enabled}
+    failures = ((row["updated_at"], kind, row["state"])
+                for kind, rows, enabled in (("Scan", scan_counts, configured_channels(config)),
+                                            ("Watch", watch_counts or (), watch_channels))
+                for row in rows if row["channel"] in enabled and row["state"] in {"failed", "given_up"})
+    failure = max(failures, default=None)
     cards.append(_watch_card(config.watch.enabled, watch_counts, links["alerts"]))
     success = data.get("successful")
     return {
@@ -600,7 +613,8 @@ def build_home_context(
         "scan_error": scan_error,
         "watch_enabled": config.watch.enabled,
         "watch_counts": watch_counts,
-        "scan_counts": sorted(data.get("delivery_counts", ()), key=_delivery_order),
+        "scan_counts": scan_counts,
+        "failure": failure if failure and age(failure[0], now) else None,
         "recent_failures": Counter(row["channel"] for row in data.get("deliveries", ())
                                    if row["state"] == "failed" and not row.get("summary")),
     }

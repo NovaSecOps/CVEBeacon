@@ -225,7 +225,7 @@ def _filter_chips(report, export_args, *, custom_end=False):
                 "url": _report_url(export_args, conf=remaining or None),
             })
     if not filters["show_empty"]:
-        chips.append({"label": "Hiding technologies with no CVEs",
+        chips.append({"label": "Hiding detections with no CVEs",
                       "url": _report_url(export_args, show_empty=None)})
     return chips
 
@@ -251,7 +251,8 @@ def _xlsx(report, vulncheck):
         ("Filters", json.dumps(report["filters"], ensure_ascii=False)),
     ]
     if report["cves_capped"]:
-        metadata.append(("CVE details", "Capped at 50,000 CVE rows"))
+        retained = sum(len(row["cves"]) for row in report["technologies"])
+        metadata.append(("CVE details", f"Capped at {retained:,} CVE rows"))
     if report["notices"]:
         metadata.append(("Notices", " ".join(report["notices"])))
     columns = TECHNOLOGY_COLUMNS + _columns(SUMMARY_COLUMNS, vulncheck) + (("coverage", "Findings coverage"),)
@@ -262,7 +263,7 @@ def _xlsx(report, vulncheck):
         ("Technologies", _headers(columns), (_cells(row, columns) for row in report["technologies"])),
         ("By site", _headers(site_columns), (_cells(row, site_columns) for row in sites)),
         ("CVEs", _headers(TECHNOLOGY_COLUMNS + cve_columns), _cve_rows(report, cve_columns)),
-    ))
+    ), summary=("Detections", report["summary"]["technologies"]))
     payload.seek(0)
     return payload
 

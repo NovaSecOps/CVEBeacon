@@ -221,18 +221,18 @@ def test_samples_allow_dashboard_uploads_and_slow_queries():
     assert "write_timeout 300s" in caddy
 
 
-def test_samples_raise_the_body_limit_only_for_client_inventory_uploads():
+def test_samples_raise_the_body_limit_only_for_inventory_uploads():
     nginx = _text(NGINX)
     server = _block(nginx, "server {\n    listen 443 ssl;")
     dashboard = _block(server, "location / {")
-    inventory = _block(dashboard, "location ~ ^/watch/clients/[^/]+/upload$ {")
+    inventory = _block(dashboard, "location ~ ^/(?:inventory|watch/clients/[^/]+)/upload$ {")
     assert "client_max_body_size 6m;" in server
     assert "client_max_body_size 34m;" in inventory
     assert "proxy_pass http://127.0.0.1:8787;" in inventory
     assert "proxy_pass is not inherited by nested locations" in inventory
 
     caddy = _text(CADDY)
-    path_pattern = r"^/watch/clients/[^/]+/upload$"
+    path_pattern = r"^/(?:inventory|watch/clients/[^/]+)/upload$"
     assert f"@inventory_upload path_regexp {path_pattern}" in caddy
     assert f"@other_requests not path_regexp {path_pattern}" in caddy
     assert re.search(r"request_body @inventory_upload\s*\{\s*max_size 34MB\s*\}", caddy)
@@ -406,10 +406,14 @@ def test_nginx_inventory_location_proxies_with_reference_limits(tmp_path, monkey
         assert health_status == 404
         assert "/healthz" not in backend_paths
 
+        assert request("/inventory/upload", 7 * 1024 * 1024, send_body=True)[0] == 200
+
         too_large = 34 * 1024 * 1024 + 1
         assert request("/watch/clients/acme/upload", too_large)[0] == 413
+        assert request("/inventory/upload", too_large)[0] == 413
         above_default = 6 * 1024 * 1024 + 1
         assert request("/watch/clients/acme/upload/x", above_default)[0] == 413
+        assert request("/inventory/upload/x", above_default)[0] == 413
         assert request("/", above_default)[0] == 413
     finally:
         if process is not None and process.poll() is None:

@@ -959,7 +959,7 @@ def test_reported_all_shows_notice_delivery_states(tmp_path, capsys):
     assert cli.main(
         ["--config", str(config.config_path), "watch", "reported", "--all"]
     ) == 0
-    assert "notices: hook pending" in capsys.readouterr().out
+    assert "notices: hook Waiting" in capsys.readouterr().out
 
     def failing(request):
         raise httpx.ConnectError("refused")

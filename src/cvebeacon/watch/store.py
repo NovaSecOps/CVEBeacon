@@ -76,8 +76,7 @@ KEV_CATALOGS = ("cisa", "eu")
 VIEW_POLICY_SOURCES = ("cisa_kev", "eu_kev", "euvd", "epss", "cve_list")
 VIEW_POLICY_BATCH = 5000
 EVALUATION_BATCH = 5000
-DELIVERY_RETRY_BASE_SECONDS = 300
-DELIVERY_RETRY_CAP_SECONDS = 6 * 3600
+LOOKUP_RETRY_CAP_HOURS = 168
 DELIVERY_MAX_ATTEMPTS = 10
 DELIVERY_STATE_SQL = "CASE WHEN d.status='failed' AND d.attempts >= ? THEN 'given_up' ELSE d.status END"
 DELIVERY_SELECT_LIMIT = 1000
@@ -102,6 +101,12 @@ _RETRY_SECONDS_SQL = (
     "WHEN d.attempts = 6 THEN 9600 "
     "WHEN d.attempts = 7 THEN 19200 "
     "ELSE 21600 END"
+)
+# A failure dated well ahead was saved while the clock was ahead. It is due now.
+# The margin keeps the wait for a failure that another run saved after this one started.
+_RETRY_DUE_SQL = (
+    "(julianday(d.updated_at) + (" + _RETRY_SECONDS_SQL + ")/86400.0 <= julianday(?) "
+    f"OR julianday(d.updated_at) > julianday(?) + {DELIVERY_RECOVERY_SECONDS}/86400.0)"
 )
 
 # Previous statuses from which each target is allowed. ``sent`` is final and an
@@ -426,7 +431,11 @@ class DeliveryRow:
 @dataclass(frozen=True, slots=True)
 class EventDeliveries:
     rows: tuple[DeliveryRow, ...] = ()
-    truncated: bool = False
+    total: int = 0
+
+    @property
+    def truncated(self) -> bool:
+        return self.total > len(self.rows)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1051,11 +1060,40 @@ class WatchStore:
                 ((identifier,) for identifier in sorted(set(identifiers))),
             )
 
+    @staticmethod
+    def _view_policy(catalogs):
+        return ",".join(sorted(set(catalogs).intersection(VIEW_POLICY_SOURCES)))
+
+    def view_revisions(self, identifiers, catalogs):
+        """Only a synchronized policy can distinguish a scan-only CVE from missing data."""
+        with self.read() as db:
+            db.text_factory = decode_text
+            rows = db.execute("""SELECT j.value,c.cve_id,v.fingerprint,v.updated_at
+                FROM json_each(?) j JOIN watch_meta m ON m.key='view_policy' AND m.value=?
+                LEFT JOIN watch_cve c ON c.cve_id=j.value LEFT JOIN watch_view v ON v.cve_id=j.value""",
+                (canonical_json(list(identifiers)), self._view_policy(catalogs)))
+            revisions, missing = {}, []
+            sources = sorted(catalogs)
+            for key, known, fingerprint, stamp in rows:
+                if known is None and fingerprint is None:
+                    missing.append(key)
+                elif (known and isinstance(fingerprint, str) and len(fingerprint) == 64
+                      and all(c in "0123456789abcdef" for c in fingerprint) and self._parse_timestamp(stamp)):
+                    revisions[key] = sources, fingerprint, stamp
+            # KEV and EUVD can arrive before a CVE has a stored view. Use the same
+            # batch merge, preserving the scan-only revision when it adds nothing.
+            if missing:
+                # Identifiers are excluded from fingerprints.
+                base = WatchRecord("", "published")
+                records = dict.fromkeys(missing, (base, _nvd_content(base)))
+                empty = build_view(base).fingerprint()
+                for key, value in self._nvd_fingerprints(db, records, catalogs).items():
+                    revisions[key] = sources, None if value == empty else value
+            return revisions
+
     def apply_view_policy(self, catalogs: Sequence[str]) -> tuple[str, ...]:
         """Recompute stored views when the configured source selection changes."""
-        policy = ",".join(
-            sorted(set(catalogs).intersection(VIEW_POLICY_SOURCES))
-        )
+        policy = self._view_policy(catalogs)
         self.initialize()
         now = _timestamp(self._clock)
         touched_ids: list[str] = []
@@ -1509,25 +1547,32 @@ class WatchStore:
         from .explorer import search
         return search(self, **kwargs)
 
-    def provider_records(self, identifier):
+    def provider_records(self, identifier, *, db=None):
         """Bound the disclosure before decoding or pretty-printing payloads."""
         cap = 65536
-        with self.read() as db:
-            rows = [dict(item) for item in db.execute("SELECT source,substr(CAST(payload_json AS BLOB),1,?) AS raw,length(CAST(payload_json AS BLOB))>? AS truncated FROM watch_provider WHERE cve_id=? ORDER BY source", (cap, cap, identifier))]
+        with self.read() if db is None else nullcontext(db) as db:
+            rows = [dict(item) for item in db.execute(
+                "SELECT source,substr(CAST(payload_json AS BLOB),1,?) AS raw,"
+                "length(CAST(payload_json AS BLOB))>? AS truncated,"
+                "json_extract(record_json,'$.ssvc_exploitation') AS ssvc "
+                "FROM watch_provider WHERE cve_id=? ORDER BY source", (cap, cap, identifier))]
             row = self._row(db, identifier)
             if row is not None and not db.execute("SELECT 1 FROM watch_origin WHERE cve_id=?", (identifier,)).fetchone():
-                raw = canonical_json(_nvd_content(self._record(row))).encode("utf-8")
-                rows.append({"source": "nvd", "raw": raw[:cap], "truncated": len(raw) > cap})
+                record = self._record(row)
+                raw = canonical_json(_nvd_content(record)).encode("utf-8")
+                rows.append({"source": "nvd", "raw": raw[:cap], "truncated": len(raw) > cap,
+                             "ssvc": record.ssvc_exploitation, "cvss": record.cvss})
         output = []
         for item in rows:
             payload = None if item["truncated"] else json.loads(item["raw"])
             output.append({"source": item["source"], "payload": payload,
+                           "ssvc": item["ssvc"], "cvss": item.get("cvss", ()),
                            "display": item["raw"].decode("utf-8", errors="ignore"), "truncated": bool(item["truncated"])})
         return tuple(sorted(output, key=lambda item: item["source"]))
 
-    def source_presence(self, identifier):
+    def source_presence(self, identifier, *, db=None):
         from .explorer import source_presence
-        return source_presence(self, identifier)
+        return source_presence(self, identifier, db=db)
 
     def evaluate_one(self, identifier, rules, *, catalogs=()):
         identifier = normalize_cve_id(identifier)
@@ -2073,6 +2118,7 @@ class WatchStore:
         )
         close_initial = (
             initial_pending and "initial_sync_completed_at" in metadata
+            and not metadata.get("sync_nvd_error")
         )
         evaluated = 0
         created: dict[str, int] = {}
@@ -2175,6 +2221,7 @@ class WatchStore:
         until: date | None = None,
         offset: int = 0,
         catalogs: Sequence[str] | None = None,
+        db: sqlite3.Connection | None = None,
     ) -> tuple[WatchEventRow, ...]:
         if limit < 1:
             raise StateError("event limit must be positive")
@@ -2232,7 +2279,7 @@ class WatchStore:
             parameters.append(upper)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         parameters.extend((limit, offset))
-        with self.read() as db:
+        with self.read() if db is None else nullcontext(db) as db:
             rows = db.execute(
                 "SELECT e.id,e.rule,e.cve_id,e.kind,e.reasons_json,"
                 "e.details_json,e.initial,e.created_at,"
@@ -2269,6 +2316,34 @@ class WatchStore:
             )
         return tuple(output)
 
+    def cve_events(self, db, identifier, limit):
+        """Return the recent alerts and count for one CVE, excluding report notices."""
+        rows = self.events(cve=identifier, limit=limit, db=db)
+        total = len(rows)
+        if total == limit:
+            marks = ",".join("?" for _ in NOTICE_KINDS)
+            total = db.execute(
+                f"SELECT count(*) FROM watch_event WHERE cve_id=? AND kind NOT IN ({marks})",
+                (identifier, *NOTICE_KINDS),
+            ).fetchone()[0]
+        return rows, total
+
+    def delivery_counts(self, db, event_ids, *, state=None, channel=None):
+        """Group every matching channel for each alert without loading error details."""
+        identifiers = sorted(set(event_ids))
+        groups = {key: [] for key in identifiers}
+        if identifiers:
+            marks = ",".join("?" for _ in identifiers)
+            match, values = self._delivery_filter(state, channel)
+            for row in db.execute(
+                f"SELECT event_id, {DELIVERY_STATE_SQL} AS outcome, count(*) AS total, "
+                "max(CASE WHEN status='failed' THEN nullif(updated_at,?) END) AS latest "
+                f"FROM watch_delivery d WHERE event_id IN ({marks}){match} GROUP BY event_id, outcome",
+                (DELIVERY_MAX_ATTEMPTS, DELIVERY_RETRY_FLOOR, *identifiers, *values),
+            ):
+                groups[row["event_id"]].append(row)
+        return groups
+
     def event_deliveries(
         self, event_ids: Iterable[int], *, per_event: int = 20, db: sqlite3.Connection | None = None,
         state: str | None = None, channel: str | None = None,
@@ -2291,13 +2366,13 @@ class WatchStore:
         with self.read() if db is None else nullcontext(db) as db:
             rows = db.execute(
                 "SELECT event_id,channel,status,attempts,last_error,updated_at,"
-                "row_number FROM ("
+                "total FROM ("
                 "SELECT d.event_id,d.channel,d.status,d.attempts,d.last_error,"
-                "d.updated_at,ROW_NUMBER() OVER ("
+                "d.updated_at,COUNT(*) OVER (PARTITION BY d.event_id) AS total,ROW_NUMBER() OVER ("
                 "PARTITION BY d.event_id ORDER BY d.channel) AS row_number "
                 "FROM watch_delivery d WHERE d.event_id IN (" + marks + ")" + match +
                 ") WHERE row_number <= ? ORDER BY event_id, channel",
-                (*identifiers, *values, per_event + 1),
+                (*identifiers, *values, per_event),
             ).fetchall()
         output = {
             identifier: EventDeliveries() for identifier in identifiers
@@ -2305,12 +2380,10 @@ class WatchStore:
         grouped: dict[int, list[DeliveryRow]] = {
             identifier: [] for identifier in identifiers
         }
-        truncated: set[int] = set()
+        totals = {}
         for row in rows:
             event_id = int(row["event_id"])
-            if int(row["row_number"]) > per_event:
-                truncated.add(event_id)
-                continue
+            totals[event_id] = row["total"]
             grouped[event_id].append(
                 DeliveryRow(
                     event_id,
@@ -2323,7 +2396,7 @@ class WatchStore:
             )
         for identifier in identifiers:
             output[identifier] = EventDeliveries(
-                tuple(grouped[identifier]), identifier in truncated
+                tuple(grouped[identifier]), totals.get(identifier, 0)
             )
         return output
 
@@ -2891,16 +2964,6 @@ class WatchStore:
             parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
 
-    @staticmethod
-    def delivery_retry_delay(attempts: int) -> timedelta:
-        exponent = max(0, attempts - 1)
-        return timedelta(
-            seconds=min(
-                DELIVERY_RETRY_BASE_SECONDS * (2**exponent),
-                DELIVERY_RETRY_CAP_SECONDS,
-            )
-        )
-
     def teams_bot_conversation(
         self, tenant: str, app: str, recipient: str, service_url: str,
         conversation_id: str | None = None,
@@ -3022,15 +3085,15 @@ class WatchStore:
                 "VALUES (?,?,?,?,?,'pending',?)", (*key, _timestamp(self._clock)),
             )
             row = db.execute(
-                "SELECT status,not_before FROM watch_teams_bot_delivery WHERE "
+                "SELECT status,not_before,updated_at FROM watch_teams_bot_delivery WHERE "
                 "channel=? AND tenant_id=? AND app_id=? AND recipient=? AND message_key=?", key,
             ).fetchone()
             if row["status"] == "sent":
                 return "sent"
             if row["status"] == "sending" or (row["status"] == "ambiguous" and not retry_ambiguous):
                 return "ambiguous"
-            if row["not_before"] > now:
-                return "deferred"
+            if row["not_before"] > now and row["updated_at"] <= _timestamp(self._clock):
+                return "deferred"  # A later save time means the clock was ahead.
             db.execute(
                 "UPDATE watch_teams_bot_delivery SET status='sending', attempts=attempts+1, "
                 "updated_at=? WHERE channel=? AND tenant_id=? AND app_id=? AND recipient=? "
@@ -3056,25 +3119,25 @@ class WatchStore:
         """Treat deliveries left in ``sending`` by a crash as ambiguous.
 
         A newer ``sending`` row belongs to a live run and is left alone.
+        A row dated further ahead was saved while the clock was ahead.
         """
         self.initialize()
         current = _clock_value(self._clock)
-        cutoff = (
-            current - timedelta(seconds=max(0.0, older_than_seconds))
-        ).isoformat()
+        age = timedelta(seconds=max(0.0, older_than_seconds))
+        limits = (current - age).isoformat(), (current + age).isoformat()
         with self.transaction() as db:
             db.execute(
                 "UPDATE watch_teams_bot_delivery SET status='ambiguous', "
                 "last_error='interrupted before confirmation', updated_at=? "
-                "WHERE status='sending' AND updated_at < ?",
-                (_timestamp(self._clock), cutoff),
+                "WHERE status='sending' AND (updated_at < ? OR updated_at > ?)",
+                (_timestamp(self._clock), *limits),
             )
             cursor = db.execute(
                 "UPDATE watch_delivery SET status='ambiguous', "
                 "first_attempt_at=COALESCE(first_attempt_at, updated_at), "
                 "updated_at=?, last_error='interrupted before confirmation' "
-                "WHERE status='sending' AND updated_at < ?",
-                (_timestamp(self._clock), cutoff),
+                "WHERE status='sending' AND (updated_at < ? OR updated_at > ?)",
+                (_timestamp(self._clock), *limits),
             )
             return cursor.rowcount
 
@@ -3086,11 +3149,9 @@ class WatchStore:
         return (
             "d.channel=? AND e.initial=1 AND ("
             "d.status='pending' OR "
-            "(d.status='failed' AND d.attempts < ? AND "
-            "julianday(d.updated_at) + (" + _RETRY_SECONDS_SQL + ")/86400.0 "
-            "<= julianday(?)) OR "
+            "(d.status='failed' AND d.attempts < ? AND " + _RETRY_DUE_SQL + ") OR "
             "(d.status='ambiguous' AND ?))",
-            (channel, DELIVERY_MAX_ATTEMPTS, now, 1 if include_ambiguous else 0),
+            (channel, DELIVERY_MAX_ATTEMPTS, now, now, 1 if include_ambiguous else 0),
         )
 
     @staticmethod
@@ -3218,8 +3279,9 @@ class WatchStore:
         include_ambiguous: bool = False,
         limit: int = DELIVERY_SELECT_LIMIT,
         event_ids: Iterable[int] | None = None,
+        include_initial: bool = False,
     ) -> tuple[DeliveryEvent, ...]:
-        """Return non-initial deliveries one channel may send now, oldest first.
+        """Return deliveries one channel may send now, oldest first.
 
         Initial rows are handled by :meth:`claim_initial_digest` and
         :meth:`claim_initial_chunk`, which keep the backlog out of memory.
@@ -3238,16 +3300,19 @@ class WatchStore:
         current = _clock_value(lambda: now) if now is not None else _clock_value(self._clock)
         base = (
             "SELECT e.id,e.rule,e.cve_id,e.kind,e.reasons_json,e.details_json,"
-            "e.initial,e.created_at,d.status,d.attempts,d.updated_at,d.first_attempt_at "
+            "e.initial,e.created_at,d.status "
             "FROM watch_event e JOIN watch_delivery d ON d.event_id=e.id "
-            "WHERE d.channel=? AND e.initial=0 AND ("
+            "WHERE d.channel=? AND (e.initial=0 OR ?) AND ("
             "d.status='pending' OR "
-            "(d.status='failed' AND d.attempts < ?) OR "
+            "(d.status='failed' AND d.attempts < ? AND " + _RETRY_DUE_SQL + ") OR "
             "(d.status='ambiguous' AND ?))"
         )
         parameters: list[Any] = [
             channel,
+            include_initial,
             DELIVERY_MAX_ATTEMPTS,
+            current.isoformat(),
+            current.isoformat(),
             1 if include_ambiguous else 0,
         ]
         if selected is not None:
@@ -3255,7 +3320,8 @@ class WatchStore:
             parameters.extend(selected)
         with self.read() as db:
             found = db.execute(
-                base + " ORDER BY e.created_at, e.id LIMIT ?",
+                base + (" ORDER BY e.initial, e.created_at, e.id LIMIT ?" if include_initial
+                        else " ORDER BY e.created_at, e.id LIMIT ?"),
                 (*parameters, limit),
             ).fetchall()
             marks = self._reported_marks_in(
@@ -3263,11 +3329,6 @@ class WatchStore:
             )
             output: list[DeliveryEvent] = []
             for row in found:
-                if row["status"] == "failed":
-                    updated = self._parse_timestamp(row["updated_at"])
-                    delay = self.delivery_retry_delay(int(row["attempts"]))
-                    if updated is not None and updated + delay > current:
-                        continue
                 event = self._delivery_event(db, row, catalogs, marks)
                 if event is not None:
                     output.append(event)
@@ -3630,12 +3691,25 @@ class WatchStore:
             )
             return cursor.rowcount == 1
 
+    def jira_key(self, cve_id: str, destination: str) -> str | None:
+        """Keep a confirmed key even while Jira's search index is catching up."""
+        with self.read() as db:
+            row = db.execute(
+                "SELECT json_extract(j.value, '$[1]') FROM watch_event e, "
+                "json_each(e.details_json, '$.jira') j WHERE e.cve_id=? "
+                "AND json_extract(j.value, '$[0]')=? ORDER BY e.id DESC LIMIT 1",
+                (cve_id, destination),
+            ).fetchone()
+        return row[0] if row else None
+
     def claim_delivery(
         self,
         event_ids: Iterable[int],
         channel: str,
         *,
         statuses: Sequence[str] = ("pending", "failed", "ambiguous"),
+        jira_cve: str | None = None,
+        jira_channels: Sequence[str] = (),
     ) -> bool:
         """Atomically move this run's rows to ``sending``.
 
@@ -3657,6 +3731,23 @@ class WatchStore:
         allowed_placeholders = ",".join("?" for _ in allowed)
         try:
             with self.transaction() as db:
+                if jira_cve:
+                    # Different rules can claim different events for the same ticket.
+                    # Don't race another sender or bypass an unresolved create.
+                    waiting = db.execute(
+                        "SELECT d.status,d.updated_at FROM watch_delivery d "
+                        "JOIN watch_event e ON e.id=d.event_id WHERE e.cve_id=? "
+                        "AND d.status IN ('sending','ambiguous') AND d.channel IN ("
+                        + ",".join("?" for _ in jira_channels) + ")",
+                        (jira_cve, *jira_channels),
+                    )
+                    current = _clock_value(self._clock)
+                    cutoff = current - timedelta(minutes=5)
+                    # A later time was saved while the clock was ahead.
+                    ahead = current + timedelta(seconds=DELIVERY_RECOVERY_SECONDS)
+                    if any(row["status"] == "sending" or "ambiguous" not in allowed
+                           or cutoff < datetime.fromisoformat(row["updated_at"]) <= ahead for row in waiting):
+                        return False
                 changed = 0
                 # Keep each statement well below SQLite's variable limit while
                 # still claiming the whole group in one transaction.
@@ -3696,6 +3787,7 @@ class WatchStore:
         *,
         error: str | None = None,
         attempts_limit: int | None = None,
+        jira_ticket: tuple[str, str] | None = None,
     ) -> int:
         """Move delivery rows through the state machine in one transaction.
 
@@ -3762,6 +3854,11 @@ class WatchStore:
                         (status, now, now, identifier, channel, *allowed),
                     )
                 changed += cursor.rowcount
+                if cursor.rowcount and status == "sent" and jira_ticket:
+                    db.execute(
+                        "UPDATE watch_event SET details_json=json_set(details_json, ?, json(?)) WHERE id=?",
+                        (f'$.jira."{channel}"', canonical_json(jira_ticket), identifier),
+                    )
         return changed
 
     def delivery_status(
@@ -3894,12 +3991,14 @@ class WatchStore:
             return len(candidates)
 
     def due_lookups(self, *, now: datetime, limit: int = 25) -> tuple[LookupRow, ...]:
-        stamp = _timestamp(lambda: now)
+        # No retry waits longer than this. A later one was saved while the clock was ahead.
+        latest = _timestamp(lambda: now + timedelta(hours=LOOKUP_RETRY_CAP_HOURS))
         with self.read() as db:
             rows = db.execute(
                 "SELECT cve_id,attempts,next_attempt_at,last_error FROM watch_lookup "
-                "WHERE next_attempt_at <= ? ORDER BY next_attempt_at, cve_id LIMIT ?",
-                (stamp, limit),
+                "WHERE next_attempt_at <= ? OR next_attempt_at > ? "
+                "ORDER BY next_attempt_at, cve_id LIMIT ?",
+                (_timestamp(lambda: now), latest, limit),
             ).fetchall()
         return tuple(
             LookupRow(
@@ -3921,7 +4020,7 @@ class WatchStore:
             if row is None:
                 return
             attempts = row["attempts"] + 1
-            hours = min(2 ** min(attempts - 1, 10), 168)
+            hours = min(2 ** min(attempts - 1, 10), LOOKUP_RETRY_CAP_HOURS)
             following = _timestamp(lambda: now + timedelta(hours=hours))
             db.execute(
                 "UPDATE watch_lookup SET attempts=?,next_attempt_at=?,last_error=? "

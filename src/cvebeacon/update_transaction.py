@@ -19,10 +19,10 @@ def installation_prefix(venv=None):
     return venv.parent
 
 
-def read_record(prefix):
+def read_record(prefix, *, filename=JOURNAL):
     from .updater import _json, read_bounded, release_version, UpdateError
     try:
-        value = _json(read_bounded(Path(prefix) / JOURNAL, 32768))
+        value = _json(read_bounded(Path(prefix) / filename, 32768))
     except FileNotFoundError:
         return None
     if (not isinstance(value, dict) or value.get("format") != 1 or value.get("phase") not in PHASES

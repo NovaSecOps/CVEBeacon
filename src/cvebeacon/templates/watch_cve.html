@@ -11,24 +11,32 @@
 {% if banner %}{% call callout('success') %}{{ banner }}{% endcall %}{% endif %}
 {% if error %}{% call callout('danger', 'Could not update the report') %}{{ error }} Check the value and try again.{% endcall %}{% endif %}
 
+<div class="section-tabs" role="group" aria-label="On this page">
+  <a href="#clients">Clients</a><a href="#evidence">Evidence</a><a href="#findings">Findings</a><a href="#sources">Sources</a>
+  <a href="#scores">Scores</a><a href="#exploitation">Exploitation</a><a href="#references">References</a>
+  {% if can_report %}<a href="#report">{{ 'Withdraw report' if mark_entry else 'Report' }}</a>{% endif %}
+  <a href="#rules">Rules</a><a href="#events">Events</a><a href="#history">Reporting history</a><a href="#records">Provider records</a>
+</div>
 <div class="card-grid cve-summary">
 {% call card('Summary') %}
 <p>{{ value(view.description) }}</p>
 <p>
   {% set highest = view.highest_score %}
   {% if highest %}{{ severity_badge(highest.severity_band) }} <span class="num">{{ '%g'|format(highest.score) }}</span> <span class="muted">v{{ highest.version }} · {{ highest.provider }}</span>{% else %}{{ badge('No CVSS score', 'neutral') }}{% endif %}
-  {% if view.cisa_kev_added %}{{ kev_badge('CISA KEV') }}{% endif %}
-  {% if view.eu_kev_added %}{{ kev_badge('EU KEV') }}{% endif %}
+  {% if view.cisa_listed %}{{ kev_badge('CISA KEV') }}{% endif %}
+  {% if view.eu_listed %}{{ kev_badge('EU KEV') }}{% endif %}
   {% if view.exploitation[0] == 'active' %}{{ exploited_badge() }}{% endif %}
 </p>
 <dl>
   <dt>Status</dt><dd>{{ view.status | capitalize }}</dd>
-  <dt>Published</dt><dd>{{ day(view.published) }}{% if view.published %} <span class="muted">({{ view.published }})</span>{% endif %}</dd>
-  <dt>First seen</dt><dd>{{ day(view.first_seen) }}{% if view.first_seen %} <span class="muted">({{ view.first_seen }})</span>{% endif %}</dd>
-  <dt>Last modified</dt><dd>{{ day(view.last_modified) }}{% if view.last_modified %} <span class="muted">({{ view.last_modified }})</span>{% endif %}</dd>
+  {% for label, raw in [('Published', view.published), ('First stored in Watch', view.first_seen), ('Last modified', view.last_modified)] %}
+  <dt>{{ label }}</dt><dd{% if raw %} title="{{ raw }}"{% endif %}>{{ source_stamp(raw) }}</dd>
+  {% endfor %}
   <dt>Source identifier</dt><dd>{{ value(view.source_identifier) }}</dd>
-  <dt>Exploitation</dt><dd>{{ exploitation(view) }}<span class="help">“None” means a source reported no known exploitation; “Unknown” means no source assessed it. Neither proves the flaw is not exploited.</span></dd>
-  <dt>{{ term('EPSS', 'estimated chance the flaw is exploited in the next 30 days') }}</dt><dd>{{ value(view.epss) }}{% if view.epss is not none %} · percentile {{ value(view.epss_percentile) }} · score date {{ value(view.epss_date) }}{% endif %}</dd>
+  <dt>Exploitation</dt><dd>
+    {{ exploitation(view) }}
+    <span class="help">“None” means a source reported no known exploitation. “Unknown” means no source assessed it. Neither proves the flaw is not exploited.</span></dd>
+  <dt>{{ term('EPSS', 'estimated chance the flaw is exploited in the next 30 days') }}</dt><dd>{{ value(view.epss) }}{% if view.epss is not none %} · percentile {{ value(view.epss_percentile) }} · score date {{ evidence_date(view.epss_date) }}{% endif %}</dd>
   <dt>CWEs</dt><dd>{{ view.cwes | join(', ') if view.cwes else 'Not available' }}</dd>
   <dt>Vendors</dt><dd>{{ view.vendors | join(', ') if view.vendors else 'Not available' }}</dd>
   <dt>Products</dt><dd>{{ view.products | join(', ') if view.products else 'Not available' }}</dd>
@@ -37,10 +45,26 @@
 <p>{{ report_mark(mark_entry) }}</p>
 {% endcall %}
 
-{% call card('Clients with matching assets', 'Includes affected assets and assets needing review in the latest successful inventory scan.' if affected_clients else '') %}
+{% call card('Clients with matching assets', 'Includes affected assets and assets needing review in the latest successful inventory scan.' if affected_clients else '', id='clients') %}
+{% if nav_can.view and (inventory_configured or affected_clients) %}<p><a href="{{ url_for('findings', exact_cve=cve_id) }}">View stored findings for all clients</a></p>{% endif %}
+{% if inventory_scan %}<p>Last successful scan · {{ stamp(inventory_scan.completed_at) }}</p>{% endif %}
+{% if scan_attempt and scan_attempt.status in ('running', 'failed') %}
+<p class="warning">{{ 'Scan or delivery failed' if scan_attempt.status == 'failed' else 'Scan may still be running' }} · {{ stamp(scan_attempt.stamp) }}</p>
+{% endif %}
+{% if inventory_configured %}<p><a href="{{ url_for('history', cve=cve_id) }}">See when findings first appeared in History</a></p>{% endif %}
 {% if affected_clients %}
-<ul>{% for item in affected_clients %}<li>{{ item.name if item.name | trim else 'No client' }} · {{ item.assets }} matching asset{{ '' if item.assets == 1 else 's' }}{% if item.status == 'needs_review' %} {{ badge('Needs review', 'warning') }}{% endif %}</li>{% endfor %}</ul>
-{% if affected_clients.omitted %}<p class="muted">and {{ affected_clients.omitted }} more client{{ '' if affected_clients.omitted == 1 else 's' }}. Use the Clients page for the full list.</p>{% endif %}
+<ul>{% for item in affected_clients %}<li>
+{% set label = item.name ~ ' · ' ~ item.assets ~ ' matching asset' ~ ('' if item.assets == 1 else 's') %}
+{% if nav_can.view %}<a class="client-findings" href="{{ url_for('findings', scan_client=item.name, exact_cve=cve_id) }}">{{ label }}<span class="visually-hidden"> · Findings for {{ cve_id }}</span></a>{% else %}{{ label }}{% endif %}
+{% if item.status == 'needs_review' %}{{ badge('Needs review', 'warning') }}{% endif %}
+</li>{% endfor %}</ul>
+{% if nav_can.view and (clients_page > 1 or more_clients) %}
+<div class="pagination" role="group" aria-label="Matching clients">
+  {% if clients_page > 1 %}<a class="btn btn-secondary" href="{{ url_for('watch.cve', cve_id=cve_id, clients_page=clients_page - 1, trail_page=trail_page, _anchor='clients', **ticket_filters) }}">Previous clients</a>{% endif %}
+  {% if more_clients %}<span>{{ more_clients }} more client{{ '' if more_clients == 1 else 's' }}</span>
+  <a class="btn btn-secondary" href="{{ url_for('watch.cve', cve_id=cve_id, clients_page=clients_page + 1, trail_page=trail_page, _anchor='clients', **ticket_filters) }}">Next clients</a>{% endif %}
+</div>
+{% endif %}
 <p class="help">“Needs review” means a person still has to decide whether this CVE applies. It is not a clean result.</p>
 {% elif inventory_scan %}
 <p>No client matched in the last successful scan. Exposure is still possible.</p>
@@ -50,49 +74,80 @@
 {% endcall %}
 </div>
 
-{% call card('Scan findings', 'Asset-level results from the latest successful inventory scan, up to 100 findings.') %}
-{% call table_wrap('Stored scan findings for this CVE') %}
-<table class="table-dense review-table" role="table">
+{% call card('Evidence', 'Known exploitation comes first. Select a source to see its public record.', id='evidence') %}
+{% set stored = 'CVE stored here since ' ~ evidence_date(view.first_seen) %}
+{% set caution = 'Missing evidence or an SSVC rating of “none” cannot rule out exploitation.' if evidence else 'No signals to show for this CVE. Exposure is still possible.' %}
+<p>{{ stored }}. Individual signals may have arrived later.</p>
+{% if evidence %}
+{% call table_wrap('Stored evidence by source', 'table-dense review-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Source</th><th role="columnheader" scope="col">Signal</th><th role="columnheader" scope="col">Source date</th></tr></thead>
+<tbody role="rowgroup">{% for row in evidence %}
+<tr role="row">
+  <td role="cell" data-label="Source" class="break"><a href="{{ row.url }}" rel="noreferrer noopener">{{ row.source }}</a></td>
+  <td role="cell" data-label="Signal">{{ row.statement }}</td>
+  <td role="cell"{% if row.date %} data-label="Source date"{% endif %}>{{ row.date or '' }}</td>
+</tr>
+{% endfor %}</tbody>
+{% endcall %}
+{% endif %}
+<p class="help">{% if view.ssvc_exploitation %}{{ term('SSVC', 'a decision guide that rates urgency') }} uses “poc” for proof of concept. {% endif %}{{ caution }}</p>
+<details class="disclosure"><summary>Plain text for a ticket</summary>
+<pre class="break">{{ cve_id }} · {{ view.status | capitalize }} · {{ stored }}
+{% if nav_can.view %}{% if ticket_filters.client %}Selected clients only · {% for name in ticket_filters.client %}“{{ name }}”{{ ', ' if not loop.last }}{% endfor %}
+{% if ticket_filters.unassigned %}Includes assets without a client
+{% endif %}{% elif ticket_filters.unassigned %}Only assets without a client
+{% else %}All clients and assets without a client
+{% endif %}{% if ticket_filters.client or ticket_filters.unassigned %}Clients outside this selection may also be affected.
+{% endif %}{% if inventory_scan %}Last successful scan · {{ stamp(inventory_scan.completed_at) }}
+{% for item in ticket_assets %}{{ item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
+{% else %}No matching assets. Exposure is still possible.
+{% endfor %}{% if ticket_assets and ticket_assets[0].total > 20 %}and {{ ticket_assets[0].total - 20 }} more
+{% endif %}{% else %}No successful inventory scan is available.
+{% endif %}{% endif %}{% for row in evidence %}{{ row.source }} · {{ row.statement }}{% if row.date %} · {{ row.date }}{% endif %} · {{ row.url }}
+{% endfor %}{{ caution }}</pre>
+</details>
+{% endcall %}
+
+{% call card('Scan findings', 'Asset-level results from the latest successful inventory scan, up to 100 findings.', id='findings') %}
+{% call table_wrap('Stored scan findings for this CVE', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">Advisory</th><th role="columnheader" scope="col">{{ term('Applicability', 'whether the flaw applies to this asset') }}</th></tr></thead>
 <tbody role="rowgroup">
-{% for item in scan_findings %}<tr role="row"><td role="cell" data-label="Asset">{{ item.asset_id }}</td><td role="cell" data-label="Client">{{ item.client if item.client | trim else 'No client' }}</td><td role="cell" data-label="Advisory">{{ item.advisory_id }}</td><td role="cell" data-label="Applicability">{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="4">No scan findings are stored for this CVE.</td></tr>{% endfor %}
+{% for item in scan_findings %}<tr role="row"><td role="cell" data-label="Asset">{{ item.asset_id }}</td><td role="cell" data-label="Client">{{ item.client if item.client | trim else 'No client' }}</td><td role="cell" data-label="Advisory">{{ item.advisory_id }}</td><td role="cell" data-label="Applicability">{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="4">{{ 'No findings for this CVE in the last successful scan.' if inventory_scan else 'No successful inventory scan is available.' }}</td></tr>{% endfor %}
 </tbody>
-</table>
 {% endcall %}
 <p class="help">“Needs review” and “Coverage unknown” are not the same as “not affected”. When a finding is missing, the scan has no stored result for that asset, so treat coverage as unknown.</p>
 {% endcall %}
 
 {% include 'watch_presence.html' %}
 
-{% call card('CVSS scores', 'Every stored score, kept with its version and provider.') %}
+{% call card('CVSS scores', 'Every stored score, kept with its version and provider.', id='scores') %}
 <p class="help">{{ term('CVSS', 'a 0-10 severity score') }} is scored by more than one provider and version. All of them are shown; none is a guarantee of risk.</p>
 {% if view.cvss_severity_differs %}<p class="help">Severity differs between CVSS versions</p>{% endif %}
-{% call table_wrap('CVSS scores by version and provider') %}
-<table class="table-dense review-table" role="table">
+{% call table_wrap('CVSS scores by version and provider', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Provider</th><th role="columnheader" scope="col">Source</th><th role="columnheader" scope="col">Version</th><th role="columnheader" scope="col" class="num">Score</th><th role="columnheader" scope="col">Severity</th><th role="columnheader" scope="col">Vector</th></tr></thead>
 <tbody role="rowgroup">{% for entry in view.cvss_scores %}<tr role="row"><td role="cell" data-label="Provider">{{ entry.provider }}</td><td role="cell" data-label="Source">{{ entry.source }}</td><td role="cell" data-label="Version">v{{ entry.version }}</td><td role="cell" data-label="Score" class="num">{{ entry.score }}</td><td role="cell" data-label="Severity">{{ severity_badge(entry.severity_band) }}</td><td role="cell" data-label="Vector" class="break">{{ value(entry.vector, 'Not available') }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="6">No CVSS score is stored.</td></tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 {% endcall %}
 
-{% call card('Known exploitation', 'Known-exploited lists and exploitation reports stored for this CVE.') %}
+{% call card('Known exploitation', 'Known-exploited lists and exploitation reports stored for this CVE.', id='exploitation') %}
 <p class="help">{{ term('KEV', 'on the list of flaws known to be actively exploited') }}. “Not listed” means the list has no entry. This is not proof that the flaw is not exploited.</p>
 <dl>
-  <dt>CISA KEV</dt><dd>{% if view.cisa_kev_added %}{{ kev_badge('Yes') }} · added {{ view.cisa_kev_added }}{% else %}{{ 'Not listed' if 'cisa_kev' in checked else 'Unknown' }}{% endif %}</dd>
-  <dt>CISA due date</dt><dd>{{ value(view.cisa_kev_due, 'Not applicable') }}</dd>
-  <dt>CISA required action</dt><dd>{{ value(view.cisa_required_action, 'Not applicable') }}</dd>
-  <dt>CISA ransomware use</dt><dd>{{ value(view.cisa_ransomware, 'Not applicable') }}</dd>
-  <dt>EU KEV</dt><dd>{% if view.eu_kev_added %}{{ kev_badge('Yes') }} · added {{ view.eu_kev_added }}{% else %}{{ 'Not listed' if 'eu_kev' in checked else 'Unknown' }}{% endif %}</dd>
-  <dt>EUVD</dt><dd>{% if view.euvd_id %}{{ view.euvd_id }}{% if view.euvd_exploited_since %} · exploited since {{ view.euvd_exploited_since }}{% endif %}{% else %}Not linked{% endif %}</dd>
+  <dt>CISA KEV</dt><dd>{% if view.cisa_listed %}{{ kev_badge('Yes') }} · added {{ evidence_date(view.cisa_kev_added) }}{% else %}{{ 'Not listed' if 'cisa_kev' in checked else 'Unknown' }}{% endif %}</dd>
+  {% set missing_detail = 'Not applicable' if 'cisa_kev' in checked else 'Unknown' %}
+  <dt>CISA due date</dt><dd>{{ value(view.cisa_kev_due, missing_detail) }}</dd>
+  <dt>CISA required action</dt><dd>{{ value(view.cisa_required_action, missing_detail) }}</dd>
+  <dt>CISA ransomware use</dt><dd>{{ value(view.cisa_ransomware, missing_detail) }}</dd>
+  <dt>EU KEV</dt><dd>{% if view.eu_listed %}{{ kev_badge('Yes') }} · added {{ evidence_date(view.eu_kev_added) }}{% else %}{{ 'Not listed' if 'eu_kev' in checked else 'Unknown' }}{% endif %}</dd>
+  <dt>EUVD</dt><dd>{{ view.euvd_id or 'Not linked' }}{% if view.euvd_exploited_since %} · exploited since {{ euvd_since }}{% endif %}</dd>
 </dl>
 {% endcall %}
 
-{% call card('References', 'Vendor advisories and other pages stored with this CVE.') %}
+{% call card('References', 'Vendor advisories and other pages stored with this CVE.', id='references') %}
 <ul>{% for reference in view.references %}<li>{% if reference.url.startswith('http://') or reference.url.startswith('https://') %}<a href="{{ reference.url }}" rel="noreferrer noopener" class="break">{{ reference.url }}</a>{% else %}<span class="break">{{ reference.url }}</span>{% endif %}{% if reference.tags %} <span class="muted">({{ reference.tags | join(', ') }})</span>{% endif %}</li>{% else %}<li>No references are stored.</li>{% endfor %}</ul>
 {% endcall %}
 
 {% if can_report %}
-{% call card('Withdraw report' if mark_entry else 'Mark as reported', 'This mark applies to this CVE for all clients, even when Alerts is filtered by client. It does not confirm receipt.') %}
+{% call card('Withdraw report' if mark_entry else 'Mark as reported', 'This mark applies to this CVE for all clients, even when Alerts is filtered by client. It does not confirm receipt.', id='report') %}
 {% if mark_entry %}
 <form method="post" class="stack" action="{{ url_for('watch.unreport_cve', cve_id=cve_id) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -110,14 +165,15 @@
 {% endcall %}
 {% endif %}
 
-{% call card('Current rule matches', 'Rules checked against this CVE right now.') %}
+{% call card('Current rule matches', 'Rules checked against this CVE right now.', id='rules') %}
+{% if view.cisa_kev_undated or view.eu_kev_undated %}<p class="help">KEV rules require an addition date. A listing without one can still indicate exploitation.</p>{% endif %}
 <ul>{% for item in rule_matches %}<li>{{ item.name }} · {{ 'Matches' if item.matched else 'Does not match' }}{% if not item.enabled %} · disabled{% endif %}</li>{% else %}<li>No watch rules are configured.</li>{% endfor %}</ul>
 {% endcall %}
 
-{% call card('Events', 'Alerts stored for this CVE, newest first.') %}
-{% call table_wrap('Stored events and delivery outcomes') %}
-<table class="table-dense review-table" role="table">
-<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Time</th><th role="columnheader" scope="col">Rule</th><th role="columnheader" scope="col">Kind</th><th role="columnheader" scope="col">First check</th><th role="columnheader" scope="col">Reasons</th><th role="columnheader" scope="col">Published</th><th role="columnheader" scope="col">First seen</th><th role="columnheader" scope="col">Deliveries</th></tr></thead>
+{% call card('Events', 'Alerts stored for this CVE, newest first.', id='events') %}
+{% if event_count > event_rows|length %}<p class="muted">Showing the latest {{ event_rows|length }} of {{ event_count }} alerts. <a href="{{ url_for('watch.events', cve=cve_id) }}">View all alerts for this CVE</a></p>{% endif %}
+{% call table_wrap('Stored events and delivery outcomes', 'table-dense review-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Time</th><th role="columnheader" scope="col">Rule</th><th role="columnheader" scope="col">Kind</th><th role="columnheader" scope="col">First check</th><th role="columnheader" scope="col">Reasons</th><th role="columnheader" scope="col">Published</th><th role="columnheader" scope="col">First stored in Watch</th><th role="columnheader" scope="col">Deliveries</th></tr></thead>
 <tbody role="rowgroup">{% for row in event_rows %}<tr role="row">
   <td role="cell" data-label="Time">{{ stamp(row.event.created_at) }}</td>
   <td role="cell" data-label="Rule">{{ row.event.rule }}</td>
@@ -125,22 +181,20 @@
   <td role="cell" data-label="First check">{{ 'Yes' if row.event.initial else 'No' }}</td>
   <td role="cell" data-label="Reasons">{{ row.event.reasons | join('; ') }}</td>
   <td role="cell" data-label="Published">{{ day(row.event.published) }}</td>
-  <td role="cell" data-label="First seen">{{ day(row.event.first_seen) }}</td>
-  <td role="cell" data-label="Deliveries">{{ deliveries(row.deliveries) }}</td>
+  <td role="cell" data-label="First stored in Watch">{{ day(row.event.first_seen) }}</td>
+  <td role="cell" data-label="Deliveries">{{ deliveries(row.deliveries, row.tickets) }}</td>
 </tr>{% else %}<tr role="row"><td role="cell" colspan="8">No stored events for this CVE.</td></tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 {% endcall %}
 
-{% call card('Reporting history', 'Who reported this CVE to clients, when, and with which note.') %}
+{% call card('Reporting history', 'Who reported this CVE to clients, when, and with which note.', id='history') %}
 <p class="help">Use the reported export for the complete trail. Newest {{ trail_page_size }} entries per page.</p>
 <div class="pagination" role="group" aria-label="Pages of reporting history">
   <span>Page {{ trail_page }}</span>
-  {% if trail_has_previous %}<a class="btn btn-secondary btn-small" href="{{ url_for('watch.cve', cve_id=cve_id, trail_page=trail_page - 1) }}">Newer entries</a>{% endif %}
-  {% if trail_has_next %}<a class="btn btn-secondary btn-small" href="{{ url_for('watch.cve', cve_id=cve_id, trail_page=trail_page + 1) }}">Older entries</a>{% endif %}
+  {% if trail_has_previous %}<a class="btn btn-secondary btn-small" href="{{ url_for('watch.cve', cve_id=cve_id, trail_page=trail_page - 1, **ticket_filters) }}">Newer entries</a>{% endif %}
+  {% if trail_has_next %}<a class="btn btn-secondary btn-small" href="{{ url_for('watch.cve', cve_id=cve_id, trail_page=trail_page + 1, **ticket_filters) }}">Older entries</a>{% endif %}
 </div>
-{% call table_wrap('Report and withdrawal history') %}
-<table class="table-dense review-table" role="table">
+{% call table_wrap('Report and withdrawal history', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Time</th><th role="columnheader" scope="col">Action</th><th role="columnheader" scope="col">By</th><th role="columnheader" scope="col">How the name was recorded</th><th role="columnheader" scope="col">Note</th><th role="columnheader" scope="col">Notices</th></tr></thead>
 <tbody role="rowgroup">{% for row in trail_rows %}<tr role="row">
   <td role="cell" data-label="Time">{{ stamp(row.entry.at) }}</td>
@@ -150,11 +204,10 @@
   <td role="cell" data-label="Note">{{ value(row.entry.note, '') }}</td>
   <td role="cell" data-label="Notices">{{ deliveries(row.notices) }}</td>
 </tr>{% else %}<tr role="row"><td role="cell" colspan="6">{{ 'No entries on this page.' if trail_page > 1 else 'This CVE has never been reported to clients.' }}</td></tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 {% endcall %}
 
-{% call card('Provider records', 'Raw source records, stored as received. Open one only when you need the exact source text.') %}
+{% call card('Provider records', 'Raw source records, stored as received. Open one only when you need the exact source text.', id='records') %}
 {% for item in provider_records %}<details class="disclosure"><summary>{{ item.source }} record</summary><pre class="break">{{ item.display }}</pre>{% if item.truncated %}<p class="muted">Payload preview truncated at 64 KiB. The complete record remains stored.</p>{% endif %}</details>{% else %}<p>No provider records are stored.</p>{% endfor %}
 {% endcall %}
 {% endblock %}

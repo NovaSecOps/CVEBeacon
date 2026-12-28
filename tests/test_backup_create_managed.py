@@ -823,7 +823,7 @@ def test_backups_page_describes_managed_data_and_restore_scope(tmp_path):
     assert "client data" in visible and "larger" in visible
     assert "skip managed files" in visible and "restore-kept" in visible
     assert "restore generation" not in visible
-    assert "<th>Managed data</th>" in page.text
+    assert '<th scope="col" role="columnheader">Managed data</th>' in page.text
     assert "Included" in page.text
 
 

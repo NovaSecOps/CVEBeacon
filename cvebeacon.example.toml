@@ -15,6 +15,10 @@ product = "product"
 version = "version"
 client = "client"
 
+[dashboard]
+# Coordinate who contacts each client about a CVE on Findings.
+client_contacts = false
+
 [web]
 inventory_sync = "off"
 inventory_auto_remove = false
@@ -47,8 +51,11 @@ vulncheck_api_key_env = "VULNCHECK_API_TOKEN"
 # vulncheck_api_key_file = "secrets/vulncheck-api-token"
 # Shodan CVEDB is a keyless CVE database; it sends only CPE names and CVE IDs.
 shodan_cvedb_enabled = false
-# Opt-in Shodan InternetDB host exposure lookups. Off by default.
+# Allow host exposure lookups for clients that opt in to InternetDB or your account.
 shodan_internetdb_enabled = false
+# Manual account lookups also need a private key file and separate client consent.
+shodan_account_enabled = false
+# shodan_api_key_file = "secrets/shodan-api-key"
 nvd_api_key_env = "NVD_API_KEY"
 # nvd_api_key_file = "secrets/nvd-api-key"
 minimum_request_interval = 6
@@ -85,6 +92,19 @@ overlap_minutes = 15
 # from = "alerts@example.invalid"
 # to = ["security@example.invalid"]
 # format = "html"               # text (default) or html
+
+# Add "tickets" to a rule to open one ticket per CVE. See docs/WATCH.md#jira.
+# [watch.channels.tickets]
+# type = "jira"
+# site = "https://jira.example.invalid/jira"
+# project = "OPS"
+# issue_type = "Task"
+# auth = "bearer"               # personal access token on Data Center or Server 8.14+
+# token_file = "secrets/jira-token"
+# labels = ["triage"]
+# comment_updates = false
+# For Cloud use auth = "cloud" and username = "alerts@example.invalid".
+# For older Server use auth = "basic", username and a password in the token file.
 
 # Optional local backups. See docs/BACKUP.md.
 [backup]

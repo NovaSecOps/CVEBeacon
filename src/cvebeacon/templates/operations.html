@@ -37,9 +37,12 @@
 
 {% call card('Schedule', 'Whether CVEBeacon runs by itself without someone opening this dashboard.') %}
 {% set can_schedule = accounts and 'manage_schedule' in permissions %}
+{% if cron_notice %}{% call callout('warning') %}<p>{{ cron_notice }}</p>{% endcall %}{% endif %}
 {% if schedule_state == 'none' %}
 <p>{{ badge('Not scheduled', 'neutral') }}</p>
 <p>No automatic run is set up.{% if not can_schedule %} Ask an administrator to add one.{% endif %}</p>
+{% elif schedule_state == 'paused' %}
+<p>{{ badge('Paused', 'warning') }} Manual runs are still available.</p>
 {% elif schedule_state in ['scan', 'watch'] %}
 <p>{{ badge('Scheduled automatically', 'success') }}.</p>
 <p class="muted">{% if can_schedule %}Check the Schedule page for the current times and the command it runs.{% else %}Ask an administrator for the current times and the command it runs.{% endif %}</p>
@@ -54,7 +57,7 @@
 {% if not accounts %}{% call callout('warning', 'Operations need a user account') %}<p>Open the <a href="{{ url_for('bootstrap') }}">setup page</a> to create the first administrator.</p>
 {% call explain('Command-line option') %}<p>From a command line, an administrator can also create the first account with <code>cvebeacon users add NAME --admin</code>.</p>{% endcall %}
 {% endcall %}{% endif %}
-{% if full_history %}{% call callout('warning', 'Full history is on') %}<p>The first watch sync can download years of public records and take hours. It starts only from the confirmed button in Run a job.</p>{% endcall %}{% endif %}
+{% if full_history is not false %}{% call callout('warning', 'Full history is on' if full_history else 'Watch settings could not be checked') %}<p>The first Watch sync can download years of public records and take hours. Confirm only if you are ready for a full download.</p>{% endcall %}{% endif %}
 
 {% call callout('info', 'How jobs work') %}<p>Each task runs as a separate program, not inside this dashboard. Tasks that change the same data take turns: a manual task can wait in the queue for up to six hours from submission behind a scheduled or command-line task. Channel tests run separately, one at a time. Every task records its start and outcome in the account audit trail.</p>{% endcall %}
 
@@ -68,31 +71,35 @@
   'run': 'Scan the inventory, then run watch.',
 } %}
 {% call card('Run a job', 'Choose one action. The job starts in the background and you can follow it below.') %}
-{% call table_wrap('Tasks available to run') %}<table>
-<thead><tr><th>Task</th><th>What it does</th><th>Start it</th></tr></thead>
-<tbody>
-{% for operation, label in operation_labels.items() %}{% if operation in ['scan', 'run'] or watch_enabled %}{% set available = has_inventory if operation in ['scan', 'run'] else watch_enabled %}<tr><td>{{ label }}</td><td class="muted">{{ operation_help.get(operation, '') }}</td><td>
+{% call table_wrap('Tasks available to run', 'asset-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th role="columnheader">Task</th><th role="columnheader">What it does</th><th role="columnheader">Start it</th></tr></thead>
+<tbody role="rowgroup">
+{% for operation, label in operation_labels.items() %}{% if operation == 'scan' or watch_enabled %}{% set available = has_inventory if operation in ['scan', 'run'] else watch_enabled %}<tr role="row">
+<td role="cell" data-label="Task">{{ label }}</td>
+<td role="cell" data-label="What it does" class="muted">{{ operation_help.get(operation, '') }}</td>
+<td role="cell" data-label="Start it">
 {% if not available %}<span class="muted">Unavailable: no inventory is configured.</span>
-{% elif 'run' in permissions %}{% if full_history and operation in ['watch-sync', 'watch-run', 'run'] %}
+{% elif 'run' in permissions %}{% if full_history is not false and operation in ['watch-sync', 'watch-run', 'run'] %}
 <form method="post" action="{{ url_for('operations.run_job') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}"><input type="hidden" name="confirm" value="full-history">{{ button('Confirm full-history ' ~ (label | lower)) }}</form>
 {% else %}
 <form method="post" action="{{ url_for('operations.run_job') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}">{{ button(label, kind='secondary') }}</form>
 {% endif %}{% else %}<span class="muted">Requires the run permission.</span>{% endif %}
 </td></tr>{% endif %}{% endfor %}
-</tbody></table>{% endcall %}
+</tbody>{% endcall %}
 {% endcall %}
 
 {% if watch_enabled %}
 <div class="card-grid">
-{% call card('Retry deliveries', 'Failed deliveries are retried by the normal notify job. Use these only when a delivery definitely failed or its outcome is unknown.') %}
+{% call card('Retry deliveries', 'One retry can send messages for several CVEs on enabled channels. Check the destination first. A message marked Unsure may arrive twice.') %}
 {% for operation, label in retry_labels.items() %}
 <form method="post" action="{{ url_for('operations.retry_jobs') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}">{% if 'retry' in permissions %}{{ button(label, kind='secondary') }}{% else %}<span class="muted">{{ label }} requires the retry permission.</span>{% endif %}</form>
 {% endfor %}
 {% endcall %}
 
 {% call card('Test a channel', 'A test message is marked as a test and does not change delivery state. It can run while a data-changing job is running.') %}
+{% if jira_channels %}<p>Jira tests check access without creating a ticket.</p>{% endif %}
 {% for channel in channels %}
-<form method="post" action="{{ url_for('operations.test_channel') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="channel" value="{{ channel }}">{% if 'test_channel' in permissions %}{{ button('Send test to ' ~ channel, kind='secondary') }}{% else %}<span class="muted">{{ channel }} requires the test_channel permission.</span>{% endif %}</form>
+<form method="post" action="{{ url_for('operations.test_channel') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="channel" value="{{ channel }}">{% if 'test_channel' in permissions %}{{ button(('Check Jira access for ' if channel in jira_channels else 'Send test to ') ~ channel, kind='secondary') }}{% else %}<span class="muted">{{ channel }} requires the test_channel permission.</span>{% endif %}</form>
 {% else %}<p class="muted">No enabled watch channels are configured.</p>{% endfor %}
 {% endcall %}
 </div>
@@ -111,15 +118,15 @@
 {% if active %}
 {% set status_variants = {'queued': 'neutral', 'running': 'info', 'succeeded': 'success', 'failed': 'danger', 'cancelled': 'neutral'} %}
 {% set status_labels = {'queued': 'Queued', 'running': 'Running', 'succeeded': 'Succeeded', 'failed': 'Failed', 'cancelled': 'Cancelled'} %}
-{% call table_wrap('Jobs in progress') %}<table>
-<thead><tr><th>Job ID</th><th>Task</th><th>Status</th><th>Started by</th></tr></thead>
-<tbody>{% for job in active %}<tr>
-<td class="num"><a href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.id }}</a></td>
-<td>{{ job.label }}</td>
-<td>{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if job.id in queue_details %}<br><span class="muted">{{ queue_details[job.id] }}</span>{% endif %}</td>
-<td>{{ job.started_by }}</td>
+{% call table_wrap('Jobs in progress', 'compact-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Job ID</th><th scope="col" role="columnheader">Task</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Started by</th></tr></thead>
+<tbody role="rowgroup">{% for job in active %}<tr role="row">
+<td role="cell" class="num" data-label="Job ID"><a aria-label="Job {{ job.id }} · {{ job.label }}" href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.id }}</a></td>
+<td role="cell" data-label="Task">{{ job.label }}</td>
+<td role="cell" data-label="Status">{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if job.id in queue_details %}<br><span class="muted">{{ queue_details[job.id] }}</span>{% endif %}</td>
+<td role="cell" data-label="Started by">{{ job.started_by }}</td>
 </tr>{% endfor %}</tbody>
-</table>{% endcall %}
+{% endcall %}
 {% elif active is not none and not external_runs %}
 <p>No job is queued or running.</p>
 {% endif %}

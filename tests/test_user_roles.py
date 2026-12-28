@@ -102,12 +102,12 @@ def test_password_verification_does_not_hold_writer_lock(users, monkeypatch):
         return original(encoded, password)
 
     monkeypatch.setattr(module, "verify_password", verify)
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=1) as pool:
         attempt = pool.submit(users.authenticate, "reader", PASSWORD)
-        assert entered.wait(5)
         try:
-            identity = pool.submit(users.dashboard_identity, proof)
-            assert identity.result(timeout=1)[0].username == "admin"
+            assert entered.wait(5)
+            # Verification is paused in the worker until both operations finish.
+            assert users.dashboard_identity(proof)[0].username == "admin"
             with UserStore(users.path).transaction() as db:
                 db.execute("UPDATE cb_user SET credential_version=credential_version+1 WHERE username='reader'")
         finally:

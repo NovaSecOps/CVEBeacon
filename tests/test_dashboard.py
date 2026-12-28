@@ -16,13 +16,17 @@ from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, Healt
 from cvebeacon.state import StateStore
 
 
-@pytest.fixture
-def setup(tmp_path):
+def dashboard_config(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("[inventory]\npath='inventory.csv'\n[state]\ndatabase='state.db'\n[output]\ndirectory='reports'\n[sources]\n" +
                     "\n".join(f"{name}_enabled=false" for name in ("nvd", "cve", "euvd", "cisa_kev", "eu_kev", "epss")), encoding="utf-8")
     (tmp_path / "inventory.csv").write_text("asset_id,vendor,product,version\na,Acme,Widget,1\n", encoding="utf-8")
-    config = load_config(path)
+    return load_config(path)
+
+
+@pytest.fixture
+def setup(tmp_path):
+    config = dashboard_config(tmp_path)
     store = StateStore(config.database_path)
     app = dashboard.create_app(config)
     return config, store, app.test_client()
@@ -194,7 +198,7 @@ def test_assets_explains_coverage_and_asset_detail_marks_active_nav(setup):
     _, store, client = setup
     store.record_scan([result()])
     assets = client.get("/assets").text
-    assert "<td>No client</td>" in assets
+    assert '<td role="cell" data-label="Client">No client</td>' in assets
     assert "Unassigned" not in assets
     assert "Coverage means whether the last scan could check an item." in assets
     assert "Unknown coverage is not the same as no vulnerabilities." in assets
@@ -204,7 +208,7 @@ def test_assets_explains_coverage_and_asset_detail_marks_active_nav(setup):
 
 def rows_for(text, asset_id):
     marker = f"/asset?asset_id={asset_id}"
-    return [row.split("</tr>", 1)[0] for row in text.split("<tr>") if marker in row]
+    return [row.split("</tr>", 1)[0] for row in text.split('<tr role="row">') if marker in row]
 
 
 def finding_sections_for(text, asset_id):
@@ -287,7 +291,7 @@ def test_unfinished_or_failed_attempt_overrides_old_success(setup):
     identifier = store.start_scan()
     assert "may be running or interrupted" in client.get("/").text
     store.finish_scan(identifier, successful=False)
-    assert "latest scan or delivery failed" in client.get("/").text
+    assert "No scan result was saved." in client.get("/").text
 
 
 @pytest.mark.parametrize("query,expected", [("q=widget", True), ("asset=a&vendor=Acme&product=Widget&version=1&cve=1234", True),
@@ -505,6 +509,19 @@ def test_server_binding_and_debug_disabled(setup, monkeypatch, capsys, host, por
     assert calls[0]["host"] == host and calls[0]["port"] == port
     assert calls[0]["expose_tracebacks"] is False and calls[-1] == "close"
     assert str(port) in capsys.readouterr().out
+
+
+def test_busy_dashboard_port_suggests_another_local_port(setup, monkeypatch):
+    import waitress
+
+    def busy(*args, **kwargs):
+        raise OSError("address in use")
+
+    monkeypatch.setattr(waitress, "create_server", busy)
+    with pytest.raises(CVEBeaconError) as error:
+        dashboard.serve(setup[0])
+    assert "8787" in str(error.value)
+    assert "start it again with --port 8788" in str(error.value)
 
 
 @pytest.mark.parametrize("host,port", [("", 8787), ("host/path", 8787), ("127.0.0.1", 0), ("127.0.0.1", 65536)])
@@ -745,3 +762,40 @@ def test_pending_inventory_renders_home_error_after_account_database_disappears(
     assert response.status_code == 503
     assert "This request could not be completed" in response.text
     assert marker.exists()
+
+
+def test_history_only_links_to_nonempty_pages_with_tied_times(setup):
+    _, store, client = setup
+    item = result()
+    identifiers = [f"CVE-2026-{n}" for n in range(1000, 1201)]
+    store.record_scan([replace(item, findings=tuple(
+        replace(item.findings[0], vulnerability=Vulnerability(identifier)) for identifier in identifiers
+    ))])
+    first = client.get("/history?asset=a").text
+    second = client.get("/history?asset=a&before=2").text
+    assert "Older events" in first and "Older events" not in second
+    assert re.findall(r'data-label="Advisory">(.*?)<', first + second) == identifiers[::-1]
+    assert "Older events" not in client.get("/history?asset=a&before=201").text
+
+
+def test_source_status_uses_latest_run_when_completion_times_tie(setup):
+    _, store, _ = setup
+    first = result(text="First")
+    second = result(text="Second")
+    store.record_scan([first])
+    store.record_scan([second])
+    with store.transaction() as db:
+        db.execute("UPDATE runs SET completed_at='2026-02-01T10:00:00+00:00'")
+    assert [row["message"] for row in cli._source_status(store)] == ["Second"]
+
+
+def test_home_discloses_recent_sample_and_line_limits(setup, monkeypatch):
+    _, store, client = setup
+    monkeypatch.setattr("cvebeacon.state.RECENT_ROW_LIMIT", 21)
+    item = result()
+    store.record_scan([replace(item, findings=tuple(
+        replace(item.findings[0], vulnerability=Vulnerability(f"CVE-2026-{n}")) for n in range(1000, 1022)
+    ))], channels=("mail",))
+    text = client.get("/").text
+    assert "Up to 20 lines from the latest 21 of 22 changes." in text
+    assert "Up to 20 lines from the latest 21 of 22 deliveries." in text

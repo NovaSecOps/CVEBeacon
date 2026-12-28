@@ -2,7 +2,6 @@
 
 import json
 import os
-import shlex
 import stat
 from datetime import datetime
 
@@ -267,9 +266,10 @@ def test_operations_shows_installed_cron_to_viewer(tmp_path, monkeypatch):
     config = make_config(tmp_path)
     new_accounts(config)
     app = dashboard.create_app(config)
-    state = {"text": scheduling.CRON_BEGIN + f"\n0 */4 * * * cvebeacon --config {shlex.quote(str(config.config_path))} watch run\n" + scheduling.CRON_END}
-    app.extensions["dashboard_schedule_runner"] = fake_scheduler(state)[0]
     monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    runner, _ = fake_scheduler({})
+    scheduling.install(scheduling.make_plan(config.config_path, 4, command="watch"), run=runner)
+    app.extensions["dashboard_schedule_runner"] = runner
     client = app.test_client()
     login(client, "viewer")
     try:

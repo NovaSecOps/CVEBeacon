@@ -12,6 +12,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from . import __version__
 from .common import AutomationError
 
 _RESOLVERS = threading.BoundedSemaphore(4)
@@ -150,7 +151,7 @@ class HTTPS:
                     raw_socket = None
             if connection.sock is None:
                 raise OSError()
-            outgoing = {"Accept-Encoding": "identity", "User-Agent": "CVEBeacon-Automation/0.1", "Connection": "close"}
+            outgoing = {"Accept-Encoding": "identity", "User-Agent": f"CVEBeacon-Automation/{__version__}", "Connection": "close"}
             outgoing.update(headers or {})
             if len(outgoing) > 16 or any(not re.fullmatch(r"[A-Za-z0-9-]+", key) or not isinstance(value, str) or len(value) > 16384 or any(ord(c) < 32 or ord(c) > 126 for c in value) for key, value in outgoing.items()):
                 raise TransportError("http_headers_invalid")

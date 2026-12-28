@@ -873,7 +873,7 @@ def test_bot_documentation_and_manifest_contract():
     assert "smba.trafficmanager.net" in network and "Teams bot Connector" in network
     assert "protected files" in network and "TEAMS.md" in network
     assert "protected files" in (root / "README.md").read_text(encoding="utf-8")
-    assert "schema is version 10" in watch and "`teams_bot`" in watch.split("Common keys:", 1)[1].split("- `enabled`", 1)[0]
+    assert "schema is version 10" in watch and "`teams_bot`" in watch.split("**Common keys**", 1)[1].split("- `enabled`", 1)[0]
     assert "schema 7 to 8" in (root / "docs/UPGRADING.md").read_text(encoding="utf-8")
     assert "placeholder" in guide and "https://example.com/api/messages" in guide
     assert "Object IDs and UPNs must both belong" in guide

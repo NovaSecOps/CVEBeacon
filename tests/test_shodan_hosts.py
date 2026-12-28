@@ -2365,3 +2365,22 @@ def test_user_guide_says_deleting_a_client_turns_off_host_lookups():
         "Removing a client also turns off its host exposure lookups. Turn them "
         "on again from the client's exposure page if needed."
     ) in flat
+
+
+def test_saved_exposure_links_local_matches_past_five_thousand(on_app):
+    from cvebeacon.watch.records import WatchRecord
+    from cvebeacon.watch.store import WatchStore
+
+    config, _, _, client = on_app
+    identifiers = [f"CVE-2025-{n}" for n in range(1000, 6001)]
+    known = identifiers[::2500]
+    WatchStore(config.watch.database).upsert_nvd([WatchRecord(key, "published") for key in known])
+    state = shodan_internetdb.default_state("Acme")
+    state.update(last_run=AUTHORIZED_AT, last_status="ok",
+                 hosts=[{"host": "example.invalid", "addresses": [PUBLIC, PUBLIC_TWO]}],
+                 results=[dict(ip=ip, vulns=identifiers[i::2], cpes=[], tags=[], hostnames=[], ports=[],
+                               queried_at=AUTHORIZED_AT, detail="", status="ok")
+                          for i, ip in enumerate((PUBLIC, PUBLIC_TWO))])
+    shodan_internetdb._write_state(config, "Acme", state)
+    page = client.get(f"/web-assets/{web_assets.client_key('Acme')}/exposure")
+    assert sorted(re.findall(r'href="/watch/cve/(CVE-[\d-]+)"', page.text)) == known

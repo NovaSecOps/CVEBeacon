@@ -197,6 +197,163 @@ def test_live_wal_rows_are_included_in_the_backup(tmp_path, include_managed):
         assert db.execute("SELECT value FROM wal_sentinel").fetchone()[0] == "committed to wal"
 
 
+@pytest.fixture
+def history(tmp_path, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2030, 3, 1, 12, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(backup, "datetime", Clock)
+    config = write_config(tmp_path, inventory=False)
+    seed(config)
+    copies = []
+    for days in (30, 7):
+        item = backup.create(config, include_managed=days == 7)
+        data = manifest(item)
+        data["created_at"] = (Clock.now() - timedelta(days=days)).isoformat()
+        write_manifest(item, data)
+        copies.append(item)
+    with closing(sqlite3.connect(config.database_path)) as db:
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.execute("INSERT INTO backup_sentinel VALUES (zeroblob(4500000))")
+        db.commit()
+        yield config, copies, db
+
+
+def test_forecast_uses_logical_pages_oldest_manifest_and_unrounded_rate(history, monkeypatch):
+    config, copies, db = history
+    size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+    prior = next(r["size"] for r in manifest(copies[0])["databases"] if r["role"] == "state")
+    rate = size - prior
+    assert size > config.database_path.stat().st_size
+    wal = Path(str(config.database_path) + "-wal").stat().st_size
+    free = 5 * rate - 1
+    volumes = {config.database_path: (1, 2_000_000_000), backup.backup_root(config): (1, free)}
+    monkeypatch.setattr(backup, "_volume", volumes.__getitem__)
+    space = backup.space_forecast(config)
+    assert space["history"] == f"{size / 1e6:.0f} MB"
+    assert space["wal"] == f"{wal / 1e6:.0f} MB"
+    assert space["free"] == f"{free / 1e6:.0f} MB" and "backup_free" not in space
+    assert f"{rate / 1e6:.0f} MB per month" in space["estimate"]
+    assert "30 days" in space["estimate"] and "4 months" in space["estimate"]
+    assert "warning" not in space
+    volumes[backup.backup_root(config)] = (2, size - 1)
+    space = backup.space_forecast(config)
+    assert space["free"] == "2.0 GB" and space["backup_free"] == space["history"]
+    assert "next full backup" in space["warning"]
+    volumes[config.database_path] = (1, rate - 1)
+    volumes[backup.backup_root(config)] = (2, size)
+    space = backup.space_forecast(config)
+    assert "less than a month" in space["warning"] and "0 months" not in space["estimate"]
+    volumes[config.database_path] = (1, rate)
+    space = backup.space_forecast(config)
+    assert "warning" not in space and "1 month for history alone" in space["estimate"]
+    volumes[config.database_path] = (None, None)
+    space = backup.space_forecast(config)
+    assert "per month" in space["estimate"] and "Free space is unavailable" in space["estimate"]
+
+
+def test_forecast_uses_elapsed_utc_time_and_recovers_after_restore(history, monkeypatch):
+    config, _, db = history
+    size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+    latest, old = backup.list_backups(config)
+    safety = replace(old, created_by="pre-restore", created_at="2030-02-10T00:00:00Z")
+    first = replace(old, created_at="2030-02-22T01:00:00+01:00", state_size=size - 2_000_000)
+    last = replace(latest, created_at="2030-03-01T00:00:00Z", state_size=size)
+    monkeypatch.setattr(backup, "_volume", lambda path: (1, 16_000_000))
+    space = backup.space_forecast(config, backups=[last, safety, old, first])
+    assert "8 MB per month" in space["estimate"] and "2 months for history alone" in space["estimate"]
+
+
+@pytest.mark.parametrize("reason", [
+    "future", "invalid", "naive", "old", "too close", "other path", "schema", "ambiguous",
+    "absent", "restore", "shrink", "unchanged", "one copy",
+])
+def test_forecast_requires_comparable_history(history, reason):
+    config, copies, db = history
+    first, last = backup.list_backups(config)[::-1]
+    now = backup.datetime.now()
+    if reason == "invalid":
+        write_manifest(copies[0], dict(manifest(copies[0]), created_at="bad date"))
+    if reason == "ambiguous":
+        data = manifest(copies[0])
+        next(row for row in data["databases"] if row["role"] == "jobs")["role"] = "state"
+        write_manifest(copies[0], data)
+    if reason in ("invalid", "ambiguous"):
+        first = backup.list_backups(config)[-1]
+    size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+    changes = {
+        "future": dict(created_at=(now + timedelta(seconds=1)).isoformat()),
+        "naive": dict(created_at="2030-02-01"),
+        "old": dict(created_at=(now - timedelta(days=30, seconds=1)).isoformat()),
+        "too close": dict(created_at=(now - timedelta(days=13)).isoformat()),
+        "other path": dict(state_path=config.watch.database),
+        "schema": dict(schema_versions={"state": STATE_SCHEMA + 1}),
+        "absent": dict(state_size=None),
+        "shrink": dict(state_size=size + 1),
+        "unchanged": dict(state_size=size),
+    }
+    if reason in ("shrink", "unchanged"):
+        last = replace(last, **changes[reason])
+    items = [replace(first, **changes.get(reason, {})), last]
+    if reason == "restore":
+        items.append(replace(last, created_by="pre-restore", created_at=now.isoformat()))
+    if reason == "one copy":
+        items.pop()
+    estimate = backup.space_forecast(config, backups=items)["estimate"]
+    assert "per month" not in estimate and "months left" not in estimate
+    if reason == "one copy":
+        assert "two backups at least seven days apart" in estimate
+    if reason in ("shrink", "unchanged"):
+        assert "shrunk or stayed the same" in estimate
+
+
+def test_space_status_is_read_only_and_tolerates_missing_access(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False, extra='[backup]\ndirectory="missing/copies"')
+    paths = []
+
+    def usage(path):
+        paths.append(path)
+        return SimpleNamespace(free=12_000_000)
+
+    monkeypatch.setattr(backup.shutil, "disk_usage", usage)
+    space = backup.space_forecast(config)
+    assert paths == [tmp_path, tmp_path] and space["free"] == "12 MB"
+    assert not config.database_path.exists() and not (tmp_path / "missing").exists()
+    assert "unavailable" in space["history"].lower()
+
+    def denied(*args, **kwargs):
+        raise PermissionError(str(tmp_path))
+
+    monkeypatch.setattr(backup.shutil, "disk_usage", denied)
+    monkeypatch.setattr(backup, "list_backups", denied)
+    seed(config)
+    space = backup.space_forecast(config)
+    assert "MB" in space["history"] and "unavailable" in space["free"].lower()
+    assert str(tmp_path) not in str(space) and "warning" not in space
+
+
+def test_viewer_sees_one_space_warning_without_paths_or_backup_details(history, monkeypatch):
+    config, copies, _ = history
+    _accounts(config)
+    client = dashboard.create_app(config).test_client()
+    _login(client, "viewer")
+    monkeypatch.setattr(backup, "_volume", lambda path: (1, 0))
+    page = client.get("/backups/")
+    assert page.status_code == 200 and page.text.count("next full backup") == 1
+    assert "per month" in page.text and "Scan history" in page.text
+    assert str(config.database_path.parent) not in page.text and copies[0].id not in page.text
+    assert "Create a backup" not in page.text
+
+    def denied(*args, **kwargs):
+        raise backup.BackupError(str(config.database_path))
+
+    monkeypatch.setattr("cvebeacon.dashboard_backup.list_backups", denied)
+    page = client.get("/backups/")
+    assert "Cannot read backups" in page.text and str(config.database_path.parent) not in page.text
+
+
 @pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 def test_retention_keeps_the_minimum(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
@@ -574,7 +731,7 @@ shodan_internetdb_enabled = {str(enabled).lower()}
     config_b = write_config_for("data_b", False)
     assert shodan_internetdb.restore_generation(config_b) is None
     for managed in (True, False):
-        with pytest.raises(backup.BackupError, match="data folder"):
+        with pytest.raises(backup.BackupError, match="data folder.*backup import"):
             backup.restore(config_b, created.id, include_managed=managed)
         assert load_config(path).database_path == config_b.database_path
         assert shodan_internetdb.restore_generation(config_a) == before
@@ -1382,6 +1539,8 @@ def test_dashboard_permission_boundary_csrf_audit_and_restore(tmp_path):
                  "/backups/prune", "/backups/download"):
         assert client.post(path).status_code == 400
 
+    empty = client.get("/backups/").text
+    assert "No backups in this folder" in empty and "backup import" in empty
     response = _submit(client, "/backups/create", include_secrets="yes")
     assert response.status_code == 303
     assert _wait(app, _job_id(response)).operation == "backup-create"
@@ -1398,6 +1557,7 @@ def test_dashboard_permission_boundary_csrf_audit_and_restore(tmp_path):
 
     download = _submit(client, "/backups/download", backup_id=created.id)
     assert download.status_code == 200
+    assert "Download prepared" in client.get("/audit").text
     assert download.data[:2] == b"\x1f\x8b"
 
     with closing(sqlite3.connect(config.database_path)) as db, db:
@@ -1456,8 +1616,9 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     ) in visible
     assert "review the disclosure and enable a client again only if you choose" in visible
     assert "restore generation" not in visible
-    assert "downloads are for export only" in visible
-    assert "original local backup directory" in visible
+    assert visible.index("backup import") < visible.index(created.id.casefold())
+    assert "cannot restore a download directly" in visible
+    assert "extra databases" in visible and "schedule" in visible
 
     viewer_page = viewer.get("/backups/")
     assert viewer_page.status_code == 200
@@ -1467,7 +1628,7 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     assert second.id.casefold() not in viewer_visible
     for hidden_text in (
         "archived clients", "verify checks every file in the manifest",
-        "downloads are for export only", "host lookups stay off", "command-line restore",
+        "backup import", "host lookups stay off", "command-line restore",
     ):
         assert hidden_text not in viewer_visible
 
@@ -1493,7 +1654,8 @@ def test_backup_docs_cover_managed_data_separate_copies_and_export_scope():
     assert "failed restore after the restore generation" in lowered
     assert "only if you choose" in lowered and "enable a client again" in lowered
     assert lowered.count("verify checks every file recorded in the manifest, including managed data") == 1
-    assert "tar archive for export only" in lowered and "original local backup directory" in lowered
+    assert "cannot restore a download directly" in lowered and "backup import" in lowered
+    assert "extra databases" in lowered and "schedule.json" in lowered
     assert "`web-exposure/`" in lowered
     assert "does not need to be copied for a complete backup" in lowered
     assert "do not copy or restore `restore-generation`" in lowered

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 
 import httpx
 import pytest
@@ -15,13 +16,18 @@ from cvebeacon.http import HttpClient, Throttle
 from cvebeacon.sources.euvd import SEARCH_URL
 from cvebeacon.sources.kev import CISA_URL, EU_URL
 from cvebeacon.sources.nvd import CVE_URL
-from cvebeacon.watch import feeds
+from cvebeacon.watch import delivery, feeds, store as watch_store, sync as watch_sync
 from cvebeacon.watch.feeds import iso_timestamp, nvd_windows
 from cvebeacon.watch.records import KEVFields, WatchRecord
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.sync import FULL_HISTORY_START, SourceSummary, SyncReport, sync_watch
 
 EPSS_FILE_PREFIX = "https://epss.empiricalsecurity.com/"
+WEBHOOK = """
+[watch.channels.hook]
+type = "webhook"
+url = "https://example.test/hook"
+"""
 
 
 @pytest.fixture(autouse=True)
@@ -110,12 +116,13 @@ class EUVDFake:
     def __init__(self, items: list[dict], *, limit: int | None = None) -> None:
         self.items = items
         self.limit = limit
-        self.requests = 0
-        self.pages: list[int] = []
+        self.start_run()
 
     def start_run(self) -> None:
         self.requests = 0
-        self.pages = []
+        self.pages: list[int] = []
+        # The index is static within a run. Tests can reorder or replace rows between runs.
+        self.window = None
 
     def __call__(self, request):
         self.requests += 1
@@ -124,11 +131,13 @@ class EUVDFake:
         params = dict(request.url.params)
         start = date.fromisoformat(params["fromUpdatedDate"])
         end = date.fromisoformat(params["toUpdatedDate"])
-        matching = [
-            item
-            for item in self.items
-            if start <= date.fromisoformat(item["dateUpdated"][:10]) < end
-        ]
+        if self.window != (start, end):
+            self.matching = [
+                item for item in self.items
+                if start <= date.fromisoformat(item["dateUpdated"][:10]) < end
+            ]
+            self.window = start, end
+        matching = self.matching
         page = int(params["page"])
         size = int(params["size"])
         self.pages.append(page)
@@ -183,6 +192,7 @@ def test_baseline_stores_cursors_and_no_history(tmp_path):
     assert stored["initialized_at"] == NOW.isoformat()
     assert "epss_file_day" not in stored
     assert WatchStore(config.watch.database).status()["rows"] == 0
+    assert "nvd: no request" in watch_sync.watch_status(config.watch)
 
 
 def test_backfill_mode_reads_the_configured_number_of_days(tmp_path):
@@ -319,8 +329,12 @@ def test_committed_touches_survive_a_later_nvd_failure(tmp_path):
             return httpx.Response(200, json=nvd_page([raw]))
         return httpx.Response(503)
 
-    with pytest.raises(SourceError):
-        run(config, handler_for(nvd=interrupted))
+    partial_run = run(config, handler_for(nvd=interrupted))
+    assert partial_run.failures == ("nvd",)
+    assert partial_run.touched_ids == ("CVE-2026-0001",)
+    assert partial_run.summaries == (
+        SourceSummary("nvd", requests=2, records=1, new=1, error="nvd: HTTP 503"),
+    )
     assert store.view("CVE-2026-0001") is not None
     assert store.pending_evaluations(10) == ("CVE-2026-0001",)
     assert store.metadata()["nvd_cursor"] == (
@@ -344,7 +358,7 @@ def test_committed_touches_survive_a_later_nvd_failure(tmp_path):
     assert store.pending_evaluations(10) == ()
 
 
-def test_nvd_failure_does_not_advance_cursors_or_commit_records(tmp_path):
+def test_nvd_failure_preserves_its_cursor_but_euvd_advances(tmp_path):
     config = write_config(tmp_path, sources=("nvd", "euvd"))
     store = WatchStore(config.watch.database)
     cursor = (NOW - timedelta(hours=1)).isoformat()
@@ -355,13 +369,460 @@ def test_nvd_failure_does_not_advance_cursors_or_commit_records(tmp_path):
         requested.append(str(request.url))
         return httpx.Response(500)
 
-    with pytest.raises(SourceError):
-        run(config, handler_for(nvd=failing_nvd))
+    report = run(config, handler_for(nvd=failing_nvd, euvd=EUVDFake([])))
+    assert report.failures == ("nvd",)
     assert len(requested) == 1
     stored = metadata(config)
     assert stored["nvd_cursor"] == cursor
-    assert "euvd_cursor" not in stored
+    assert stored["euvd_cursor"] == NOW.date().isoformat()
+    assert stored["sync_euvd_success_at"] == NOW.isoformat()
     assert WatchStore(config.watch.database).status()["rows"] == 0
+
+
+def test_failed_nvd_window_replaces_last_sync_status_until_recovery(tmp_path):
+    config = write_config(tmp_path, initial="backfill")
+    healthy = handler_for(nvd=lambda request: httpx.Response(200, json=nvd_page([])))
+    run(config, healthy)
+    failed_at = NOW + timedelta(hours=1)
+    report = run(config, handler_for(nvd=lambda request: httpx.Response(503)), now=failed_at)
+    assert report.failures == ("nvd",)
+    assert not report.initial_complete
+    failed = metadata(config)
+    assert failed["last_sync_at"] == failed_at.isoformat()
+    assert failed["last_sync_failures"] == "nvd"
+    assert failed["sync_nvd_error"]
+    assert failed["sync_nvd_success_at"] == failed["nvd_cursor"] == NOW.isoformat()
+
+    recovered_at = failed_at + timedelta(hours=1)
+    run(config, healthy, now=recovered_at)
+    recovered = metadata(config)
+    assert recovered["last_sync_failures"] == recovered["sync_nvd_error"] == ""
+    assert recovered["sync_nvd_success_at"] == recovered["nvd_cursor"] == recovered_at.isoformat()
+    assert "nvd: OK" in watch_sync.watch_status(config.watch)
+
+
+def watch_command(monkeypatch, config, handler, clock):
+    monkeypatch.setattr(cli, "HttpClient", lambda _: mock_client(handler))
+    monkeypatch.setattr(watch_sync, "sync_watch", partial(sync_watch, clock=clock))
+    monkeypatch.setattr(watch_store, "WatchStore", partial(WatchStore, clock=clock))
+    monkeypatch.setattr(delivery, "deliver_pending", partial(delivery.deliver_pending, clock=clock))
+
+    def command(*args):
+        return cli.main(["--config", str(config.config_path), *args])
+
+    return command
+
+
+def test_interrupted_split_import_holds_manual_digest_until_resume(tmp_path, monkeypatch):
+    config = write_config(tmp_path, initial="backfill", channels=WEBHOOK, extra="""
+[[watch.rules]]
+name = "critical"
+condition = { cvss_min = 9 }
+channels = ["hook"]
+""")
+    monkeypatch.setattr(feeds, "NVD_PAGE_SIZE", 1)
+    receipts = []
+    pages = iter([nvd_page([nvd_cve()], total=2), nvd_page([nvd_cve()]), None,
+                  nvd_page([nvd_cve("CVE-2026-0002")])])
+
+    def handler(request):
+        if request.url.host == "example.test":
+            receipts.append(json.loads(request.content)["events"])
+            return httpx.Response(200, json={})
+        page = next(pages)
+        if page is None:
+            raise KeyboardInterrupt
+        return httpx.Response(200, json=page)
+
+    command = watch_command(monkeypatch, config, handler, lambda: NOW)
+    assert command("watch", "sync") == 130
+    meta = metadata(config)
+    assert meta["initial_mode"] == "backfill" and "initialized_at" not in meta
+    assert not meta.get("sync_nvd_error")
+    assert command("watch", "evaluate", "--all", "--yes") == 0
+    assert command("watch", "notify") == 0
+    assert not receipts
+    assert command("watch", "run") == 0
+    assert command("watch", "notify") == 0
+    assert len(receipts) == 1
+    assert sorted(event["cve_id"] for event in receipts[0]) == ["CVE-2026-0001", "CVE-2026-0002"]
+
+
+def test_clock_rollback_cannot_release_an_outage_digest(tmp_path, monkeypatch):
+    config = write_config(tmp_path, initial="backfill", channels=WEBHOOK, extra="""
+[[watch.rules]]
+name = "critical"
+condition = { cvss_min = 9 }
+channels = ["hook"]
+""")
+    receipts = []
+
+    def handler(request):
+        if request.url.host == "example.test":
+            receipts.extend(json.loads(request.content)["events"])
+            return httpx.Response(200, json={})
+        if now == NOW + timedelta(hours=1):
+            return httpx.Response(503)
+        return httpx.Response(200, json=nvd_page([nvd_cve()]))
+
+    command = watch_command(monkeypatch, config, handler, lambda: now)
+    now = NOW
+    assert command("watch", "sync") == 0
+    now += timedelta(hours=1)
+    assert command("watch", "run") == 2 and not receipts
+    now = NOW - timedelta(hours=1)
+    assert command("watch", "run") == 2
+    meta = metadata(config)
+    assert meta["sync_nvd_requests"] == "0" and meta["sync_nvd_error"]
+    assert meta["nvd_cursor"] == meta["sync_nvd_success_at"] == NOW.isoformat()
+    assert not receipts and "initial_evaluated_at" not in meta
+    now = NOW + timedelta(hours=2)
+    assert command("watch", "run") == 0
+    assert [event["initial"] for event in receipts] == [True]
+    assert not metadata(config)["sync_nvd_error"]
+
+
+def test_clock_rollback_does_not_finish_a_split_first_import(tmp_path, monkeypatch):
+    config = write_config(tmp_path, initial="backfill", backfill_days=1)
+    monkeypatch.setattr(feeds, "NVD_PAGE_SIZE", 1)
+    replies = iter([httpx.Response(200, json=nvd_page([nvd_cve()], total=2)),
+                    httpx.Response(200, json=nvd_page([nvd_cve()])), httpx.Response(503)])
+    with pytest.raises(SourceError, match="503"):
+        run(config, handler_for(nvd=lambda _: next(replies)))
+    boundary = NOW - timedelta(hours=12)
+    assert metadata(config)["nvd_cursor"] == boundary.isoformat()
+    with pytest.raises(SourceError, match="nvd"):
+        run(config, handler_for(), now=boundary)
+    meta = metadata(config)
+    assert "initialized_at" not in meta and meta["sync_nvd_error"]
+    assert meta["nvd_cursor"] == boundary.isoformat()
+    starts = []
+
+    def resume(request):
+        starts.append(request.url.params["lastModStartDate"])
+        return httpx.Response(200, json=nvd_page([]))
+
+    assert not run(config, handler_for(nvd=resume)).failures
+    assert starts == [iso_timestamp(boundary)]
+    assert metadata(config)["initialized_at"] == NOW.isoformat()
+
+
+def test_a_starting_point_ahead_of_the_clock_is_not_shown_as_checked(tmp_path, monkeypatch, capsys):
+    from cvebeacon import dashboard
+
+    config = write_config(tmp_path, sources=("nvd", "euvd", "cisa_kev"), inventory=False)
+    sources = handler_for(
+        nvd=lambda _: httpx.Response(200, json=nvd_page([])), euvd=EUVDFake([]),
+        cisa=lambda _: httpx.Response(200, json={"count": 0, "vulnerabilities": []}),
+    )
+    command = watch_command(monkeypatch, config, sources, lambda: now)
+    ahead = now = NOW + timedelta(days=2)
+    assert command("watch", "run") == 0
+    now = NOW
+    assert command("watch", "run") == 2
+    assert capsys.readouterr().err.count("Check the system clock") == 1
+    meta = metadata(config)
+    assert meta["last_sync_failures"] == "nvd,euvd"
+    assert meta["nvd_cursor"] == ahead.isoformat() and meta["euvd_cursor"] == ahead.date().isoformat()
+    client = dashboard.create_app(config).test_client()
+    page = client.get("/watch").text
+    assert page.count("Check the system clock") == 2 and page.count(">OK<") == 1
+    assert "Could not update NVD, EUVD" in client.get("/").text
+    now = ahead + timedelta(hours=1)
+    assert command("watch", "run") == 0
+    assert metadata(config)["last_sync_failures"] == ""
+
+
+def test_a_lookup_saved_while_the_clock_was_ahead_is_not_stuck(tmp_path, monkeypatch):
+    rule = """
+[[watch.rules]]
+name = "both"
+condition = { all = [{ cvss_min = 7 }, { kev = "any" }] }
+channels = ["hook"]
+"""
+    config = write_config(tmp_path, sources=("nvd", "cisa_kev"), inventory=False, channels=WEBHOOK, extra=rule)
+    catalog, sent, outage = [], [], False
+
+    def nvd(request):
+        if outage:
+            return httpx.Response(503)
+        found = [nvd_cve("CVE-2020-0001")] if "cveId" in request.url.params else []
+        return httpx.Response(200, json=nvd_page(found))
+
+    sources = handler_for(nvd=nvd, cisa=lambda _: httpx.Response(
+        200, json={"count": len(catalog), "vulnerabilities": catalog}))
+
+    def handler(request):
+        if request.url.host != "example.test":
+            return sources(request)
+        sent.extend(event["cve_id"] for event in json.loads(request.content)["events"])
+        return httpx.Response(200, json={})
+
+    command = watch_command(monkeypatch, config, handler, lambda: now)
+    now = NOW
+    assert command("watch", "run") == 0
+    catalog.append(cisa_item("CVE-2020-0001", dateAdded="2026-11-03"))
+    now, outage = NOW + timedelta(days=60), True
+    assert command("watch", "run") == 2
+    now, outage = NOW + timedelta(hours=1), False
+    assert command("watch", "run") == 0
+    assert sent == ["CVE-2020-0001"]
+
+
+def test_three_day_nvd_outage_delivers_each_change_on_its_day(tmp_path, monkeypatch, capsys):
+    config = write_config(
+        tmp_path, initial="backfill", inventory=False, channels=WEBHOOK,
+        sources=("nvd", "cisa_kev", "eu_kev", "euvd", "epss"),
+        extra="""
+[[watch.rules]]
+name = "escalations"
+condition = { cvss_min = 9 }
+events = ["kev_added", "epss_increase"]
+channels = ["hook"]
+""",
+    )
+    ids = ("CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003")
+    receipts, starts = [], []
+
+    def nvd(request):
+        starts.append(request.url.params["lastModStartDate"])
+        if 1 <= day <= 3:
+            return httpx.Response(503)
+        return httpx.Response(200, json=nvd_page([nvd_cve(key) for key in ids]))
+
+    def handler(request):
+        if request.url.host == "example.test":
+            for event in json.loads(request.content)["events"]:
+                receipts.append((day, event["cve_id"], event["kind"], event["initial"]))
+                assert event["created_at"] == now.isoformat()
+            return httpx.Response(200, json={})
+        return sources(request)
+
+    command = watch_command(monkeypatch, config, handler, lambda: now)
+    history = []
+    for day in range(6):
+        now = NOW + timedelta(days=day)
+        cisa = [cisa_item(ids[0], dateAdded="2026-11-04")] if day >= 1 else []
+        eu = [
+            {"cveId": ids[1], "dateAdded": "2026-11-05", "sources": ["eukev_kev"]}
+        ] if day >= 2 else []
+        scores = epss_gzip([(ids[2], 0.65 if day >= 3 else 0.05, 0.9)], score_date=now.date())
+        sources = handler_for(
+            nvd=nvd, euvd=EUVDFake([]),
+            cisa=lambda _: httpx.Response(200, json={"count": len(cisa), "vulnerabilities": cisa}),
+            eu=lambda _: httpx.Response(200, json=eu),
+            epss=lambda _: httpx.Response(200, content=scores),
+        )
+        failed = 1 <= day <= 3
+        code = command("run") if day == 2 else command("watch", "run")
+        assert code == (2 if failed else 0)
+        assert capsys.readouterr().err == ("error: nvd: HTTP 503\n" if failed else "")
+        history.append(metadata(config))
+
+    assert receipts == [
+        (1, ids[0], "kev_added", False),
+        (2, ids[1], "kev_added", False),
+        (3, ids[2], "epss_increase", False),
+    ]
+    assert len(WatchStore(config.watch.database).events()) == 3
+    assert starts[1:5] == [iso_timestamp(NOW - timedelta(minutes=15))] * 4
+    for day, changed in enumerate(("cisa_kev", "eu_kev", "epss"), start=1):
+        meta = history[day]
+        assert meta["last_sync_failures"] == "nvd"
+        assert meta["sync_nvd_success_at"] == meta["nvd_cursor"] == NOW.isoformat()
+        for source in ("cisa_kev", "eu_kev", "epss", "euvd"):
+            assert meta[f"sync_{source}_success_at"] == (NOW + timedelta(days=day)).isoformat()
+            assert meta[f"sync_{source}_changed"] == ("1" if source == changed else "0")
+    assert history[4]["last_sync_failures"] == ""
+    assert history[4]["sync_nvd_changed"] == "0"
+
+
+def test_nvd_outage_defers_due_kev_and_euvd_lookups_without_backoff(tmp_path, capsys):
+    config = write_config(tmp_path, sources=("nvd", "cisa_kev", "eu_kev", "euvd"))
+    run(config, handler_for())
+    store = WatchStore(config.watch.database)
+    # One catalog lookup is due again. The EUVD trigger arrives during the outage.
+    store.replace_kev("cisa", {"CVE-2026-0001": KEVFields("2026-11-03")})
+    store.sync_lookups(["cisa_kev"], initial_window_start="2026-11-03", now=NOW)
+    store.lookup_failed("CVE-2026-0001", error="missing", now=NOW)
+    now = NOW + timedelta(hours=1)
+    previous, = store.due_lookups(now=now)
+    calls = []
+
+    def nvd(request):
+        key = request.url.params.get("cveId")
+        calls.append(key)
+        if not recovered:
+            return httpx.Response(503)
+        return httpx.Response(200, json=nvd_page([nvd_cve(key)] if key else []))
+
+    sources = handler_for(
+        nvd=nvd,
+        cisa=lambda _: httpx.Response(200, json={"count": 1, "vulnerabilities": [cisa_item()]}),
+        eu=lambda _: httpx.Response(500),
+        euvd=lambda _: httpx.Response(200, json={"total": 1, "items": [
+            euvd_item(cve="CVE-2026-0002", exploitedSince="2026-11-03")
+        ]}),
+    )
+    recovered = False
+    with httpx.Client(transport=httpx.MockTransport(sources)) as client:
+        http = HttpClient(HttpConfig(retries=2), client=client, sleep=lambda _: None)
+        report = sync_watch(config, http, clock=lambda: now)
+    assert report.failures == ("nvd", "eu_kev")
+    assert report.summaries[0].requests == 3
+    assert report.summaries[0].lookup_failures == 0
+    assert calls == [None] * 3
+    kept, added = store.due_lookups(now=now)
+    assert kept == previous
+    assert (added.cve_id, added.attempts, added.last_error) == ("CVE-2026-0002", 0, None)
+    assert cli.main(["--config", str(config.config_path), "watch", "status"]) == 0
+    status = capsys.readouterr().out
+    assert "nvd: failed" in status and "eu_kev: failed" in status
+    assert "cisa_kev: OK" in status and "euvd: OK" in status
+
+    recovered = True
+    assert run(config, sources, now=now + timedelta(minutes=1)).failures == ("eu_kev",)
+    assert calls[3:] == [None, "CVE-2026-0001", "CVE-2026-0002"]
+    assert store.status()["lookups"] == 0
+
+
+@pytest.mark.parametrize("mode", ["backfill", "full"])
+def test_nvd_outage_keeps_open_history_digest_until_recovery(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("SLACK_URL", "https://hooks.slack.com/services/TEST/TEST/TEST")
+    config = write_config(
+        tmp_path, initial=mode, sources=("nvd", "cisa_kev"),
+        channels=WEBHOOK + """
+[watch.channels.slack]
+type = "slack"
+webhook_url_env = "SLACK_URL"
+""",
+        extra="""
+[[watch.rules]]
+name = "critical"
+condition = { cvss_min = 9 }
+channels = ["hook", "slack"]
+""",
+    )
+    store = WatchStore(config.watch.database)
+    receipts, digests = [], []
+
+    def handler(request):
+        if request.url.host == "example.test":
+            receipts.extend(json.loads(request.content)["events"])
+            return httpx.Response(200, json={})
+        if request.url.host == "hooks.slack.com":
+            digests.append(json.loads(request.content)["text"])
+            return httpx.Response(200, content=b"ok")
+        if str(request.url).startswith(CISA_URL):
+            return httpx.Response(200, json={"count": 0, "vulnerabilities": []})
+        if failed:
+            return httpx.Response(503)
+        last = request.url.params["lastModEndDate"] == iso_timestamp(NOW)
+        return httpx.Response(200, json=nvd_page([nvd_cve()] if last else []))
+
+    command = watch_command(monkeypatch, config, handler, lambda: now)
+    now, failed = NOW, True
+    assert command("watch", "run", "--yes") == 2
+    assert "initialized_at" not in store.metadata()
+    assert "sync_cisa_kev_at" not in store.metadata()
+    assert not store.events()
+
+    failed = False
+    assert command("watch", "sync", "--yes") == 0
+    assert "initial_sync_completed_at" in store.metadata()
+    now, failed = NOW + timedelta(hours=1), True
+    assert command("watch", "run") == 2
+    assert "initial_evaluated_at" not in store.metadata()
+    assert command("watch", "evaluate", "--all", "--yes") == 0
+    assert command("watch", "notify") == 0
+    assert not receipts and not digests
+    assert "initial_evaluated_at" not in store.metadata()
+
+    now, failed = NOW + timedelta(hours=2), False
+    assert command("watch", "run") == 0
+    assert store.metadata()["initial_evaluated_at"] == now.isoformat()
+    assert [event["initial"] for event in receipts] == [True]
+    assert len(digests) == 1 and "initial summary: 1 CVE" in digests[0]
+
+
+@pytest.mark.parametrize("args", [("watch", "run"), ("run",)])
+def test_nvd_outage_delivers_earlier_window_and_delivery_failure_wins(tmp_path, monkeypatch, capsys, args):
+    config = write_config(
+        tmp_path, channels=WEBHOOK, inventory=False,
+        extra="""
+[[watch.rules]]
+name = "critical"
+condition = { cvss_min = 9 }
+channels = ["hook"]
+""",
+    )
+    store = WatchStore(config.watch.database)
+    start = (NOW - timedelta(days=200)).isoformat()
+    store.record_baseline(nvd_cursor=start, initialized_at=start)
+    windows, receipts = [], []
+
+    def handler(request):
+        if request.url.host == "example.test":
+            receipts.extend(json.loads(request.content)["events"])
+            return httpx.Response(500)
+        windows.append(request.url.params["lastModStartDate"])
+        if len(windows) == 1:
+            stamp = (NOW - timedelta(days=100)).isoformat()
+            return httpx.Response(200, json=nvd_page([nvd_cve(published=stamp, lastModified=stamp)]))
+        return httpx.Response(503)
+
+    command = watch_command(monkeypatch, config, handler, lambda: NOW)
+    assert command(*args) == 3
+    assert capsys.readouterr().err == "error: nvd: HTTP 503\n"
+    assert len(windows) == 2
+    assert [(item["kind"], item["initial"]) for item in receipts] == [("match", False)]
+    assert store.pending_evaluations(10) == ()
+
+
+def test_nvd_outage_uses_stored_score_status_and_backlog_cutoff(tmp_path, monkeypatch, capsys):
+    config = write_config(
+        tmp_path, sources=("nvd", "cisa_kev", "epss"),
+        extra="""
+[[watch.rules]]
+name = "high-risk"
+condition = { all = [{cvss_min = 9}, {any = [{kev = "cisa"}, {epss_min = 0.35}]}] }
+events = ["match", "kev_added", "rejected"]
+channels = ["soc-email"]
+""",
+    )
+    store = WatchStore(config.watch.database, clock=lambda: NOW)
+    store.record_baseline(nvd_cursor=NOW.isoformat(), initialized_at=NOW.isoformat())
+    listed, old, rejected = "CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"
+    records = [nvd_cve(listed), nvd_cve(old), nvd_cve(rejected, vulnStatus="Rejected")]
+    store.upsert_nvd([feeds.parse_nvd_cve(row) for row in records], catalogs=config.watch.sources)
+    store.replace_epss([(old, 0.3, 0.9, NOW.date())])
+    assert not store.evaluate_touched(config.watch.rules, catalogs=config.watch.sources).events
+    now = NOW + timedelta(days=1)
+    items = [cisa_item(key, dateAdded=now.date().isoformat()) for key in (listed, rejected)]
+    sources = handler_for(
+        nvd=lambda _: httpx.Response(503) if failed else httpx.Response(200, json=nvd_page(records)),
+        cisa=lambda _: httpx.Response(200, json={"count": 2, "vulnerabilities": items}),
+        epss=lambda _: httpx.Response(200, content=epss_gzip([(old, 0.4, 0.9)], score_date=now.date())),
+    )
+    command = watch_command(monkeypatch, config, sources, lambda: now)
+    failed = True
+    assert command("watch", "sync") == 2
+    assert capsys.readouterr().err == "error: nvd: HTTP 503\n"
+    assert store.metadata()["sync_epss_changed"] == "1"
+    assert not store.events()
+    assert set(store.pending_evaluations(10)) == {listed, old, rejected}
+    assert command("watch", "run") == 2
+    assert {(e.cve_id, e.kind, e.initial) for e in store.events()} == {
+        (listed, "match", False), (old, "match", True),
+    }
+
+    failed = False
+    records[0]["vulnStatus"] = "Rejected"
+    assert command("watch", "run") == 0
+    assert command("watch", "run") == 0
+    assert [(e.cve_id, e.kind) for e in store.events()] == [
+        (listed, "rejected"), (old, "match"), (listed, "match"),
+    ]
 
 
 def test_nvd_api_key_environment_is_used(tmp_path, monkeypatch):
@@ -579,7 +1040,7 @@ def test_watch_commands_never_load_the_inventory(tmp_path, monkeypatch, capsys):
     )
     assert cli.main(["--config", str(config.config_path), "watch", "sync"]) == 0
     assert cli.main(["--config", str(config.config_path), "watch", "status"]) == 0
-    assert "rows: 1" in capsys.readouterr().out
+    assert "Stored CVEs: 1" in capsys.readouterr().out
     assert not (config.config_path.parent / "state.db").exists()
 
 
@@ -628,14 +1089,15 @@ def test_watch_status_reports_cursors_rows_and_signals(tmp_path, capsys):
     assert cli.main(["--config", str(config.config_path), "watch", "status"]) == 0
     output = capsys.readouterr().out
     assert f"database: {config.watch.database}" in output
+    assert "nvd: not checked" in output
     assert "schema version: 10" in output
     assert f"nvd cursor: {NOW.isoformat()}" in output
     assert "euvd cursor: 2026-11-03" in output
     assert "epss score date: 2026-11-03" in output
-    assert "rows: 1" in output
+    assert "Stored CVEs: 1" in output
     assert "euvd items: 0" in output
     assert "KEV catalog entries: CISA 2, EU 0" in output
-    assert "watched CVEs in KEV: 1 (CISA 1, EU 0)" in output
+    assert "Stored CVEs in KEV: 1 (CISA 1, EU Unknown (list off))" in output
     assert "with active SSVC: 1" in output
     assert "with EPSS: 1" in output
     assert "lookups pending/backing off: 0" in output
@@ -804,7 +1266,7 @@ def test_a_long_gap_prints_a_warning_and_still_syncs(tmp_path, capsys):
 
 def test_nvd_sync_splits_a_large_window_before_one_hour(monkeypatch, tmp_path):
     monkeypatch.setattr(feeds, "NVD_PAGE_SIZE", 4)
-    config = write_config(tmp_path, initial="backfill")
+    config = write_config(tmp_path, initial="backfill", backfill_days=1)
     windows: list[tuple[datetime, datetime]] = []
 
     def nvd_request(request):
@@ -823,6 +1285,7 @@ def test_nvd_sync_splits_a_large_window_before_one_hour(monkeypatch, tmp_path):
 
     report = run(config, handler_for(nvd=nvd_request))
     assert not report.failures
+    assert windows[0][1] - windows[0][0] > timedelta(hours=1)
     assert any(end - start <= timedelta(hours=1) for start, end in windows)
     assert metadata(config)["nvd_cursor"] == NOW.isoformat()
 
@@ -2699,7 +3162,7 @@ def test_a_backward_clock_does_not_regress_cursors_or_reload_epss(tmp_path):
     euvd_dates.clear()
     epss_urls.clear()
     backward = run(config, handler, now=NOW - timedelta(days=3))
-    assert not backward.failures
+    assert backward.failures == ("nvd", "euvd")
     assert euvd_dates == []
     assert epss_urls == []
     assert metadata(config)["euvd_cursor"] == "2026-11-03"
@@ -2962,7 +3425,7 @@ def test_disabling_cisa_catalog_restores_nvd_fields_and_touches(tmp_path):
     assert view.cisa_kev_added == "2026-11-01"
 
 
-
+def test_a_failed_later_euvd_page_reports_the_source_and_requests(tmp_path):
     config = write_config(tmp_path, sources=("nvd", "euvd"), initial="backfill")
     pages: list[int] = []
 
@@ -3453,3 +3916,7 @@ channels = ["soc-email"]
     assert [(event.cve_id, event.kind, event.initial) for event in events] == [
         ("CVE-2026-0001", "match", True)
     ]
+
+
+def test_run_help_only_promises_enabled_watch():
+    assert "Watch if enabled" in " ".join(cli._parser().format_help().split())

@@ -183,7 +183,7 @@ uses offline fake token/Connector responses, plus a loopback acceptance check:
 | Graph lookup fails | `User.Read.All` administrator consent and the exact UPN; prefer a known object UUID. |
 | 404 or stale reference | The saved reference must belong to this bot and service. Correct an explicit reference; for a stale stored DM, stop notification processes, back up the watch database and remove only that recipient's row from `watch_teams_bot_conversation` before retrying. |
 | 429 | Let the saved delay expire; reduce batch size or increase the channel's pacing interval. |
-| Ambiguous | Inspect the destination before opting into `--retry-ambiguous`; normal runs preserve it. |
+| Unsure | Check the destination before using `--retry-ambiguous`. Normal runs leave the message alone. |
 | Secret rejected | Use an owner-only regular file and keep its parent directory private. |
 
 Changing a channel name, bot app, service URL or destination creates a different

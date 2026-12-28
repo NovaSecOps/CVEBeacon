@@ -86,16 +86,21 @@ class HttpClient:
         self._last_request: dict[str, float] = {}
         self.requests = 0
         self._owned = client is None
-        self._client = client or httpx.Client(
-            timeout=httpx.Timeout(
-                connect=config.connect_timeout,
-                read=config.read_timeout,
-                write=config.read_timeout,
-                pool=config.connect_timeout,
-            ),
-            headers={"User-Agent": config.user_agent, "Accept": "application/json"},
-            follow_redirects=True,
-        )
+        if not config.user_agent.isascii() or not config.user_agent.replace("\t", " ").isprintable():
+            raise SourceError("http", "Use printable ASCII characters in http.user_agent.")
+        try:
+            self._client = client or httpx.Client(
+                timeout=httpx.Timeout(
+                    connect=config.connect_timeout,
+                    read=config.read_timeout,
+                    write=config.read_timeout,
+                    pool=config.connect_timeout,
+                ),
+                headers={"User-Agent": config.user_agent, "Accept": "application/json"},
+                follow_redirects=True,
+            )
+        except (httpx.InvalidURL, ValueError, ImportError):
+            raise SourceError("http", "Check the proxy address in HTTP_PROXY, HTTPS_PROXY or ALL_PROXY.") from None
 
     def close(self) -> None:
         if self._owned:
@@ -178,6 +183,8 @@ class HttpClient:
                     method, url, params=params, headers=headers, data=data, json=json,
                     follow_redirects=False,
                 )
+            except httpx.DecodingError:
+                raise SourceError(source, "source returned an invalid compressed response") from None
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc
                 if attempt >= retry_count:
@@ -196,7 +203,7 @@ class HttpClient:
                     return None
                 try:
                     payload = response.json()
-                except ValueError as exc:
+                except (ValueError, RecursionError) as exc:
                     raise SourceError(source, "source returned invalid JSON") from exc
                 if throttle is not None:
                     throttle.succeeded = True
@@ -333,6 +340,8 @@ class HttpClient:
                             requests=counter[0] if counter is not None else 0,
                         )
                     retry_after = response.headers.get("Retry-After")
+            except httpx.DecodingError:
+                raise SourceError(source, "source returned an invalid compressed response") from None
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc
                 if yielded:

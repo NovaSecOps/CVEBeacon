@@ -154,11 +154,22 @@ def latest_successful_scan(path: str | Path) -> ScanInfo | None:
     return _read(path, _latest_successful_scan, None)
 
 
-def latest_recorded_scan(path: str | Path) -> sqlite3.Row | None:
+def latest_recorded_scan(path: str | Path, client: str | None = None) -> dict | None:
     """Include saved observations with incomplete coverage on the job page."""
-    return _read(path, lambda db: db.execute(
-        "SELECT completed_at, status, coverage_unknown_count FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1"
-    ).fetchone(), None)
+    def read(db):
+        scan = db.execute(
+            "SELECT run_id, completed_at, status, coverage_unknown_count FROM runs "
+            "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+        ).fetchone()
+        if not scan:
+            return None
+        if client and scan["status"] == "completed" and scan_client_name(db, scan["run_id"], client) == client:
+            earlier = db.execute("SELECT 1 FROM runs WHERE status='completed' AND run_id<>? LIMIT 1",
+                                 (scan["run_id"],)).fetchone()
+            return dict(scan, client=client, progress=bool(earlier))
+        return dict(scan)
+
+    return _read(path, read, None)
 
 
 def _requested_names(cve_ids: Iterable[str]) -> dict[str, str]:
@@ -171,7 +182,7 @@ def _requested_names(cve_ids: Iterable[str]) -> dict[str, str]:
 
 
 def _impact_rows(
-    db: sqlite3.Connection, run_id: str, names: Sequence[str]
+    db: sqlite3.Connection, run_id: str, names: Sequence[str], offset: int = 0
 ) -> list[sqlite3.Row]:
     marks = ",".join("?" for _ in names)
     cursor = db.execute(
@@ -190,8 +201,8 @@ def _impact_rows(
         " AND sf.applicability IN ('affected','needs_review')"
         " AND sf.identifier IN (" + marks + ")"
         " GROUP BY sf.identifier, sac.client_key"
-        ") WHERE rn <= ? ORDER BY identifier, rn",
-        (run_id, *names, MAX_IMPACT_CLIENTS),
+        ") WHERE rn > ? AND rn <= ? ORDER BY identifier, rn",
+        (run_id, *names, offset, offset + MAX_IMPACT_CLIENTS),
     )
     return _fetch(cursor, MAX_IMPACT_ROWS)
 
@@ -239,14 +250,14 @@ def _unassigned_impact_rows(
 
 
 def _affected_from_run(
-    db: sqlite3.Connection, run_id: str, requested: Mapping[str, str]
+    db: sqlite3.Connection, run_id: str, requested: Mapping[str, str], *, offset: int = 0
 ) -> dict[str, ClientImpacts]:
     names = tuple(requested)
     collected: dict[str, dict[str, object]] = {}
     totals: dict[str, int] = {}
     for start in range(0, len(names), MAX_REQUESTED_CVES):
         chunk = names[start : start + MAX_REQUESTED_CVES]
-        for row in _impact_rows(db, run_id, chunk):
+        for row in _impact_rows(db, run_id, chunk, offset):
             cve_id = str(row["identifier"])
             key = str(row["client"]).casefold()
             entry = collected.setdefault(
@@ -406,19 +417,21 @@ def _client_page_rows(
     ).fetchone():
         # Collect the hidden findings of these clients once. The identifiers in
         # scan_findings are upper case. A plain NOT IN would search the whole
-        # set again for every visible row.
+        # set again for every visible row. LIMIT -1 keeps SQLite from
+        # repeating the JSON check for both aggregates. Start with the
+        # indexed client lookup before materializing the visible rows.
         visibility = (
             " AND (sf.applicability <> 'needs_review' OR CASE WHEN (sf.asset_id, sf.advisory_id) IN ("
             " SELECT detail.asset_id, UPPER(TRIM(detail.advisory_id)) FROM scan_finding_details detail"
             " WHERE detail.run_id = ? AND json_extract(detail.payload_json, '$.reason') = ?"
             " AND detail.asset_id IN (SELECT asset_id FROM scan_asset_clients"
-            " WHERE run_id = ? AND client_key IN (" + marks + "))) THEN 0 ELSE 1 END)"
+            " WHERE run_id = ? AND client_key IN (" + marks + "))) THEN 0 ELSE 1 END) LIMIT -1"
         )
         visibility_parameters = (run_id, CVEDB_ONLY_REASON, run_id, *names)
     cursor = db.execute(
         "WITH visible AS ("
         " SELECT sac.client_key, sf.asset_id, sf.advisory_id, sf.identifier, sf.applicability"
-        " FROM scan_findings sf JOIN scan_asset_clients sac"
+        " FROM scan_asset_clients sac CROSS JOIN scan_findings sf"
         " ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id"
         " WHERE sf.run_id = ? AND sf.applicability IN ('affected','needs_review')"
         " AND sac.client_key IN (" + marks + ")" + visibility +
@@ -757,19 +770,41 @@ def unassigned_impacts_for(
     )
 
 
-def cve_findings(path: str | Path, identifier: str, *, limit: int = 100):
-    """Read bounded findings from the latest complete scan, including unassigned assets."""
-    limit = max(1, min(int(limit), 100))
+def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(), unassigned=False,
+             client_offset: int = 0):
+    """Keep the scan time, newer attempt and all lists on one snapshot."""
+    keys = [*(name.casefold() for name in clients), *([""] if unassigned else ())]
+
     def read(db):
         scan = _latest_successful_scan(db)
+        attempt = db.execute("""
+            SELECT status, stamp FROM (
+                SELECT status, coalesce(completed_at,started_at) AS stamp FROM scan_attempts
+                UNION ALL SELECT status, completed_at FROM runs
+            ) WHERE stamp > ? ORDER BY stamp DESC LIMIT 1""", (scan.completed_at if scan else "",)).fetchone()
         if scan is None:
-            return ()
+            return scan, attempt, (), (), ()
+        impacts = _affected_from_run(db, scan.run_id, {identifier: identifier}, offset=client_offset).get(identifier, ())
         rows = db.execute(
             "SELECT sf.asset_id,sf.advisory_id,sf.applicability,coalesce(sac.client,'') AS client "
             "FROM scan_findings sf LEFT JOIN scan_asset_clients sac "
             "ON sac.run_id=sf.run_id AND sac.asset_id=sf.asset_id "
             "WHERE sf.run_id=? AND sf.identifier=? ORDER BY sf.asset_id LIMIT ?",
-            (scan.run_id, identifier, limit),
+            (scan.run_id, identifier, max(1, min(int(limit), 100))),
         ).fetchall()
-        return tuple(dict(row) for row in rows)
-    return _read(path, read, ())
+        # Select the clients here. The list above can end before their first asset.
+        matching = db.execute(
+            "SELECT sf.asset_id,sf.applicability,coalesce(sac.client,'') AS client,COUNT(*) OVER () AS total "
+            "FROM scan_findings sf LEFT JOIN scan_asset_clients sac "
+            "ON sac.run_id=sf.run_id AND sac.asset_id=sf.asset_id "
+            "WHERE sf.run_id=? AND sf.identifier=? AND sf.applicability IN ('affected','needs_review') "
+            + ("AND trim(coalesce(sac.client_key,'')) IN (" + ",".join("?" for _ in keys) + ") " if keys else "")
+            + "ORDER BY sf.asset_id LIMIT 20", (scan.run_id, identifier, *keys),
+        ).fetchall()
+        return scan, attempt, impacts, tuple(map(dict, rows)), tuple(map(dict, matching))
+    return _read(path, read, (None, None, (), (), ()))
+
+
+def cve_findings(path: str | Path, identifier: str, *, limit: int = 100):
+    """Read bounded findings from the latest complete scan, including unassigned assets."""
+    return cve_scan(path, identifier, limit=limit)[3]

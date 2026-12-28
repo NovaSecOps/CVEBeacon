@@ -224,7 +224,7 @@ def _option_value(options: Any) -> Any:
     return None
 
 
-def _ssvc_exploitation(metrics: dict[str, Any]) -> str | None:
+def nvd_ssvc_assessment(metrics: dict[str, Any]) -> tuple[str | None, Any]:
     for key, entries in metrics.items():
         if not str(key).casefold().startswith("ssvc"):
             continue
@@ -242,8 +242,8 @@ def _ssvc_exploitation(metrics: dict[str, Any]) -> str | None:
                 if value is not None:
                     text = str(value).strip().casefold()
                     if text in SSVC_EXPLOITATION:
-                        return text
-    return None
+                        return text, container.get("timestamp")
+    return None, None
 
 
 def _cpe_matches(node: Any) -> list[dict[str, Any]]:
@@ -366,7 +366,7 @@ def parse_nvd_cve(raw: dict[str, Any]) -> WatchRecord:
         cwes=_cwes(raw),
         products=_products(raw),
         references=_references(raw),
-        ssvc_exploitation=_ssvc_exploitation(metrics),
+        ssvc_exploitation=nvd_ssvc_assessment(metrics)[0],
         cisa_kev_added=_text(raw.get("cisaExploitAdd")),
         cisa_kev_due=_text(raw.get("cisaActionDue")),
         cisa_required_action=_text(raw.get("cisaRequiredAction")),

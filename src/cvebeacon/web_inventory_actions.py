@@ -13,7 +13,8 @@ from .inventory import normalize_version
 from .managed_inventory import encode_records, normalized_client, read_inventory
 from .models import Asset
 from .web_assets import client_key
-from .web_inventory import MANUAL_SUFFIX, inferred_only, inventory_vendor, npm_purl, ready_version, web_decision
+from .web_inventory import (MANUAL_SUFFIX, inferred_only, inventory_vendor, npm_purl, product_key,
+                            ready_version, web_decision)
 
 MAX_PICKS = 2000
 MAX_VERSION = 100
@@ -61,6 +62,20 @@ def can_add_without_version(item):
     """Only direct product evidence with no disclosed or embedded version qualifies."""
     return bool(item.get("hostname", "").strip() and not any(v.strip() for v in item.get("versions", ()))
                 and web_decision(item).version == "")
+
+
+def blank_candidate(item):
+    """No known release on another path and no existing inventory conflict."""
+    return (item.get("asset_id") and not item["id_in_use"] and not item["inventory_versions"]
+            and not item["releases"] and can_add_without_version(item))
+
+
+def blank_picks(items, ignored):
+    picks = {}
+    for item in items:
+        if item["status"] == "review" and blank_candidate(item) and item["asset_id"] not in ignored:
+            picks.setdefault(product_key(item), item["asset_id"])
+    return list(picks.values())
 
 
 def build_row(item, client, version):

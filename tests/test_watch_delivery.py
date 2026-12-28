@@ -324,13 +324,61 @@ def test_failed_delivery_waits_for_backoff_then_retries(tmp_path):
     assert rows(store) == [("hook", "sent", 1, None)]
 
 
-def test_retry_delay_doubles_and_caps(tmp_path):
+@pytest.mark.parametrize("initial", [False, True])
+def test_retry_delay_doubles_and_caps(tmp_path, initial):
     config = make_config(tmp_path)
-    store = seed(config)
-    assert store.delivery_retry_delay(1) == timedelta(minutes=5)
-    assert store.delivery_retry_delay(2) == timedelta(minutes=10)
-    assert store.delivery_retry_delay(10) == timedelta(hours=6)
-    assert store.delivery_retry_delay(50) == timedelta(hours=6)
+    store = seed(config, initial=initial)
+    sent = []
+    for attempts, minutes in ((1, 5), (2, 10), (3, 20), (4, 40), (5, 80), (6, 160), (7, 320), (8, 360), (9, 360)):
+        with sqlite3.connect(store.path) as db:
+            db.execute("UPDATE watch_delivery SET status='failed', attempts=?, updated_at=?", (attempts, NOW.isoformat()))
+        for wait in (timedelta(minutes=-1), timedelta(minutes=minutes, seconds=-1), timedelta(minutes=minutes)):
+            deliver(config, store, lambda _: sent.append(attempts) or httpx.Response(200, json={}), clock=lambda: NOW + wait)
+            assert sent.count(attempts) == (wait == timedelta(minutes=minutes))
+
+
+def test_waiting_failures_do_not_hide_a_new_alert(tmp_path):
+    config = make_config(tmp_path)
+    store = seed(config, identifiers=tuple(f"CVE-2026-{number:04d}" for number in range(1, 1001)))
+    assert deliver(config, store, lambda _: httpx.Response(500)).channels[0].failed == 1000
+    store = seed(config, identifiers=("CVE-2026-5000",))
+    due = store.delivery_events("hook", now=NOW + timedelta(minutes=1))
+    assert [event.cve_id for event in due] == ["CVE-2026-5000"]
+
+
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_a_delivery_saved_while_the_clock_was_ahead_is_not_stuck(tmp_path, initial, interrupted):
+    config = make_config(tmp_path)
+    store = seed(config, initial=initial)
+    ahead = (NOW + timedelta(days=60)).isoformat()
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE watch_delivery SET status=?, attempts=1, updated_at=?",
+                   ("sending" if interrupted else "failed", ahead))
+    sent = []
+    for hours in (1, 24):
+        now = NOW + timedelta(hours=hours)
+        store = WatchStore(store.path, clock=lambda: now)
+        deliver(config, store, lambda _: sent.append(hours) or httpx.Response(200, json={}), clock=lambda: now)
+    # An interrupted send may have arrived, so it is reported and not sent again.
+    assert sent == ([] if interrupted else [1])
+    assert rows(store)[0][1] == ("ambiguous" if interrupted else "sent")
+
+
+def test_a_teams_bot_wait_saved_while_the_clock_was_ahead_is_not_stuck(tmp_path):
+    store = seed(make_config(tmp_path))
+    key = ("bot", "tenant", "app", "recipient", "message")
+    now = NOW + timedelta(days=60)
+    store = WatchStore(store.path, clock=lambda: now)
+
+    def claim():
+        return store.claim_teams_bot_recipient(key, retry_ambiguous=False, now=now.timestamp())
+
+    assert claim() == "sending"
+    store.finish_teams_bot_recipient(key, "failed", error="HTTP 429", not_before=now.timestamp() + 30)
+    assert claim() == "deferred"
+    now = NOW + timedelta(hours=1)
+    assert claim() == "sending"
 
 
 def test_gives_up_after_ten_attempts(tmp_path):
@@ -1137,7 +1185,7 @@ def run_smtp_test(
         auth=auth,
         eightbitmime=eightbitmime,
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         if trusted and certificate is not None:
@@ -1217,7 +1265,7 @@ def test_smtp_test_message_is_quoted_printable(tmp_path, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", REAL_CONNECT)
     monkeypatch.setattr(socket, "getaddrinfo", loopback_getaddrinfo)
     server = FakeSMTPServer(("127.0.0.1", 0), FakeSMTPHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         config = make_config(
@@ -1287,7 +1335,7 @@ def test_smtp_authentication_gives_up_after_three_attempts(tmp_path, monkeypatch
     server = FakeSMTPServer(
         ("127.0.0.1", 0), FakeSMTPHandler, auth=("beacon", "right-password")
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         config = make_config(
@@ -1537,7 +1585,7 @@ def test_watch_status_shows_delivery_counts(tmp_path):
 
     output = watch_status(config.watch)
     assert (
-        "channel hook: pending 0, failed 0 (0 given up), ambiguous 0, "
+        "channel hook: Waiting 0, failed 0 (0 given up), Unsure 0, "
         "sending 0, last success "
     ) in output
 
@@ -1650,7 +1698,7 @@ def test_cli_watch_run_exits_three_on_an_ambiguous_delivery(tmp_path, monkeypatc
     monkeypatch.setattr(cli, "HttpClient", lambda http_config: mock_client(handler))
     assert cli.main(["--config", str(config.config_path), "watch", "run"]) == 3
     output = capsys.readouterr().out
-    assert "1 ambiguous" in output
+    assert "1 Unsure" in output
 
 
 def test_cli_watch_run_sends_initial_digest(tmp_path, monkeypatch, capsys):
@@ -2175,6 +2223,8 @@ channels = ["alpha", "beta"]
     from cvebeacon.watch.delivery import format_channel_line
 
     assert "ambiguous" not in format_channel_line(by_name["beta"])
+    assert "Unsure" not in format_channel_line(by_name["beta"])
+    assert "1 Unsure" in format_channel_line(by_name["alpha"])
 
 
 def test_pacing_sleeps_once_between_messages(tmp_path):
@@ -2369,7 +2419,7 @@ def test_request_once_stops_a_slow_drip_body(tmp_path, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", REAL_CONNECT)
     monkeypatch.setattr(socket, "getaddrinfo", loopback_getaddrinfo)
     server = SlowDripServer(("127.0.0.1", 0), SlowDripHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         client = HttpClient(HttpConfig(retries=0))
@@ -3140,7 +3190,7 @@ def test_fake_smtp_server_unstuffs_leading_dots(tmp_path, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", REAL_CONNECT)
     monkeypatch.setattr(socket, "getaddrinfo", loopback_getaddrinfo)
     server = FakeSMTPServer(("127.0.0.1", 0), FakeSMTPHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         client = smtplib.SMTP("127.0.0.1", server.server_address[1], timeout=5)
@@ -3396,3 +3446,19 @@ def test_oversized_ambiguous_retry_keeps_prior_ambiguity(
     assert summary.ambiguous_total == 1
     assert summary.error == MESSAGE_TOO_LARGE
     assert rows(store) == [("mail", "ambiguous", 2, MESSAGE_TOO_LARGE)]
+
+
+def test_backoff_does_not_hide_the_next_due_delivery(tmp_path):
+    config = make_config(tmp_path)
+    identifiers = tuple(f"CVE-2026-{n}" for n in range(1000, 2001))
+    store = seed(config, identifiers=identifiers)
+    with store.transaction() as db:
+        db.execute("UPDATE watch_delivery SET status='failed', attempts=1, updated_at=? "
+                   "WHERE event_id < (SELECT max(id) FROM watch_event)", (NOW.isoformat(),))
+    requests = []
+    deliver(config, store, size_capped_handler(requests))
+    assert len(requests) == 1
+    assert identifiers[-1].encode() in requests[0] and identifiers[0].encode() not in requests[0]
+    assert [row[1] for row in rows(store)].count("sent") == 1
+    due = store.delivery_events("hook", now=NOW + timedelta(minutes=5), limit=2)
+    assert [event.cve_id for event in due] == list(identifiers[:2])

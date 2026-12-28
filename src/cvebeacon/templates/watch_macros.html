@@ -3,9 +3,11 @@
 {% macro day(item) %}{{ item[:10] if item else 'Unknown' }}{% endmacro %}
 {% macro stamp(item) %}{{ watch_stamp(item) if item else 'Not recorded' }}{% endmacro %}
 {% macro report_mark(item) %}{% if item %}Reported to clients by {{ watch_identity(item.by, item.username) }} at {{ watch_stamp(item.at) }}{% else %}Not reported to clients{% endif %}{% endmacro %}
-{% macro deliveries(bundle) %}
-{% for row in bundle.rows %}<span class="badge">{{ row.channel }}: {{ delivery_label(row.status, row.attempts) }} ({{ row.attempts }} attempt{{ '' if row.attempts == 1 else 's' }})</span>{% if row.updated_at %} <span class="muted">{{ 'Notified at' if row.status == 'sent' else 'Status updated' }} {{ watch_stamp(row.updated_at) }}</span>{% endif %}{% if row.last_error %}<p class="warning">{{ row.last_error }}</p>{% endif %}{% else %}{% if not bundle.truncated %}<span class="muted">No deliveries recorded.</span>{% endif %}{% endfor %}
-{% if bundle.truncated %}<p class="muted">Additional channel deliveries are not shown.</p>{% endif %}
+{% macro deliveries(bundle, tickets={}) %}
+{% for row in bundle.rows %}<span class="badge">{{ row.channel }}: {{ delivery_label(row.status, row.attempts) }}</span>
+{% if row.channel in tickets %}{% set key, href = tickets[row.channel] %}<a href="{{ href }}" rel="noreferrer">{{ key }}</a>{% endif %}
+{% if row.updated_at %} <span class="muted">{{ 'Notified at' if row.status == 'sent' else 'Status updated' }} {{ watch_stamp(row.updated_at) }}</span>{% endif %}{% if row.last_error %}<p class="warning">{{ row.last_error }}</p>{% endif %}{% else %}{% if not bundle.truncated %}<span class="muted">No deliveries recorded.</span>{% endif %}{% endfor %}
+{% if bundle.truncated %}<p class="muted">Showing {{ bundle.rows|length }} of {{ bundle.total }} channel deliveries.</p>{% endif %}
 {% endmacro %}
 
 {% macro cvss_scores(scores) -%}
@@ -19,6 +21,7 @@
 {% macro exploitation(view) -%}
 {% set status, sources = view.exploitation %}
 {{ status }}{% if sources %} ({{ sources|join(', ') }}){% endif %}
+{%- if view.euvd_exploited_since and view.ssvc_exploitation in ('none', 'poc') %} · {{ view.ssvc_exploitation }} ({{ view.ssvc_source }}){% endif %}
 {%- endmacro %}
 
 {#- Plain-language names for stored event kinds. The raw kind is still shown on the pages. -#}

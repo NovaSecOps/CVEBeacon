@@ -670,18 +670,20 @@ def test_loader_normalised_paths_cannot_bypass_administrator_boundary(accounts):
 
 
 def test_loader_normalised_file_reference_cannot_bypass_administrator_boundary(
-        accounts, tmp_path):
+        accounts, tmp_path_factory):
     config, users, _, client = accounts
-    inside_path = config.config_path.parent / "tmp" / "outside-key"
+    outside = make_secret(tmp_path_factory.mktemp("outside") / "outside-key", "outside synthetic")
+    # Before stripping the leading space, " /.." cancels under the config directory.
+    relative = outside.relative_to(outside.anchor)
+    inside_path = config.config_path.parent / relative
     inside_path.parent.mkdir(parents=True, exist_ok=True)
     inside = make_secret(inside_path, "inside synthetic")
-    outside = make_secret(tmp_path.parents[2] / "outside-key", "outside synthetic")
     config.config_path.write_text(with_file(config, inside), encoding="utf-8")
     client = dashboard.create_app(load_config(config.config_path)).test_client()
     set_role(users, "source-manager", {"view", "edit_sources", "manage_secrets"})
     login(client)
     before = config.config_path.read_bytes()
-    response = preview(client, "sources", g0_nvd_api_key_file=" /.." + str(outside))
+    response = preview(client, "sources", g0_nvd_api_key_file=" /../" + relative.as_posix())
     assert response.status_code == 403
     assert config.config_path.read_bytes() == before
 

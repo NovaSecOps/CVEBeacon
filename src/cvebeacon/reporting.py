@@ -65,22 +65,36 @@ def _visible(result: dict, *, vulncheck: bool, cvedb: bool) -> dict:
 
 def write_json(results: Iterable[QueryResult], path: str | Path, *,
                vulncheck: bool = False, cvedb: bool = False) -> Path:
-    values = [
-        _visible(item.to_dict(), vulncheck=vulncheck, cvedb=cvedb)
-        for item in results
-    ]
     destination = Path(path)
     temporary = None
+    reading = False
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=destination.parent, suffix=".json", delete=False) as handle:
             temporary = Path(handle.name)
-            json.dump(values, handle, indent=2, ensure_ascii=False)
+            handle.write("[")
+            separator = ""
+            reading = True
+            for item in results:
+                value = _visible(item.to_dict(), vulncheck=vulncheck, cvedb=cvedb)
+                reading = False
+                handle.write(separator + "\n  ")
+                handle.write(json.dumps(value, indent=2, ensure_ascii=False).replace("\n", "\n  "))
+                del value
+                separator = ","
+                reading = True
+            reading = False
+            handle.write("\n]" if separator else "]")
         os.replace(temporary, destination)
+        temporary = None
     except (OSError, TypeError, ValueError) as exc:
+        if reading:
+            # Iteration and conversion errors belong to the caller.
+            raise
+        raise ReportingError(f"cannot write JSON report {destination}: {exc}") from exc
+    finally:
         if temporary:
             temporary.unlink(missing_ok=True)
-        raise ReportingError(f"cannot write JSON report {destination}: {exc}") from exc
     return destination
 
 
@@ -183,7 +197,7 @@ def _discard_worksheets(workbook) -> None:
                 ALL_TEMP_FILES.remove(writer.out)
 
 
-def write_xlsx_tables(stream, metadata, tables):
+def write_xlsx_tables(stream, metadata, tables, *, summary=()):
     """Write report tables and metadata using the same cell safety as query reports."""
     workbook = Workbook(write_only=True)
     for name, headers, rows in tables:
@@ -193,7 +207,7 @@ def write_xlsx_tables(stream, metadata, tables):
             sheet.column_dimensions[get_column_letter(column)].width = max(16, len(header) + 2)
         for label, value in metadata:
             sheet.append([_safe(label), _safe(value)])
-        sheet.append([])
+        sheet.append([_safe(value) for value in summary])
         sheet.append([_safe(header) for header in headers])
         last_row = len(metadata) + 2
         for row in rows:

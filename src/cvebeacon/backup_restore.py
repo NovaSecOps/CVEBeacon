@@ -65,6 +65,25 @@ def _copy(source, target, expected=None):
         raise backup.BackupError("restored file checksum differs")
 
 
+def _keep_pending(source, target):
+    try:
+        info = source.lstat()
+        if stat.S_ISDIR(info.st_mode):  # One folder for each list of a joint save.
+            managed._check_private(source, info, directory=True)
+            _directory(target)
+            for path in source.iterdir():
+                _keep_pending(path, target / path.name)
+            sync_directory(target)
+        else:
+            _copy(source, target)
+    except (OSError, CVEBeaconError):
+        try:
+            source.lstat()
+        except FileNotFoundError:
+            return  # Concurrent recovery finished this part.
+        raise
+
+
 def save_pending(config, kept):
     directory = config.inventory_directory
     if directory.is_symlink() or (directory.exists() and managed.client_archive._reparse(directory.lstat())):
@@ -79,14 +98,10 @@ def save_pending(config, kept):
         source = directory / name
         try:
             source.lstat()
-            _directory(target)
-            _copy(source, target / name)
-        except (OSError, CVEBeaconError):
-            try:
-                source.lstat()
-            except FileNotFoundError:
-                continue  # Concurrent recovery finished this part.
-            raise
+        except FileNotFoundError:
+            continue
+        _directory(target)
+        _keep_pending(source, target / name)
         sync_directory(target)
     return target.exists()
 

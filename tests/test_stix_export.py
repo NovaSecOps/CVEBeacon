@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -435,6 +435,74 @@ def test_golden_bundle_from_fixture_state(tmp_path):
     validate_bundle(bundle)
     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert bundle == expected
+
+
+@pytest.mark.parametrize("client,since", [(None, None), ("Acme", "2026-11-02"), ("Globex", None)])
+def test_repeat_export_preserves_bundle_and_created_rows(tmp_path, client, since):
+    database = tmp_path / "state.db"
+    build_fixture_database(database)
+    path = tmp_path / "bundle.json"
+    messages = []
+    snapshot = read_latest_successful_scan(database)
+    expected = build_bundle(
+        select_findings(snapshot.findings, client=client, since=since),
+        generated_at=FIXED, include_clients=True,
+        history=snapshot.history, run_history=snapshot.run_history,
+    )
+    validate_bundle(expected)
+    created = {item["id"]: item["created"] for item in expected["objects"] if "created" in item}
+    for _ in range(2):
+        export_stix(database, path, client=client, since=since, include_clients=True,
+                    generated_at=FIXED, warning=messages.append)
+        assert json.loads(path.read_text(encoding="utf-8")) == expected
+        assert not messages
+        with closing(sqlite3.connect(database)) as db:
+            assert dict(db.execute("SELECT object_id,created FROM stix_object_created")) == created
+
+
+def test_history_precedence_and_missing_rows(tmp_path):
+    database = tmp_path / "state.db"
+    build_fixture_database(database)
+    item = select_findings(read_latest_successful_scan(database).findings, client="Globex")[0]
+    current = replace(item, first_seen="2026-10-02T00:00:00Z")
+    previous = replace(item, first_seen="2026-10-01T00:00:00Z")
+    for history, runs, vulnerability_day, relationship_day in (
+        ([current], [previous], "02", "01"),
+        ([current], [], "02", "02"),
+        ([], [previous], "01", "01"),
+    ):
+        bundle = build_bundle([item], generated_at=FIXED, include_clients=True,
+                              history=history, run_history=runs)
+        validate_bundle(bundle)
+        dates = {obj["type"]: obj["created"] for obj in bundle["objects"] if "created" in obj}
+        assert dates["vulnerability"] == f"2026-10-{vulnerability_day}T00:00:00.000Z"
+        assert dates["identity"] == dates["relationship"] == f"2026-10-{relationship_day}T00:00:00.000Z"
+
+
+def test_interrupted_stix_publication_keeps_previous_file_and_ledger(tmp_path, monkeypatch):
+    from cvebeacon.errors import ReportingError
+
+    database = tmp_path / "state.db"
+    build_fixture_database(database)
+    path = tmp_path / "bundle.json"
+    path.write_bytes(b"old")
+
+    def interrupt(*args):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupt)
+        with pytest.raises(ReportingError, match="interrupted"):
+            export_stix(database, path, generated_at=FIXED)
+    assert path.read_bytes() == b"old"
+    assert list(tmp_path.glob("*.json")) == [path]
+    with closing(sqlite3.connect(database)) as db:
+        before = dict(db.execute("SELECT object_id,created FROM stix_object_created"))
+    assert before
+    export_stix(database, path, generated_at=FIXED)
+    assert json.loads(path.read_text(encoding="utf-8")) == json.loads(FIXTURE.read_text(encoding="utf-8"))
+    with closing(sqlite3.connect(database)) as db:
+        assert dict(db.execute("SELECT object_id,created FROM stix_object_created")) == before
 
 
 def test_needs_review_observation_remains_visible(tmp_path):

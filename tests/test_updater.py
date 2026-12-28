@@ -1,5 +1,6 @@
 """Offline hostile-release and native update transaction coverage."""
 from dataclasses import replace
+from functools import partial
 import hashlib
 import io
 import json
@@ -85,6 +86,26 @@ def test_valid_signature_and_every_artifact_are_verified(signed, tmp_path):
     assert set(remote.verify(release, destination, signers)) == {name for name in files if name.endswith(".whl")}
     assert len(calls) == 1 + len(files)
     assert calls[0] == "https://api.github.com/repos/NovaSecOps/CVEBeacon/releases?per_page=10"
+
+
+def test_upgrade_guide_checks_the_key_even_with_a_public_key_comment(signed, tmp_path):
+    guide = (Path(__file__).parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    function = guide[guide.index("verify_signer_preflight() {"):guide.index("\nSIGNER_PREFLIGHT_OK=0")]
+    fingerprint = subprocess.check_output(
+        ["ssh-keygen", "-lf", tmp_path / "key.pub"], text=True
+    ).split()[1]
+    signers = signed[3]
+    signers.write_text(signers.read_text(encoding="utf-8").rstrip() + " release key\n",
+                       encoding="utf-8", newline="\n")
+
+    def check(expected):
+        return subprocess.run(
+            ["sh", "-c", function + "\nverify_signer_preflight"], cwd=tmp_path,
+            env={**os.environ, "SIGNERS_FILE": str(signers), "TRUSTED_FINGERPRINT": expected},
+        ).returncode
+
+    assert check(fingerprint) == 0
+    assert check("SHA256:wrong") != 0
 
 
 
@@ -275,7 +296,12 @@ class FakeNative:
         self.calls.append(action)
         if manifest_hash:
             assert hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest() == manifest_hash
-        getattr(update_state, action)(self.config, self.config.config_path.parent, directory)
+        # These synthetic databases have no open SQLite locks to isolate.
+        # The WAL, reader and contention tests below use the real child process.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(update_state, "_copy_sqlite_bounded", partial(
+                update_state._backup_copy_worker, wait_seconds=update_state.BACKUP_BUSY_WAIT_SECONDS))
+            getattr(update_state, action)(self.config, self.config.config_path.parent, directory)
 
     def install(self, venv, artifacts, packages, target, *, python=None):
         assert packages == list(u.PACKAGES)

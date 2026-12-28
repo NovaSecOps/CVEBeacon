@@ -207,6 +207,7 @@ def test_sources_step_reports_stale_sync():
 def test_sources_step_staleness_boundary_is_three_days():
     fresh = step(steps_for(unit_config(), meta={
         "last_sync_at": (NOW - timedelta(days=STALE_SYNC_DAYS)).isoformat(),
+        "sync_nvd_at": (NOW - timedelta(days=STALE_SYNC_DAYS)).isoformat(),
     }), "sources")
     assert fresh.state == "done"
     stale = step(steps_for(unit_config(), meta={
@@ -216,8 +217,9 @@ def test_sources_step_staleness_boundary_is_three_days():
 
 
 def test_sources_step_reports_done_with_source_count_and_stamp():
-    item = step(steps_for(unit_config(sources=("nvd", "cve")), meta={
+    item = step(steps_for(unit_config(sources=("nvd", "epss")), meta={
         "last_sync_at": "2026-11-23T09:30:00+00:00",
+        "sync_nvd_at": NOW.isoformat(), "sync_epss_at": NOW.isoformat(),
     }), "sources")
     assert item.state == "done"
     assert item.detail == "Watching 2 sources. Last sync 2026-11-23 09:30 UTC."
@@ -553,6 +555,13 @@ def test_steps_are_in_the_documented_order():
     ]
 
 
+def test_explicit_managed_inventory_comes_first():
+    config = replace(unit_config(), managed_inventory_explicit=True)
+    assert [item.id for item in steps_for(config)] == [
+        "inventory", "sources", "channel", "rule", "schedule", "backup",
+    ]
+
+
 def test_actions_without_an_endpoint_get_no_link():
     endpoints = BASE_ENDPOINTS - {"operations.schedule"}
     item = step(steps_for(unit_config(), viewer=make_viewer(endpoints=endpoints)),
@@ -632,7 +641,7 @@ def test_setup_summary_collapses_when_nothing_needs_attention():
     )
     steps = steps_for(
         config,
-        meta={"last_sync_at": "2026-11-23T09:30:00+00:00"},
+        meta={"last_sync_at": "2026-11-23T09:30:00+00:00", "sync_nvd_at": NOW.isoformat()},
         jobs=(make_job(),),
         schedule_state="scan",
         backup_info={"count": 1, "last": "2026-11-23T09:30:00+00:00", "last_id": "b"},
@@ -756,6 +765,7 @@ def test_fresh_watch_install_renders_every_step_to_do(tmp_path):
     page = app.test_client().get("/")
     assert page.status_code == 200
     assert "0 of 6 steps done" in page.text
+    assert "Next step · Download the first Watch data" in page.text
     assert 'id="getting-started" open' in page.text
     for title in (
         "Download the first Watch data",
@@ -767,6 +777,7 @@ def test_fresh_watch_install_renders_every_step_to_do(tmp_path):
     ):
         assert title in page.text
     checklist = checklist_text(page.text)
+    assert "/inventory/add" not in checklist.split("</li>", 1)[0]
     assert "setup-unknown" not in checklist
     assert '<li class="setup-step setup-todo" id="setup-inventory">' in checklist
     assert "Add a client" not in page.text
@@ -786,6 +797,16 @@ def test_home_get_does_not_create_scan_database_sidecars(tmp_path):
             assert not sidecar.exists(), sidecar
 
 
+def test_home_starts_with_a_configured_but_missing_inventory(tmp_path):
+    _, app = make_app(tmp_path, inventory=True)
+    page = app.test_client().get("/").text
+    assert "0 of 6 steps done" in page
+    assert "Next step · Add inventory" in page
+    assert re.findall('id="setup-([a-z]+)"', checklist_text(page)) == [
+        "inventory", "sources", "channel", "rule", "schedule", "backup",
+    ]
+
+
 def test_fresh_scan_install_marks_an_existing_inventory_done(tmp_path):
     (tmp_path / "missing-inventory.csv").write_text(
         "asset_id,vendor,product,version\na,Acme,Widget,1\n", encoding="utf-8")
@@ -793,6 +814,7 @@ def test_fresh_scan_install_marks_an_existing_inventory_done(tmp_path):
     page = app.test_client().get("/")
     assert page.status_code == 200
     assert "1 of 6 steps done" in page.text
+    assert "Next step · Turn on watching and get the first data" in page.text
     assert INVENTORY_PRESENT in page.text
     assert "Turn on watching and get the first data" in page.text
     assert "Watch mode is off" in page.text
@@ -1016,7 +1038,11 @@ def test_home_inventory_action_links_to_inventory_add(tmp_path):
     client = app.test_client()
     login(client)
     checklist = checklist_text(client.get("/").text)
-    assert 'href="/inventory/add">Add inventory</a>' in checklist
+    first, rest = checklist.split("</li>", 1)
+    assert "Run the first sync" in first
+    assert 'href="/inventory/add">Add inventory</a>' in first
+    assert "A scan can start right after you save." in first
+    assert 'href="/inventory/add">Add inventory</a>' in rest
 
 
 def test_rendered_checklist_avoids_banned_words(tmp_path):
@@ -1059,3 +1085,22 @@ def test_gather_uses_the_recent_job_limit(tmp_path):
         manager.store.recent = recent
         gather(config, viewer=make_viewer())
         assert calls == [MAX_HISTORY]
+
+
+def test_new_source_waits_for_its_own_sync():
+    config = unit_config(sources=("nvd", "epss"))
+    meta = {"last_sync_at": NOW.isoformat(), "sync_nvd_at": NOW.isoformat()}
+    item = step(steps_for(config, meta=meta), "sources")
+    assert item.state == "todo" and "Not synced yet" in item.detail and "epss" in item.detail
+
+
+def test_configured_rule_with_watch_off():
+    config = unit_config(enabled=False, channels=(make_channel(),), rules=(make_rule(),))
+    assert step(steps_for(config), "rule").detail == "Rule configured. Watch is off."
+    assert step(steps_for(config), "channel").action_url is None
+
+
+def test_installed_schedule_advice_requires_permission():
+    viewer = make_viewer({"view", "run"}, is_admin=False)
+    item = step(steps_for(unit_config(), viewer=viewer, schedule_state="scan"), "schedule")
+    assert "Ask an administrator" in item.detail and "Open Schedule" not in item.detail

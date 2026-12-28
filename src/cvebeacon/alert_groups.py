@@ -102,27 +102,36 @@ class VersionSummary:
             cve = identifier
         if not isinstance(cve, str) or not cve:
             raise ValueError("Invalid version review identifier")
-        kev, score = risk(vuln, vulncheck=vulncheck, cvedb=cvedb)
+        self.add_priority(cve, *risk(vuln, vulncheck=vulncheck, cvedb=cvedb))
+        return cve
+
+    def add_priority(self, cve: str, kev: bool, score: float) -> None:
         previous_kev, previous_score = self.priorities.get(cve, (False, -1))
         self.priorities[cve] = (kev or previous_kev, max(score, previous_score))
-        return cve
 
     @property
     def exploited(self) -> int:
         return sum(kev for kev, _ in self.priorities.values())
 
+    @property
+    def kind(self) -> str:
+        cves = all(key.startswith("CVE-") for key in self.priorities)
+        if len(self.priorities) == 1:
+            return "CVE" if cves else "advisory"
+        return "CVEs" if cves else "advisories"
+
+    @property
+    def top(self) -> list[str]:
+        return sorted(self.priorities, key=lambda key: (
+            not self.priorities[key][0], -self.priorities[key][1], key,
+        ))[:3]
+
     def text(self, *, at_least: bool = False, label_limit: int | None = None, kev_label: str = "known exploited") -> str:
         count = len(self.priorities)
         prefix = "at least " if at_least else ""
-        top = sorted(self.priorities, key=lambda key: (
-            not self.priorities[key][0], -self.priorities[key][1], key,
-        ))[:3]
-        kind = "CVE" if all(key.startswith("CVE-") for key in self.priorities) else "advisory"
-        if count != 1:
-            kind = "CVEs" if kind == "CVE" else "advisories"
         name = display_label(self.client, label_limit) if label_limit else self.client
         product = display_label(self.product, label_limit) if label_limit else self.product
         client = f"Client {name}" if name else "No client"
-        return (f"{client} · {product}, no version: {prefix}{count:,} possible {kind}, "
+        return (f"{client} · {product}, no version: {prefix}{count:,} possible {self.kind}, "
                 f"{prefix}{self.exploited:,} {kev_label} · "
-                + ", ".join(display_label(key, min(32, label_limit or 32)) for key in top))
+                + ", ".join(display_label(key, min(32, label_limit or 32)) for key in self.top))

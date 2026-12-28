@@ -794,16 +794,6 @@ def _history_indexes(
     return vulnerability_first, relationship_first, client_first
 
 
-def _merge_history_indexes(
-    primary: Mapping[str, datetime],
-    fallback: Mapping[str, datetime],
-) -> dict[str, datetime]:
-    merged = dict(primary)
-    for key, value in fallback.items():
-        merged.setdefault(key, value)
-    return merged
-
-
 def build_bundle(
     findings: Iterable[ExportFinding],
     *,
@@ -815,17 +805,14 @@ def build_bundle(
     """Build a deterministic STIX 2.1 bundle from selected inventory findings."""
     generated = _utc(generated_at)
     generated_text = _format_timestamp(generated)
-    run_indexes = _history_indexes(run_history)
-    current_indexes = _history_indexes(history)
-    history_vulnerability_first = _merge_history_indexes(
-        current_indexes[0], run_indexes[0]
-    )
-    history_relationship_first = _merge_history_indexes(
-        run_indexes[1], current_indexes[1]
-    )
-    history_client_first = _merge_history_indexes(
-        run_indexes[2], current_indexes[2]
-    )
+    history_vulnerability_first, run_relationships, run_clients = _history_indexes(run_history)
+    current_vulnerabilities, history_relationship_first, history_client_first = _history_indexes(history)
+    # Current findings retain vulnerability dates. Run history takes precedence
+    # for the software relationships and client labels observed in each run.
+    history_vulnerability_first.update(current_vulnerabilities)
+    history_relationship_first.update(run_relationships)
+    history_client_first.update(run_clients)
+    del current_vulnerabilities, run_relationships, run_clients
 
     vulnerabilities: dict[str, dict[str, Any]] = {}
     software: dict[str, dict[str, Any]] = {}
@@ -840,8 +827,7 @@ def build_bundle(
     report_created: datetime | None = None
     summaries: dict[str, str] = {}
 
-    items = tuple(findings)
-    for item in items:
+    for item in findings:
         state = item.applicability
         if state not in EXPORTED_STATES:
             continue
@@ -944,12 +930,13 @@ def build_bundle(
                     "identity_class": "organization",
                 }
 
-    for vulnerability_id, aggregate in vulnerability_aggregates.items():
-        name = vulnerability_names[vulnerability_id]
+    while vulnerability_aggregates:
+        vulnerability_id, aggregate = vulnerability_aggregates.popitem()
+        name = vulnerability_names.pop(vulnerability_id)
         highest = _highest_applicability(aggregate.states)
         sources = aggregate.state_sources.get(highest, set())
         confidence = aggregate.state_confidence.get(highest, "")
-        created = history_vulnerability_first.get(
+        created = history_vulnerability_first.pop(
             vulnerability_id, aggregate.first_seen
         )
         report_created = (
@@ -980,8 +967,9 @@ def build_bundle(
         if confidence:
             value["x_cvebeacon_confidence"] = confidence
         if vulnerability_id in summaries:
-            value["description"] = summaries[vulnerability_id]
+            value["description"] = summaries.pop(vulnerability_id)
         vulnerabilities[vulnerability_id] = value
+    del vulnerability_aggregates, vulnerability_names, summaries, history_vulnerability_first
 
     for identity_id, value in identities.items():
         created = history_client_first.get(
@@ -991,11 +979,12 @@ def build_bundle(
         value["created"] = _format_timestamp(created)
         value["modified"] = _format_timestamp(max(generated, created))
 
-    for relationship_id, aggregate in relationship_aggregates.items():
-        source_ref, target_ref, state = relationship_parts[relationship_id]
+    while relationship_aggregates:
+        relationship_id, aggregate = relationship_aggregates.popitem()
+        source_ref, target_ref, state = relationship_parts.pop(relationship_id)
         sources = aggregate.state_sources.get(state, set())
         confidence = aggregate.state_confidence.get(state, "")
-        created = history_relationship_first.get(
+        created = history_relationship_first.pop(
             relationship_id, aggregate.first_seen
         )
         report_created = (
@@ -1034,6 +1023,7 @@ def build_bundle(
                 for label in labels
             ]
         relationships[relationship_id] = value
+    del relationship_aggregates, relationship_parts, history_relationship_first
 
     objects = {**identities, **software, **vulnerabilities, **relationships}
     object_refs = sorted(
@@ -1218,15 +1208,18 @@ def export_stix(
             f"{snapshot.history_skipped} malformed historical finding "
             "row(s) while deriving created timestamps",
         )
-    selected = select_findings(
-        snapshot.findings, client=client, since=since
-    )
+    # Give each pass its own iterator so the underlying rows can be released
+    # as soon as that pass finishes, before the final objects are assembled.
+    selected = iter(select_findings(snapshot.findings, client=client, since=since))
+    history = iter(snapshot.history)
+    run_history = iter(snapshot.run_history)
+    del snapshot
     bundle = build_bundle(
         selected,
         generated_at=generated_at,
         include_clients=include_clients,
-        history=snapshot.history,
-        run_history=snapshot.run_history,
+        history=history,
+        run_history=run_history,
     )
     ledger_ready = True
     try:

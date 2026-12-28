@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import stat
 import uuid
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
@@ -30,17 +31,34 @@ from .optional_sources import (
 from .reconcile import CVSS_CONFLICT
 from .sources.common import cve_id, cvss_metrics
 from .watch.directories import ensure_private_directory
+from .watch.reported import format_timestamp
 
 SCHEMA_VERSION = 3
+INTERRUPTED_SCAN = "Scan interrupted. Completion time records when the interruption was detected."
 COVERAGE_WEEKS = 12
 RECENT_ROW_LIMIT = 2_000
 _RECENT_VULN_FIELDS = ("cve_id", "cvss_score", "cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
-_RECENT_FIELDS = ", ".join(f"'$.vulnerability.{name}'" for name in _RECENT_VULN_FIELDS)
-_RECENT_PAYLOAD = f"json_extract(e.payload_json, '$.asset', '$.applicability', '$.reason', {_RECENT_FIELDS})"
+_EVENT_FIELDS = _RECENT_VULN_FIELDS + ("advisory_id", "aliases", "source_ids")
+
+
+def _recent_payload(fields):
+    paths = ", ".join(f"'$.vulnerability.{name}'" for name in fields)
+    return f"json_extract(e.payload_json, '$.asset', '$.applicability', '$.reason', {paths})"
 
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def scan_clock_warning(completed: str | None, now: datetime) -> str | None:
+    try:
+        if completed and datetime.fromisoformat(completed) > now:
+            stamp = format_timestamp(completed, seconds=True)
+            return (f"The clock was wrong. A scan is dated {stamp}. "
+                    "Home and Findings won't show newer scans until a scan is saved at or after that time.")
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
 
 
 def _utc(value: datetime) -> datetime:
@@ -102,8 +120,7 @@ def _valid_asset(asset) -> bool:
             and all(isinstance(v, str) for v in asset.values()))
 
 
-def _valid_summary(finding: dict) -> bool:
-    legacy = finding["asset"].keys() == _LEGACY_ASSET_FIELDS
+def _valid_summary(finding: dict, legacy: bool) -> bool:
     if (not isinstance(finding.get("applicability"), str) or finding["applicability"] not in _APPLICABILITIES
             or not isinstance(finding.get("reason"), str)):
         return False
@@ -139,7 +156,8 @@ def _stored_finding(encoded: str, *, keep_private: bool = False, review=None) ->
     """Validate the usable structure without changing the observation or its fingerprint."""
     finding = _decode(encoded)
     if (not isinstance(finding, dict) or not _valid_asset(finding.get("asset"))
-            or not _valid_summary(finding) or not _valid_details(finding)):
+            or not _valid_summary(finding, finding["asset"].keys() == _LEGACY_ASSET_FIELDS)
+            or not _valid_details(finding)):
         return None
     if "package_groups" in finding:
         groups = finding["package_groups"]
@@ -167,13 +185,13 @@ def _display_finding(encoded: str, review=None) -> dict | None:
     return display_finding(finding)
 
 
-def _list_finding(encoded, asset, decode=_decode):
-    if asset is None or not (values := decode(encoded)):
+def _list_summary(encoded, legacy):
+    if not (values := _decode(encoded)):
         return None
     vuln = {k: v for k, v in zip(_SUMMARY_FIELDS, values[3:]) if v is not None or k == "cve_id"}
     finding = {"applicability": values[0], "reason": values[1], "conflicts": values[2] or (),
-               "asset": asset, "vulnerability": vuln}
-    if not _valid_summary(finding):
+               "vulnerability": vuln}
+    if not _valid_summary(finding, legacy):
         return None
     # Most findings have no additional identifiers. Avoid keeping empty lists per row.
     for key in ("aliases", "source_ids"):
@@ -184,6 +202,12 @@ def _list_finding(encoded, asset, decode=_decode):
         if key in vuln and not isinstance(vuln[key], bool):
             vuln[key] = None
     return finding
+
+
+def _list_finding(encoded, asset):
+    if asset is not None and (summary := _list_summary(encoded, asset.keys() == _LEGACY_ASSET_FIELDS)):
+        return dict(summary, asset=asset)
+    return None
 
 
 def _payload_fingerprint(finding: dict) -> str:
@@ -333,8 +357,45 @@ def _retain_package_names(saved: dict, other: dict) -> None:
     target["aliases"] = sorted(aliases - {None, target["cve_id"]})
 
 
+def _newer_epss(old: dict, new: dict, item: dict) -> bool:
+    """Match the dated product score to its evidence before replacing either."""
+    if not new["cve_id"] or old["cve_id"] != new["cve_id"] or item["role"] != "predictive_enrichment":
+        return False
+    # The EPSS adapter validates dates and Finding.to_dict writes ISO calendar dates.
+    prior, stamp = old.get("epss_date"), new.get("epss_date")
+    if not isinstance(stamp, str) or not stamp:
+        return False
+    if prior is not None and (not isinstance(prior, str) or stamp <= prior):
+        return False
+    score = score_or_none(new.get("epss_score"), 1)
+    percentile = score_or_none(new.get("epss_percentile"), 1)
+    details = item["details"]
+    return (score is not None and percentile is not None
+            and details.get("cve_id", new["cve_id"]) == new["cve_id"]
+            and details.get("score_date") == stamp
+            and details.get("score") == score and details.get("percentile") == percentile)
+
+
+def _keep_newer_epss(previous: dict, current: dict, asset: Asset) -> str | None:
+    """Keep the freshest verified score but preserve the scan's own answer for export."""
+    old, new = previous["vulnerability"], current["vulnerability"]
+    if (not new["epss_date"] or asset.identity_path not in {"product", "cpe"}
+            or new["epss_date"] == old.get("epss_date")):
+        return None
+    for item in previous["evidence"]:
+        if item["source"] == "epss" and _newer_epss(new, old, item):
+            if Asset(**previous["asset"]).target_key != asset.target_key:
+                return None
+            answer = _stored_json(current)
+            for key in ("epss_score", "epss_percentile", "epss_date"):
+                new[key] = old[key]
+            current["evidence"] = [e for e in current["evidence"] if e["source"] != "epss"] + [item]
+            return answer
+    return None
+
+
 def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
-    """Keep the previous judgement and only advance confirmed risk indicators."""
+    """Refresh independent evidence and report only new listings or higher CVSS."""
     old, new = previous["vulnerability"], current["vulnerability"]
     asset = Asset(**current["asset"])
     same_target = Asset(**previous["asset"]).target_key == asset.target_key
@@ -348,9 +409,16 @@ def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
                    if (key := cve_id(name))}
     listed = set()
     fresh = []
+    refreshed_epss = False
     for item in current["evidence"]:
         source = item["source"]
         if source in OPTIONAL_SOURCES:
+            fresh.append(item)
+        elif (source == "epss" and same_target and asset.identity_path in {"product", "cpe"}
+              and health.get(source) == HealthStatus.OK and _newer_epss(old, new, item)):
+            for key in ("epss_score", "epss_percentile", "epss_date"):
+                old[key] = new[key]
+            refreshed_epss = True
             fresh.append(item)
         elif (not excluded and source in _LISTS and health.get(source) == HealthStatus.OK
               and new[source] is True and old.get(source) is not True and item["role"] == "known_exploitation"):
@@ -392,6 +460,7 @@ def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
     previous["evidence"] = [
         item for item in previous["evidence"]
         if item["source"] not in OPTIONAL_SOURCES and item["source"] not in listed
+        and not (refreshed_epss and item["source"] == "epss")
         and not (scores and item["role"] == "cvss")
     ] + fresh + scores
     return bool(listed or scores)
@@ -406,20 +475,52 @@ def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool, newest_scan_first: boo
     batches = groupby(sample, lambda row: row["run_id"]) if newest_scan_first else [(None, sample)]
     result = []
     for _, batch in batches:
-        result.extend(_rank_alerts(batch, truncated=truncated, vulncheck=vulncheck, cvedb=cvedb))
+        ranked = _rank_alerts(batch, truncated=truncated, vulncheck=vulncheck, cvedb=cvedb)
+        if newest_scan_first:
+            ranked = _group_changes(ranked)
+        result.extend(islice(ranked, 20 - len(result)))
         if len(result) >= 20:
             break
-    return result[:20]
+    return result
 
 
-def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list[dict]:
-    confirmed, other, groups = [], [], {}
+def _change_key(item, vuln):
+    """Keep uncertain identities separate, even when they share an alias."""
+    primary = item["cve_id"]
+    if (not isinstance(primary, str) or not primary or primary != (vuln["advisory_id"] or vuln["cve_id"])
+            or primary != primary.strip() or len(primary) > 256 or any(ord(c) < 32 for c in primary)
+            or (vuln["cve_id"] is not None and not isinstance(vuln["cve_id"], str))
+            or not _strings(vuln["aliases"]) or not _strings(vuln["source_ids"])):
+        return None
+    names = (primary, vuln["cve_id"], *vuln["aliases"], *vuln["source_ids"])
+    cves = frozenset(key for name in names if (key := cve_id(name)))
+    if len(cves) > 1:
+        return None
+    return primary, item["event_type"], cves
+
+
+def _group_changes(rows) -> Iterator[dict]:
+    """Fold consecutive changes in one ranked scan before the display cap."""
+    for key, batch in groupby(rows, lambda row: row.pop("change_key", None)):
+        if key is None:
+            yield from batch
+            continue
+        changes = list(batch)
+        if len(changes) == 1:
+            yield changes[0]
+        else:
+            yield dict(changes[0], changes=changes, exploited=any(c["exploited"] for c in changes))
+
+
+def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> Iterator[dict]:
+    confirmed, other, groups, places = [], [], {}, {}
     for row in rows:
         item = dict(row)
         asset, applicability, reason, *values = json.loads(item.pop("payload_json"))
-        vuln = dict(zip(_RECENT_VULN_FIELDS, values))
+        event = "event_type" in item
+        vuln = dict(zip(_EVENT_FIELDS if event else _RECENT_VULN_FIELDS, values))
         priority = risk(vuln, vulncheck=vulncheck, cvedb=cvedb)
-        if "event_type" in item:
+        if event:
             item.update(client=(asset.get("client") or "").strip(), exploited=priority[0])
         key = version_group({"asset": asset, "applicability": applicability, "reason": reason})
         if key is not None:
@@ -427,23 +528,31 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list
             if key not in groups:
                 groups[key] = (item, VersionSummary.from_asset(asset))
             groups[key][1].add(item["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
-        elif applicability == "affected":
-            confirmed.append((priority, item))
-        elif len(other) < 20:
-            other.append(item)
-    confirmed.sort(key=lambda pair: pair[0], reverse=True)
-    result = [item for _, item in confirmed[:20]]
+        else:
+            place = 0
+            if event:
+                # A scan stores its changes by asset. Keep one advisory together
+                # among changes of the same risk, so that they can share a row.
+                key = item["change_key"] = _change_key(item, vuln)
+                place = -places.setdefault(key or item["event_id"], len(places))
+            if applicability == "affected":
+                confirmed.append((priority, place, item))
+            else:
+                other.append((place, item))
+    confirmed.sort(key=lambda row: row[:2], reverse=True)
+    for *_, item in confirmed:
+        yield item
     for item, summary in sorted(groups.values(), key=lambda pair: not pair[1].exploited):
-        if len(result) == 20:
-            break
         lists = ["CISA", "EU"]
         if vulncheck:
             lists.append("VulnCheck")
         if cvedb:
             lists.append("Shodan CVEDB")
         item["summary"] = summary.text(at_least=truncated, kev_label="on " + " / ".join(lists) + " KEV")
-        result.append(item)
-    return (result + other)[:20]
+        yield item
+    other.sort(key=lambda row: row[0], reverse=True)
+    for _, item in other:
+        yield item
 
 
 class AliasCollision(StateError):
@@ -887,6 +996,9 @@ class StateStore:
                             payload_dict["evidence"] = [
                                 item for item in payload_dict["evidence"] if item["source"] not in failed_lists
                             ] + [item for item in old["evidence"] if item["source"] in failed_lists]
+                        scan_answer = None
+                        if old and not retain and health.get("epss") == HealthStatus.OK:
+                            scan_answer = _keep_newer_epss(old, payload_dict, finding.asset)
                         fingerprint = _payload_fingerprint(payload_dict)
                         # A confirmed rise can match a previous, non-authoritative hint.
                         changed = retain
@@ -926,7 +1038,7 @@ class StateStore:
                         )
                         if not retain:
                             scan_finding_detail_rows.append((
-                                run_id, finding.asset.asset_id, primary, first_seen, completed, payload,
+                                run_id, finding.asset.asset_id, primary, first_seen, completed, scan_answer or payload,
                             ))
                         if event_type:
                             cursor = db.execute(
@@ -971,6 +1083,22 @@ class StateStore:
             raise StateError(f"scan state transaction failed: {exc}") from exc
         return run_id, event_ids
 
+    def recover_scan_attempts(self) -> str | None:
+        """Under the exclusive scan lock, close abandoned attempts and read the latest scan time."""
+        try:
+            details = self.path.stat()
+        except OSError:
+            return None
+        # Another name for this database can have a different directory lock.
+        if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1:
+            return None
+        with self.transaction() as db:
+            if [r[0] for r in db.execute("SELECT version FROM schema_info")] != [SCHEMA_VERSION]:
+                return None
+            db.execute("UPDATE scan_attempts SET status='failed', completed_at=?, message=? WHERE status='running'",
+                       (_timestamp(), INTERRUPTED_SCAN))
+            return db.execute("SELECT max(completed_at) FROM runs").fetchone()[0]
+
     def start_scan(self) -> str:
         self.initialize()
         identifier = str(uuid.uuid4())
@@ -993,6 +1121,7 @@ class StateStore:
         include_coverage_weeks: bool = False,
         parts: Collection[str] = SNAPSHOT_PARTS,
         summarize_findings: bool = False,
+        summary_cache=None,
         review_keys: Collection[tuple[str, str]] = (),
         summarize_health: bool = False,
         asset_id: str | None = None,
@@ -1013,19 +1142,38 @@ class StateStore:
             visible = ""
             counts_filter = ""
             params = ()
+            hidden = """json_extract(e.payload_json, '$.reason') IS ?
+                        AND json_extract(e.payload_json, '$.applicability') IS 'needs_review'"""
             if not include_cvedb_only:
-                visible = """WHERE NOT (json_extract(e.payload_json, '$.reason') IS ?
-                                  AND json_extract(e.payload_json, '$.applicability') IS 'needs_review')"""
+                visible = f"WHERE NOT ({hidden})"
                 params = (CVEDB_ONLY_REASON,)
                 # Accepted totals are historical. Only check the payload of outstanding deliveries.
                 counts_filter = f"""WHERE d.state='accepted' OR EXISTS (
                     SELECT 1 FROM events e {visible} AND e.event_id=d.event_id)"""
 
+            @lru_cache(maxsize=1)
+            def hidden_counts():
+                # Scan historical payloads only once for both lists. Look up
+                # channels only for the events excluded by the source filter.
+                return db.execute(
+                    "SELECT COUNT(*) AS events, COALESCE(SUM((SELECT COUNT(*) FROM deliveries d "
+                    f"WHERE d.event_id=e.event_id)), 0) AS deliveries FROM events e WHERE {hidden}", params,
+                ).fetchone()
+
+            recent_counts = {}
+
             def recent(part, sql):
                 if part not in parts:
                     return []
-                return _recent_alerts(db.execute(sql, (*params, RECENT_ROW_LIMIT + 1)),
-                                      vulncheck=include_vulncheck, cvedb=include_cvedb_only,
+                rows = db.execute(sql, (*params, RECENT_ROW_LIMIT + 1)).fetchall()
+                total = len(rows)
+                if total > RECENT_ROW_LIMIT:
+                    total = db.execute(f"SELECT COUNT(*) FROM {part}").fetchone()[0]
+                    if visible:
+                        total -= hidden_counts()[part]
+                if total > 20:
+                    recent_counts[part] = (min(total, RECENT_ROW_LIMIT), total)
+                return _recent_alerts(iter(rows), vulncheck=include_vulncheck, cvedb=include_cvedb_only,
                                       newest_scan_first=part == "events")
 
             latest = one("SELECT * FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1")
@@ -1073,25 +1221,44 @@ class StateStore:
             retained = None
             if ("reviews" in parts or "observations" in parts) and db.execute("PRAGMA table_info(review_changes)").fetchone():
                 retained = self._tracked_run(db)
-            # The same advisory summary often occurs on many assets in one snapshot.
-            decode_summary = lru_cache(maxsize=256)(_decode)
+
+            def records():
+                # Many assets share the same advisories. Validate each distinct
+                # summary once, keeping the legacy asset rules separate.
+                summary = lru_cache(maxsize=512)(_list_summary)
+                share = lru_cache(maxsize=1024)(lambda value: value)
+                for row in read("findings", findings_sql, asset_values):
+                    if not summarize_findings:
+                        yield (row[0], row[1]), row[2], row[3], None, row[4]
+                        continue
+                    asset = list_asset(row[4])
+                    info = summary(row[5], asset.keys() == _LEGACY_ASSET_FIELDS) if asset else None
+                    yield (share(row[0]), share(row[1])), share(row[2]), share(row[3]), asset, info
+
+            reuse = summarize_findings and asset_id is None and "findings" in parts and summary_cache
+            if reuse:
+                # Each scan that changes findings adds a run, even if a clock
+                # change keeps an older run as the latest.
+                saved = one("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1")
+                records_for_page = summary_cache(saved and saved["run_id"], records)
+            else:
+                records_for_page = records()
             findings = []
             incomplete = False
-            for row in read("findings", findings_sql, asset_values):
-                key = row["asset_id"], row["cve_id"]
-                item = {"key": key, "first_seen": row["first_seen"], "last_seen": row["last_seen"]}
+            for key, first, last, asset, info in records_for_page:
+                item = {"key": key, "first_seen": first, "last_seen": last}
                 if retained and key in retained:
                     item["retained"] = True
                 if not summarize_findings:
-                    finding = _display_finding(row["payload"], item if "reviews" in parts else None)
+                    finding = _display_finding(info, item if "reviews" in parts else None)
                 elif key in review_keys:
                     finding = next(self.finding_payloads(db, [item]))
                     if finding is not None:
                         item["stored"] = finding
-                    elif finding := _list_finding(row["payload"], list_asset(row["asset"])):
-                        finding["invalid_details"] = True
+                    elif info:
+                        finding = dict(info, asset=asset, invalid_details=True)
                 else:
-                    finding = _list_finding(row["payload"], list_asset(row["asset"]), decode_summary)
+                    finding = dict(info, asset=asset) if info else None
                 if finding is None:
                     incomplete = True
                     continue
@@ -1111,20 +1278,21 @@ class StateStore:
                     asset_values)} if retained is not None and "reviews" in parts else {},
                 "assets": list(asset_checks()),
                 "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
+                "recent_counts": recent_counts,
                 "events": recent("events", f"""
-                    SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type,{_RECENT_PAYLOAD} AS payload_json
+                    SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type,{_recent_payload(_EVENT_FIELDS)} AS payload_json
                     FROM events e {visible} ORDER BY event_id DESC LIMIT ?"""),
                 # Sort narrow delivery rows before reading event JSON. LIMIT -1
                 # keeps SQLite from flattening this sort without cutting any rows.
                 "deliveries": recent("deliveries", f"""
                     SELECT d.event_id,d.channel,d.state,d.attempts,d.updated_at,
-                           e.run_id,e.asset_id,e.cve_id,{_RECENT_PAYLOAD} AS payload_json
+                           e.run_id,e.asset_id,e.cve_id,{_recent_payload(_RECENT_VULN_FIELDS)} AS payload_json
                     FROM (SELECT event_id,channel,state,attempts,updated_at FROM deliveries
                           ORDER BY updated_at DESC,event_id DESC,channel LIMIT -1) d
                     JOIN events e ON e.event_id=d.event_id
                     {visible} ORDER BY d.updated_at DESC,d.event_id DESC,d.channel LIMIT ?"""),
                 "delivery_counts": [dict(row) for row in read("deliveries", f"""
-                    SELECT channel,state,COUNT(*) AS count FROM deliveries d
+                    SELECT channel,state,COUNT(*) AS count,MAX(updated_at) AS updated_at FROM deliveries d
                     {counts_filter} GROUP BY channel,state""", params)],
             }
             if include_coverage_weeks:
@@ -1144,7 +1312,7 @@ class StateStore:
                                    completed_at, status, asset_count, coverage_unknown_count,
                                    ROW_NUMBER() OVER (
                                        PARTITION BY {week_start}
-                                       ORDER BY strftime('%Y-%m-%d %H:%M:%f', completed_at) DESC, run_id DESC
+                                       ORDER BY strftime('%Y-%m-%d %H:%M:%f', completed_at) DESC, rowid DESC
                                    ) AS week_position
                             FROM runs
                             WHERE strftime('%Y-%m-%d %H:%M:%f', completed_at) >= strftime('%Y-%m-%d %H:%M:%f', ?)

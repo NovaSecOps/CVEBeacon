@@ -11,6 +11,7 @@ import secrets
 import signal
 import sqlite3
 import stat
+import subprocess
 import threading
 import sys
 import warnings
@@ -31,7 +32,7 @@ from .clients import (
 from .engine import QueryEngine
 from .errors import CVEBeaconError, InventoryValidationError, SchedulingError, SourceError
 from .http import HttpClient
-from .inventory import EmptyInventoryError, inspect_inventory, load_inventory, normalize_version
+from .inventory import EmptyInventoryError, inspect_inventory, load_inventory, normalize_version, version_note
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .models import Applicability, Asset, HealthStatus
@@ -42,7 +43,7 @@ from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
 from .optional_sources import lookup_failed
-from .state import ASSET_WARNINGS, OPTIONAL_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore
+from .state import ASSET_WARNINGS, OPTIONAL_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore, scan_clock_warning
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -62,7 +63,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="scan the configured inventory and commit monitoring state")
     scan.add_argument("--report", choices=("xlsx", "json"), help="write this scan's report, including dismissed findings")
-    run_all = commands.add_parser("run", help="run scan and watch run in one ordered command")
+    run_all = commands.add_parser("run", help="scan configured inventory, then run Watch if enabled")
     run_all.add_argument("--yes", action="store_true", help="skip the full-history confirmation")
     run_all.add_argument("--if-due", action="store_true", help="run only when the saved schedule is due")
     query = commands.add_parser(
@@ -85,6 +86,9 @@ def _parser() -> argparse.ArgumentParser:
     restore_client.add_argument("archive")
     history = commands.add_parser("history", help="show material finding history")
     history.add_argument("--asset-id"); history.add_argument("--cve-id", "--advisory-id", dest="cve_id"); history.add_argument("--limit", type=int, default=100)
+    reports = commands.add_parser("client-reports", help="write a ZIP of monthly client workbooks")
+    reports.add_argument("--output-dir", required=True, type=Path)
+    reports.add_argument("--month", metavar="YYYY-MM", help="finished month (default: last month in UTC)")
     export = commands.add_parser("export", help="run a current query and write a report without committing state")
     export.add_argument("--format", choices=("xlsx", "json"), default="xlsx",
                         help="report format for a fresh query, including dismissed findings")
@@ -109,12 +113,16 @@ def _parser() -> argparse.ArgumentParser:
     backup_create = backup_sub.add_parser(
         "create", help="create a backup of state, configuration and managed data")
     backup_create.add_argument("--include-secrets", action="store_true", help="also copy referenced secret files")
+    backup_create.add_argument("--compress-state", action="store_true",
+                               help="compress scan history for this backup (requires CVEBeacon 0.6.0 or later)")
     backup_create.add_argument(
         "--no-managed", action="store_true",
         help="Leave out managed inventories, Web assets data and archived clients; "
              "a backup without managed data also counts for retention")
     backup_create.add_argument("--created-by", help="record who requested the backup")
     backup_sub.add_parser("list", help="list retained backups")
+    backup_import = backup_sub.add_parser("import", help="copy a backup into the store using this configuration and its paths")
+    backup_import.add_argument("folder", type=Path, help="private backup ID folder or unpacked dashboard download")
     backup_verify = backup_sub.add_parser("verify", help="check every file and manifest hash")
     backup_verify.add_argument("backup_id")
     backup_restore = backup_sub.add_parser("restore", help="restore databases, configuration, included keys and managed files")
@@ -124,6 +132,7 @@ def _parser() -> argparse.ArgumentParser:
     backup_sub.add_parser("prune", help="apply backup retention while keeping the minimum")
     update = commands.add_parser("update", help="check or apply signed GitHub releases")
     update_sub = update.add_subparsers(dest="update_command", required=True)
+    update_sub.add_parser("versions", help="list installed versions and space used")
     check_update = update_sub.add_parser("check")
     check_update.add_argument("--daily", action="store_true", help="check only when daily checks are enabled and due")
     guard_update = update_sub.add_parser("guard", help="refuse writer startup while update recovery is pending")
@@ -142,8 +151,11 @@ def _parser() -> argparse.ArgumentParser:
     web = commands.add_parser("web", help="manage saved web assets and host exposure")
     web_sub = web.add_subparsers(dest="web_command", required=True)
     exposure = web_sub.add_parser(
-        "exposure-lookup", help="run one opt-in Shodan InternetDB host lookup")
+        "exposure-lookup", help="run one approved Shodan host lookup")
     exposure.add_argument("--client", required=True, metavar="LABEL")
+    exposure.add_argument("--shodan-account", action="store_true",
+                          help="use your Shodan account instead of InternetDB (separate consent required)")
+    exposure.add_argument("--consent-at", help=argparse.SUPPRESS)
     exposure.add_argument("--actor", help="account to record in the audit log")
     serve = commands.add_parser("serve", help="serve the monitoring dashboard")
     serve.add_argument("--host", default="127.0.0.1")
@@ -158,6 +170,11 @@ def _parser() -> argparse.ArgumentParser:
     schedule_sub = schedule.add_subparsers(dest="schedule_command", required=True)
     add = schedule_sub.add_parser("install"); add.add_argument("--every", "--hours", dest="every"); add.add_argument("--times", help="comma-separated local times such as 07:00,19:00"); add.add_argument("--command", dest="schedule_target", choices=("scan", "watch", "both"), help="what the schedule runs"); add.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto"); add.add_argument("--run-logged-out", action="store_true", help="Windows: run whether the account is logged on (stored password)"); add.add_argument("--account", help="Windows: account for the stored-password task; requires --run-logged-out"); add.add_argument("--password-stdin", action="store_true", help="read the Windows account password from one stdin line"); add.add_argument("--dry-run", action="store_true"); add.add_argument("--yes", action="store_true")
     schedule_status = schedule_sub.add_parser("status"); schedule_status.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto")
+    for action in ("pause", "resume"):
+        change = schedule_sub.add_parser(action)
+        change.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto")
+        change.add_argument("--yes", action="store_true")
+        change.add_argument("--dry-run", action="store_true")
     delete = schedule_sub.add_parser("remove"); delete.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto"); delete.add_argument("--yes", action="store_true")
     timer_control = schedule_sub.add_parser("timer-control", help="enable or inspect dashboard control of a systemd timer")
     timer_control.add_argument("action", choices=("enable", "disable", "status"))
@@ -195,7 +212,7 @@ def _parser() -> argparse.ArgumentParser:
         help="also retry failed deliveries and reset their attempt count",
     )
     notify_sub = watch_notify.add_subparsers(dest="notify_command")
-    notify_test = notify_sub.add_parser("test", help="send one labelled test message")
+    notify_test = notify_sub.add_parser("test", help="check Jira access or send one labelled test message")
     notify_test.add_argument("channel")
     watch_sub.add_parser("status", help="show watch database cursors and counts")
     watch_events = watch_sub.add_parser("events", help="list stored watch alert events")
@@ -251,6 +268,11 @@ def _parser() -> argparse.ArgumentParser:
     users_unlock.add_argument("--admin-user", help="administrator username for authenticated mode")
     users_sub.add_parser("list", help="list users without password material")
     users_sub.add_parser("verify", help="verify the user-admin audit chain")
+    audit = users_sub.add_parser("export", help="export account activity for whole UTC days")
+    audit.add_argument("--from", dest="start", required=True, help="first UTC day (YYYY-MM-DD)")
+    audit.add_argument("--to", required=True, help="last UTC day (YYYY-MM-DD), inclusive")
+    audit.add_argument("--format", required=True, choices=("csv", "json"))
+    audit.add_argument("--output", required=True, type=Path, help="new private file")
     return parser
 
 
@@ -282,7 +304,9 @@ def _notify_pending(config: AppConfig, store: StateStore, http: HttpClient, chan
 
 def _print_sync_report(report) -> None:
     if report.baseline:
-        print("baseline mode stores no history; the next sync starts from now")
+        from .watch.sync import BASELINE_MESSAGE
+
+        print(BASELINE_MESSAGE)
     for summary in report.summaries:
         line = (
             f"{summary.source}: {summary.requests} request(s), "
@@ -388,6 +412,16 @@ def _run_users(args, config: AppConfig) -> int:
                     )
                 )
             )
+        return 0
+    if command == "export":
+        from .audit_export import export_audit
+        try:
+            export_audit(store, args.start, args.to, args.format, path=args.output)
+        except FileExistsError:
+            raise CVEBeaconError("The audit file already exists. Choose a new name.") from None
+        except (OSError, sqlite3.Error):
+            raise CVEBeaconError("Cannot export the audit. Check the database and output directory.") from None
+        print(f"Audit saved to {args.output}. Keep it private.")
         return 0
     if command == "verify":
         broken = store.verify_audit()
@@ -587,7 +621,7 @@ def _csv_cell(value: object) -> object:
 def _run_watch(args, config: AppConfig) -> int:
     import csv
 
-    from .watch.delivery import deliver_pending, send_test
+    from .watch.delivery import deliver_pending, delivery_label, send_test
     from .watch.reported import (
         format_timestamp,
         identity_label,
@@ -738,7 +772,7 @@ def _run_watch(args, config: AppConfig) -> int:
                 states = notice_states.get((entry.action, entry.id), ())
                 if states:
                     line += "  notices: " + ", ".join(
-                        f"{state.channel} {state.status}" for state in states
+                        f"{state.channel} {delivery_label(state.status)}" for state in states
                     )
                 else:
                     line += "  notices: none"
@@ -766,7 +800,11 @@ def _run_watch(args, config: AppConfig) -> int:
         with HttpClient(config.http) as http:
             if getattr(args, "notify_command", None) == "test":
                 outcome = send_test(config, http, args.channel)
-                from .watch.delivery import format_recipient_results
+                from .watch.delivery import format_recipient_results, jira_test_result
+
+                if outcome.type == "jira":
+                    print(jira_test_result(outcome))
+                    return 0 if outcome.ok else 3
 
                 recipient_line = format_recipient_results(outcome.recipients)
                 if outcome.ok:
@@ -831,19 +869,22 @@ def _run_watch(args, config: AppConfig) -> int:
             _print_sync_report(report)
             _print_evaluation(result)
             return 4 if report.failures else 0
-        if args.watch_command == "sync":
-            report = sync_watch(config, http, assume_yes=args.yes, **({"cve_list_initial": args.cve_list_initial} if getattr(args,"cve_list_initial",None) else {}))
-            if report.cancelled:
-                print("cancelled")
-                return 1
-            _print_sync_report(report)
-            return 4 if report.failures else 0
         try:
-            report = sync_watch(config, http, assume_yes=args.yes, **({"cve_list_initial": args.cve_list_initial} if getattr(args,"cve_list_initial",None) else {}))
+            report = sync_watch(
+                config, http, assume_yes=args.yes,
+                cve_list_initial=getattr(args, "cve_list_initial", None),
+            )
             if report.cancelled:
                 print("cancelled")
                 return 1
             _print_sync_report(report)
+            code = 4 if report.failures else 0
+            for summary in report.summaries:
+                if summary.source == "nvd" and summary.error:
+                    print(f"error: {summary.error}", file=sys.stderr)
+                    code = 2
+            if args.watch_command == "sync":
+                return code
             result = store.evaluate_touched(
                 config.watch.rules,
                 catalogs=config.watch.sources,
@@ -853,15 +894,13 @@ def _run_watch(args, config: AppConfig) -> int:
             _print_evaluation(result)
         except SourceError as exc:
             # A failed source must not hold back alerts that are already queued.
+            if args.watch_command == "sync":
+                raise
             print(f"error: {exc}", file=sys.stderr)
-            delivery = deliver_pending(config, store, http)
-            _print_delivery(delivery)
-            return 3 if delivery.failed else 2
+            code = 2
         delivery = deliver_pending(config, store, http)
     _print_delivery(delivery)
-    if delivery.failed:
-        return 3
-    return 4 if report.failures else 0
+    return 3 if delivery.failed else code
 
 
 def _print_notice_hint(states) -> None:
@@ -873,11 +912,11 @@ def _print_notice_hint(states) -> None:
         )
     elif "ambiguous" in statuses:
         print(
-            "notice delivery outcome is unknown; run "
+            "notice delivery: Unsure. Check the destination before running "
             "`cvebeacon watch notify --retry-ambiguous`"
         )
     elif "pending" in statuses:
-        print("notice delivery is still pending; run `cvebeacon watch notify`")
+        print("notice delivery: Waiting. Run `cvebeacon watch notify`")
 
 
 def _deliver_report_notice(config: AppConfig, store, outcome) -> int:
@@ -902,7 +941,7 @@ def _print_delivery(report, *, only_selected: bool = False) -> None:
 
     if report.recovered:
         print(
-            f"recovery: {report.recovered} sending delivery row(s) marked ambiguous"
+            f"recovery: {report.recovered} sending delivery row(s) marked Unsure"
         )
     for summary in report.channels:
         if summary.skipped:
@@ -989,7 +1028,7 @@ def _run_stix_export(args, config: AppConfig) -> int:
 
 def _source_status(store: StateStore) -> list[dict[str, object]]:
     with store.reading() as db:
-        row = db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC LIMIT 1").fetchone()
+        row = db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1").fetchone()
         return [] if row is None else [dict(x) for x in db.execute("SELECT asset_id,source,status,checked_at,message,freshness_at FROM source_health WHERE run_id=? ORDER BY asset_id,source", (row[0],))]
 
 
@@ -1452,6 +1491,26 @@ def _restore_reader(args, config):
     return args.command in {"doctor", "serve", "history", "source-status"}
 
 
+def _schedule_timer(args):
+    if args.platform != "windows" and scheduling.platform.system().casefold() == "linux":
+        timer = scheduling.systemd_timer_control_status(
+            "cvebeacon.timer", "cvebeacon.service", args.config, run=subprocess.run,
+        )
+        if timer["matches"]:
+            units = scheduling.systemd_timer_status(
+                "cvebeacon.timer", "cvebeacon.service", args.config, run=subprocess.run,
+            )
+            if scheduling.timer_leaves_schedule_to_cron(units):
+                return None
+            if args.schedule_command == "status":
+                return dict(timer, state=units["state"], boot=units["boot"])
+            if not timer["enabled"]:
+                verb = {"resume": "start", "install": "disable --now"}.get(args.schedule_command, "stop")
+                raise SchedulingError(f"Administrator-managed timer. Use sudo systemctl {verb} cvebeacon.timer")
+            return timer
+    return None
+
+
 def run(args: argparse.Namespace) -> int:
     from . import restore_marker
 
@@ -1460,7 +1519,7 @@ def run(args: argparse.Namespace) -> int:
         path = getattr(args, "setup_config", None) or args.config
         readonly = (args.command == "schedule" and (args.schedule_command == "status"
                     or getattr(args, "action", None) == "status")
-                    or args.command == "update" and args.update_command == "guard")
+                    or args.command == "update" and args.update_command in ("guard", "versions"))
         if not readonly and Path(path).is_file():
             try:
                 current = load_config(path, allow_state_only=True)
@@ -1478,10 +1537,14 @@ def run(args: argparse.Namespace) -> int:
             print(scheduling.timer_control(
                 "enable", config_path=config_path, data_directory=args.data_dir,
             ))
+            print("If there is a saved pause, the schedule starts paused. Use schedule resume to restart automatic runs.")
         elif args.data_dir is not None:
             raise SchedulingError("--data-dir is only used with timer-control enable")
         else:
             print(scheduling.timer_control(args.action))
+            if args.action == "disable":
+                print("A service that runs with --if-due still follows the saved schedule and any pause. "
+                      "Use schedule resume to restart automatic runs. Other services run on the timer's own schedule.")
         return 0
     from .update_transaction import ensure_ready
     transaction = ensure_ready(args.command)
@@ -1501,7 +1564,38 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(inspect_inventory(args.path), indent=2))
         return 0
     if args.command == "schedule" and args.schedule_command == "status":
-        print(status(system=args.platform))
+        timer = _schedule_timer(args)
+        if timer:
+            print(f"Systemd timer: {timer['state']}. Starts at boot: {timer['boot']}.")
+            cron, text = scheduling.timer_cron(args.config, subprocess.run)
+            paused = False
+            if timer.get("uses_saved_schedule"):
+                try:
+                    saved = scheduling.load_timer_schedule(load_config(args.config).database_path.parent)
+                except (CVEBeaconError, OSError):
+                    if cron in {"scan", "watch"}:
+                        print(scheduling.cron_notice(cron, timer["state"], False, unreadable=True))
+                        print(text)
+                    raise
+                if saved.paused_at:
+                    paused = True
+                    print("Paused since", saved.paused_at.isoformat())
+                print(scheduling._calendar_words(saved))
+            if not timer["enabled"]:
+                print(timer["calendar_words"])
+            print("Commands:\n  " + timer["command"])
+            if notice := scheduling.cron_notice(cron, timer["state"], paused):
+                print(notice)
+            if cron in {"scan", "watch"}:
+                print(text)
+        else:
+            summary = status(system=args.platform, run=subprocess.run)
+            _, other = scheduling.native_schedule(
+                summary, Path(args.config).expanduser(), windows=scheduling.platform.system() == "Windows"
+            )
+            if other:
+                print(f"The current schedule uses {other}.")
+            print(summary)
         return 0
     if args.command == "schedule" and args.schedule_command == "remove":
         if not args.yes and input("Remove the CVEBeacon schedule? [y/N] ").strip().casefold() not in {"y", "yes"}: print("cancelled"); return 1
@@ -1511,7 +1605,7 @@ def run(args: argparse.Namespace) -> int:
         args.command == "export"
         and getattr(args, "export_command", None) == "stix"
     )
-    state_only = stix_export or args.command == "query" or (
+    state_only = stix_export or args.command in {"query", "client-reports"} or (
         args.command == "backup" and args.backup_command in {"restore", "list"}
     ) or (
         args.command == "inventory"
@@ -1536,6 +1630,9 @@ def run(args: argparse.Namespace) -> int:
             raise ConfigurationError("inventory.path is required")
     if stix_export:
         return _run_stix_export(args, config)
+    if args.command == "client-reports":
+        from .client_reports import write_reports
+        return write_reports(config, args.output_dir, args.month, datetime.now(timezone.utc).date())
     if args.command == "run":
         # Decide which stores this invocation uses before selecting its locks.
         # A first upload during a watch-only run joins the next invocation.
@@ -1553,6 +1650,10 @@ def run(args: argparse.Namespace) -> int:
         )
         lock = OperationLock(config, label.replace(" ", "-"))
         if not lock.acquire():
+            if getattr(args, "if_due", False):
+                # The start is not recorded, so the next timer check tries again.
+                LOG.info("scheduled run waits for the next check: %s", RunInProgress(lock.holder))
+                return 0
             print(f"error: {RunInProgress(lock.holder)}", file=sys.stderr)
             # A supervised child distinguishes contention from validation errors
             # so its manager can preserve the original queued wait budget.
@@ -1560,17 +1661,30 @@ def run(args: argparse.Namespace) -> int:
     try:
         if lock is not None and (message := restore_marker.warning(config)):
             raise CVEBeaconError(message)
+        if args.command == "scan" or (args.command == "run" and config.inventory is not None):
+            try:
+                latest = StateStore(config.database_path).recover_scan_attempts()
+            except CVEBeaconError:
+                # Let the normal scan handle missing tables or unavailable storage.
+                LOG.warning("Could not check previous scan attempts")
+            else:
+                if message := scan_clock_warning(latest, datetime.now(timezone.utc)):
+                    print(f"warning: {message}", file=sys.stderr)
         if args.command == "web":
             from .shodan_internetdb import run_lookup
             from .web_assets import client_label
             summary = run_lookup(
                 config, client_label(args.client), actor=args.actor or "cli",
+                account=args.shodan_account, consent_at=args.consent_at,
             )
             print(
                 f"{summary.client}: {summary.status}; {summary.hosts} host(s), "
                 f"{summary.addresses} address(es), {summary.queried} queried, "
                 f"{summary.cached} cached, {summary.errors} error(s)"
             )
+            if summary.message:
+                skipped = max(0, summary.addresses - summary.queried - summary.cached)
+                print(f"{summary.message} {skipped} not queried.")
             if summary.status == "cancelled":
                 return 1
             return 4 if summary.status == "partial" else 0
@@ -1600,7 +1714,6 @@ def run(args: argparse.Namespace) -> int:
                     LOG.error("scheduled run skipped: %s", exc)
                     return 2
                 if not due:
-                    LOG.info("scheduled run not due")
                     return 0
                 LOG.info("scheduled run due")
             return _run_all(config, yes=args.yes)
@@ -1742,6 +1855,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             managed_warnings: list[str] = []
             assets = _load_inventory(config, inventory_config, managed_warnings=managed_warnings)
             print(f"{'partial' if managed_warnings else 'valid'}: {len(assets)} asset(s)")
+            if note := version_note(assets):
+                print(f"Note: {note}")
             if args.identities:
                 for asset in assets:
                     print(f"{asset.asset_id}: {asset.identity_path}" + (" (conflicting identities require review)" if identity_conflict(asset) else ""))
@@ -1888,6 +2003,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 print(f"{channel}: accepted by remote service")
         return 0
     if args.command == "doctor":
+        from .backup import space_forecast
         from .update_state import migrate
         migrate(config)
         inventory_config = _inventory_config(config)
@@ -1909,14 +2025,35 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             checks["teams_secret"] = checks["email_secrets"] = "not checked (local state only)"
         if args.live:
             checks["live_sources"] = _live_source_checks(config)
+        checks["space"] = space_forecast(config)
         print(json.dumps(checks, indent=2))
         failed_live = any(value != "ok" for value in checks.get("live_sources", {}).values())
         return 2 if "missing" in checks.values() or failed_live or (managed_warnings and not args.updating) else 0
     if args.command == "source-status": print(json.dumps(_source_status(store), indent=2)); return 0
     if args.command == "schedule":
-        target = args.schedule_target or default_command(
+        action = args.schedule_command
+        if action in {"pause", "resume"}:
+            if args.dry_run and args.platform not in {"auto", scheduling.platform.system().casefold()}:
+                print(f"would {action} the {args.platform} schedule for {config.config_path}")
+                return 0
+            timer = _schedule_timer(args)
+            if not args.dry_run and not args.yes and input(
+                f"{action.title()} the CVEBeacon schedule? [y/N] "
+            ).strip().casefold() not in {"y", "yes"}:
+                print("cancelled")
+                return 1
+            try:
+                changed = scheduling.set_paused(config, action == "pause", timer=bool(timer), system=args.platform,
+                                                run=subprocess.run, dry_run=args.dry_run)
+            except OSError as exc:
+                raise SchedulingError("cannot access the scheduler. Check the account and permissions") from exc
+            state = "paused" if action == "pause" else "active"
+            print(f"already {state}" if not changed else f"would {action}" if args.dry_run else action + "d")
+            return 0
+        default = default_command(
             inventory=config.effective_inventory is not None, watch=config.watch.enabled
         )
+        target = args.schedule_target or default
         if target in {"watch", "both"} and not config.watch.enabled:
             raise CVEBeaconError("watch mode is disabled; set [watch] enabled = true")
         if config.effective_inventory is None and (target == "scan" or (
@@ -1933,9 +2070,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 raise CVEBeaconError(
                     "--password-stdin requires --times or --every"
                 )
-        if args.times is not None:
-            plan = make_plan(config.config_path, times=args.times, command=target, system=args.platform, allow_incompatible=args.dry_run, run_logged_out=args.run_logged_out, account=args.account)
-        else:
+        every = None
+        if args.times is None:
             if args.every is None:
                 selected = input("Interval in hours [2/4/6/12/24, default 4]: ").strip() or "4"
             else:
@@ -1946,16 +2082,48 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 every = int(selected)
             except ValueError as exc:
                 raise CVEBeaconError("schedule interval must look like 4 or 4h") from exc
-            plan = make_plan(config.config_path, every, command=target, system=args.platform, allow_incompatible=args.dry_run, run_logged_out=args.run_logged_out, account=args.account)
-        print(describe(plan))
+        timer = _schedule_timer(args)
+        prompt = "Install this schedule?"
+        if timer:
+            if target != default or args.run_logged_out or args.account is not None:
+                raise SchedulingError("the systemd service sets the command and account. Specify only the times or interval")
+            cadence = scheduling.build_timer_schedule(every, times=args.times)
+            print(scheduling._calendar_words(cadence), timer["command"], sep="\n")
+        else:
+            plan = make_plan(config.config_path, every, times=args.times, command=target, system=args.platform,
+                             allow_incompatible=args.dry_run, run_logged_out=args.run_logged_out, account=args.account)
+            print(describe(plan))
+            if args.dry_run and plan.system != scheduling.platform.system().casefold():
+                return 0
+            try:
+                current = status(system=plan.system)
+            except (SchedulingError, OSError):
+                if not args.dry_run:
+                    raise
+                print("The current schedule could not be checked.")
+                return 0
+            _, other = scheduling.native_schedule(current, plan.config_path, windows=plan.system == "windows")
+            if other:
+                prompt = f"Replace the schedule that uses {other}?"
+                if args.yes or args.dry_run:
+                    print(f"Installing will replace the schedule that uses {other}.")
         if args.dry_run: return 0
-        if not args.yes and input("Install this schedule? [y/N] ").strip().casefold() not in {"y", "yes"}: print("cancelled"); return 1
+        if not args.yes and input(prompt + " [y/N] ").strip().casefold() not in {"y", "yes"}: print("cancelled"); return 1
+        if timer:
+            scheduling.change_timer_schedule(config.database_path.parent, cadence)
+            print("installed")
+            return 0
         password = None
         try:
             if plan.run_logged_out:
                 password = _read_schedule_password(
                     plan.user_id, from_stdin=args.password_stdin
                 )
+            if plan.system == "linux":
+                plan = replace(plan, expected_cron=current)
+            elif not args.yes and status(system=plan.system) != current:
+                raise SchedulingError("The schedule changed. Review it and try again.")
+            if plan.run_logged_out:
                 install(plan, password=password)
             else:
                 install(plan)

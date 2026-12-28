@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from flask import (
@@ -30,8 +32,10 @@ from .dashboard_jobs import (
     JobManager,
     JobQueueFull,
     full_history_confirmation_required,
+    full_history_state,
 )
 from .errors import CVEBeaconError, ConfigurationError, SchedulingError
+from .identity import validate_client_name
 from .locking import OperationLock, RunInProgress
 from .launching import command_prefix
 
@@ -137,6 +141,32 @@ def _bounded_schedule_runner(runner):
 
 
 def _schedule_snapshot(config: AppConfig) -> dict:
+    snapshot = _scheduler_probe(config)
+    timer = snapshot["timer_status"]
+    if not timer:
+        return snapshot
+    unreadable = False
+    if (snapshot["timer_control"] or {}).get("uses_saved_schedule"):
+        try:
+            saved = scheduling.load_timer_schedule(config.database_path.parent)
+        except (CVEBeaconError, OSError):
+            saved = None
+            unreadable = True
+            snapshot = dict(snapshot, summary="Unknown", scan_state="unknown")
+        if saved and saved.paused_at:
+            snapshot = dict(snapshot, summary="Paused", scan_state="paused", paused_at=saved.paused_at)
+    cron = snapshot.get("cron_state")
+    notice = scheduling.cron_notice(cron, timer["state"], snapshot.get("paused_at"), unreadable=unreadable)
+    if notice:
+        snapshot = dict(snapshot, timer_status=dict(timer, cron_notice=notice))
+        if cron == "unknown":
+            return dict(snapshot, summary="Unknown", scan_state="unknown")
+        state = "scan" if "scan" in (snapshot["scan_state"], cron) else "watch"
+        return dict(snapshot, summary="Scheduled automatically", scan_state=state)
+    return snapshot
+
+
+def _scheduler_probe(config: AppConfig) -> dict:
     """Cache mapped scheduler labels only; never retain scheduler output."""
     app = current_app
     guard = app.extensions.setdefault("operations_schedule_guard", threading.Lock())
@@ -147,16 +177,19 @@ def _schedule_snapshot(config: AppConfig) -> dict:
         if cache and cache[0] is runner and cache[1] == platform and time.monotonic() < cache[2]:
             return cache[3]
         bounded_run = _bounded_schedule_runner(runner)
-        managed = False
+        managed = update_policy = False
         timer_units = None
         timer_status = None
         timer_control = None
+        cron_state = None
         if platform == "linux":
             managed, timer_units = _update_timer_units()
+            update_policy = managed
             timer_control = scheduling.systemd_timer_control_status(
                 *REFERENCE_UPDATE_UNITS, config.config_path, run=bounded_run
             )
             timer_control.pop("enable_command", None)
+            timer_control.pop("command", None)
             if timer_control["matches"]:
                 managed, timer_units = True, REFERENCE_UPDATE_UNITS
         if managed:
@@ -165,10 +198,16 @@ def _schedule_snapshot(config: AppConfig) -> dict:
                 timer_status = scheduling.systemd_timer_status(
                     *timer_units, config.config_path, run=bounded_run
                 )
+            if timer_control["matches"] and scheduling.timer_leaves_schedule_to_cron(timer_status):
+                managed = False
+                timer_status = timer_control = None
+            elif timer_control["matches"]:
+                cron_state, _ = scheduling.timer_cron(config.config_path, bounded_run)
+        if managed:
             if timer_status["state"] == "On":
                 scan_state = timer_status["scan_state"]
             elif timer_status["state"] == "Off":
-                scan_state = "none"
+                scan_state = "unknown" if cron_state == "unknown" else "none"
             else:
                 scan_state = "unknown"
             summary = (
@@ -191,9 +230,11 @@ def _schedule_snapshot(config: AppConfig) -> dict:
             except (CVEBeaconError, OSError, subprocess.SubprocessError):
                 summary, scan_state = "Unknown", "unknown"
         result = {
-            "summary": summary,
+            "summary": "Paused" if scan_state == "paused" else summary,
             "scan_state": scan_state,
             "timer_managed": managed,
+            "cron_state": cron_state,
+            "update_policy": update_policy,
             "timer_status": timer_status,
             "timer_control": timer_control,
         }
@@ -217,7 +258,7 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
                          if not record["dashboard"] or record["state"] != "active"]
     except CVEBeaconError:
         external_runs = [{"state": "unavailable", "dashboard": False, "elapsed": None}]
-    schedule, schedule_state = _schedule_overview(config)
+    schedule = _schedule_snapshot(config)
     channels = tuple(
         channel.name for channel in config.watch.channels if channel.enabled
     )
@@ -232,11 +273,12 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
         "active": active,
         "last_failures": last_failures,
         "external_runs": external_runs,
-        "schedule_summary": schedule,
-        "schedule_state": schedule_state,
+        "cron_notice": (schedule["timer_status"] or {}).get("cron_notice"),
+        "schedule_state": schedule["scan_state"],
         "queue_details": queue_details,
-        "full_history": full_history_confirmation_required(config),
+        "full_history": full_history_state(config),
         "channels": channels,
+        "jira_channels": {item.name for item in config.watch.channels if item.type == "jira"},
         "watch_enabled": config.watch.enabled,
         "has_inventory": config.effective_inventory is not None,
         "operation_labels": {
@@ -248,11 +290,20 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
     }
 
 
+def _scan_client(values) -> str | None:
+    names = values.getlist("client")
+    try:
+        return validate_client_name(names[0]) if len(names) == 1 and names[0].strip() else None
+    except ValueError:
+        return None
+
+
 def _scan_since(config: AppConfig, job):
     """A combined job can fail after its scan has stored findings."""
     if job.operation not in {"scan", "run"} or job.status not in {"succeeded", "failed"}:
         return None
-    scan = latest_recorded_scan(config.database_path)
+    client = _scan_client(request.args) if job.operation == "scan" else None
+    scan = latest_recorded_scan(config.database_path, client)
     try:
         if scan:
             completed = datetime.fromisoformat(scan["completed_at"])
@@ -377,6 +428,14 @@ def _install_block_reason() -> str | None:
     return None
 
 
+def _replacement(config, status_text):
+    _, target = scheduling.native_schedule(
+        status_text, config.config_path, windows=scheduling.platform.system() == "Windows"
+    )
+    if target:
+        return {"target": target, "token": hashlib.sha256(status_text.encode("utf-8", "surrogateescape")).hexdigest()}
+
+
 def _schedule_context(
     config: AppConfig,
     *,
@@ -433,9 +492,20 @@ def _schedule_context(
             timer_enable_command = control_details.get("enable_command")
         except (CVEBeaconError, OSError, subprocess.SubprocessError):
             timer_enable_command = None
+    paused = snapshot.get("scan_state") == "paused" or bool(snapshot.get("paused_at"))
     return {
         "error": error,
         "status_text": status_text,
+        "replacement": _replacement(config, status_text),
+        "cron_hint": scheduling.edited_cron_hint(status_text, config.config_path)
+        if scheduling.platform.system().casefold() == "linux" else None,
+        "update_policy": snapshot.get("update_policy"),
+        "paused": paused,
+        # Pausing a timer that is off would leave a cron schedule running.
+        "can_pause": timer_control_enabled and (paused or snapshot["timer_status"]["state"] != "Off")
+        if snapshot["timer_managed"] else (
+            not status_error and snapshot["scan_state"] in {"scan", "watch", "paused"} and not _install_block_reason()
+        ),
         "status_error": status_error,
         "platform_name": scheduling.platform.system(),
         "fallback_command": fallback_command or _fallback_install_command(config),
@@ -443,6 +513,7 @@ def _schedule_context(
         "timer_managed": snapshot["timer_managed"],
         "timer_status": snapshot["timer_status"],
         "timer_control_enabled": timer_control_enabled,
+        "timer_control_matches": timer_control.get("matches"),
         "timer_calendar_words": timer_control.get(
             "calendar_words", "The current timer schedule is unavailable"
         ),
@@ -618,7 +689,7 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
             return _render_operations(
                 config,
                 error=(
-                    "Full-history initial sync needs explicit confirmation. "
+                    "This sync needs explicit confirmation. "
                     "Review the warning and use the confirmed form."
                 ),
                 status=409,
@@ -634,7 +705,8 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
             return _render_operations(config, error=str(exc), status=409)
         except ConfigurationError as exc:
             return _render_operations(config, error=str(exc), status=400)
-        return redirect(url_for("operations.job_detail", job_id=job.id), code=303)
+        client = _scan_client(request.form) if operation == "scan" else None
+        return redirect(url_for("operations.job_detail", job_id=job.id, client=client), code=303)
 
     @blueprint.post("/retry")
     @requires("retry")
@@ -808,6 +880,12 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
             }, ensure_ascii=False, separators=(",", ":"))
             if plan.run_logged_out and not password:
                 raise ConfigurationError("the Windows account password is required for a logged-out schedule")
+            current = scheduling.status(run=_bounded_schedule_runner(_runner()))
+            replacement = _replacement(config, current)
+            if replacement and _text(request.form, "replace") != replacement["token"]:
+                return _render_schedule(config, error="Review the current schedule and confirm its replacement.", status=409)
+            if plan.system == "linux":
+                plan = replace(plan, expected_cron=current)
             _record("schedule_install_requested", detail)
             if plan.run_logged_out:
                 scheduling.install(plan, password=password, run=_runner())
@@ -815,7 +893,7 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
                 scheduling.install(plan, run=_runner())
             current_app.extensions.pop("operations_schedule_summary", None)
             _record("schedule_installed", detail)
-        except (CVEBeaconError, OSError) as exc:
+        except (CVEBeaconError, OSError, subprocess.SubprocessError) as exc:
             detail = (
                 "Schedule installation or its audit failed; password-bearing diagnostics [redacted]. "
                 "Check schedule status before retrying."
@@ -828,17 +906,29 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
             password = None
         return redirect(url_for("operations.schedule"), code=303)
 
-    @blueprint.post("/schedule/remove")
+    @blueprint.post("/schedule/pause", defaults={"action": "pause"}, endpoint="schedule_pause")
+    @blueprint.post("/schedule/resume", defaults={"action": "resume"}, endpoint="schedule_pause")
+    @blueprint.post("/schedule/remove", endpoint="schedule_remove")
     @requires("manage_schedule")
-    def schedule_remove():
+    def schedule_change(action="remove"):
         require_accounts()
-        if _text(request.form, "confirm", required=True, limit=16) != "remove":
+        if action == "remove" and _text(request.form, "confirm", required=True, limit=16) != "remove":
             abort(400)
         try:
-            _record("schedule_remove_requested")
-            removed = scheduling.remove(run=_runner())
+            _record(f"schedule_{action}_requested")
+            if action == "remove":
+                changed = scheduling.remove(run=_runner())
+            else:
+                current_app.extensions.pop("operations_schedule_summary", None)
+                snapshot = _schedule_snapshot(config)
+                timer = snapshot["timer_managed"]
+                if timer and not snapshot["timer_control"]["enabled"]:
+                    raise SchedulingError("Ask an administrator to stop or start the timer.")
+                if not timer and (reason := _install_block_reason()):
+                    raise SchedulingError(reason)
+                changed = scheduling.set_paused(config, action == "pause", timer=timer, run=_runner())
             current_app.extensions.pop("operations_schedule_summary", None)
-            _record("schedule_removed" if removed else "schedule_remove_skipped")
+            _record(f"schedule_{action}d" if changed else f"schedule_{action}_skipped")
         except (CVEBeaconError, OSError) as exc:
             return _render_schedule(config, error=str(exc), status=400)
         return redirect(url_for("operations.schedule"), code=303)

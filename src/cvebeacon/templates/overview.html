@@ -18,22 +18,62 @@
 {% block content %}
 {% set change_labels = {'new': 'New finding', 'changed': 'Finding changed'} %}
 {{ page_header('Home', primary_url=url_for('watch.client_progress'), primary_label='Client progress') }}
-{% if not inventory_configured %}
-{{ inventory_notice() }}
-{% elif home.scan_error %}
-{% call callout('warning') %}<p>Scan data could not be checked. Inventory counts are not known.</p>{% endcall %}
-{% elif not data.latest and not data.attempt and not data.inventory_incomplete %}
-{% call callout('info', 'No scan results recorded') %}<p>Coverage is unknown. <a href="{{ url_for('operations.index') }}">{{ 'Run a scan' if accounts and 'run' in permissions else 'View operations' }}</a>.</p>{% endcall %}
-{% else %}
+{% set timer = setup.timer %}
 {% set attempt = data.attempt or data.latest %}
 {% set same_minute = data.successful and attempt and data.successful.run_id != attempt.run_id
     and watch_stamp(data.successful.completed_at) == watch_stamp(attempt.started_at) %}
-{% call callout('warning' if data.stale or data.failed or data.inventory_incomplete else 'info') %}
-<p><strong>Last successful full scan</strong> {% if data.successful %}{{ watch_stamp(data.successful.completed_at, seconds=same_minute) }} ({{ home.success_age ~ ' old' if home.success_age else 'age not known' }}){% else %}None recorded{% endif %}
-{% if attempt %} · <a href="#scan-activity">Latest attempt</a> {{ run_labels.get(attempt.status, 'Not known') }} · {{ watch_stamp(attempt.started_at, seconds=same_minute) }}{% endif %}</p>
+{% if not inventory_configured %}{{ inventory_notice() }}{% endif %}
+{% if inventory_configured or setup.sync_at or home.failure or timer or clock_warning %}
+{% set warning = clock_warning or data.failed or data.inventory_incomplete or home.scan_error or (data.latest and data.stale)
+    or setup.sync_failures or home.failure or (timer and (timer.cron_notice or timer.overdue or timer.failed or timer.clock_error)) %}
+{% call callout('warning' if warning else 'info') %}
+{% if clock_warning %}<div class="home-run">{{ clock_warning }}</div>{% endif %}
+{% if inventory_configured %}
+{% if home.scan_error %}
+<p>Scan data could not be checked. Inventory counts are not known.</p>
+{% elif not attempt and not data.inventory_incomplete %}
+<p><strong>No scan results recorded</strong> · Coverage is unknown. {% if nav_can.view %}<a href="{{ url_for('operations.index') }}">{{ 'Run a scan' if can('run') else 'View operations' }}</a>.{% endif %}</p>
+{% else %}
+<div class="home-run"><strong>Last successful full scan</strong> {% if data.successful %}{{ watch_stamp(data.successful.completed_at, seconds=same_minute) }} ({{ home.success_age ~ ' old' if home.success_age else 'age not known' }}){% else %}None recorded{% endif %}</div>
+{% if attempt %}
+{% set incomplete = data.latest and data.latest.status == 'failed' and data.latest.run_id == attempt.run_id %}
+<div class="home-run">{% if nav_can.view %}<a href="{{ url_for('sources' if incomplete else 'operations.index') }}">Latest attempt</a>{% else %}Latest attempt{% endif %} {{ 'Interrupted' if interrupted else run_labels.get(attempt.status, 'Not known') }} · {{ watch_stamp(attempt.started_at, seconds=same_minute) }}
+{% if interrupted %} · Detected {{ watch_stamp(attempt.completed_at) }}. {{ 'Scan saved.' if attempt.run_id else 'No scan result was saved.' }}
+{% elif incomplete %} · Scan coverage was incomplete.
+{% elif attempt.status == 'failed' and not attempt.run_id %} · No scan result was saved.
+{% elif attempt.status == 'failed' %} · Scan saved. A later step failed.{% endif %}</div>
+{% endif %}
 {% if data.inventory_incomplete or data.failed or (data.latest and data.stale) %}
-<p>{% if data.inventory_incomplete %}Inventory unavailable. An inventory source could not be read. {% for warning in data.inventory_warnings %}{{ warning }} {% endfor %}{% endif %}
-{{ scan_warning(data) }}{% if data.latest and home.inventory_state == 'uncertain' %}The numbers below come from the last stored result and may be incomplete.{% else %}Current coverage is not known.{% endif %}</p>
+<div class="home-run">{% if data.inventory_incomplete %}Inventory unavailable. An inventory source could not be read. {% for warning in data.inventory_warnings %}{{ warning }} {% endfor %}{% endif %}
+{{ scan_warning(data, show_failure=false, show_stale=not clock_warning) }}{% if data.latest and home.inventory_state == 'uncertain' %}The numbers below come from the last stored result and may be incomplete.{% else %}Current coverage is not known.{% endif %}</div>
+{% endif %}
+{% endif %}
+{% endif %}
+{% if setup.sync_at %}
+<div class="home-run"><strong>Last Watch sync</strong> {{ 'Result unknown' if setup.sync_failures is none else 'Failed' if setup.sync_failures else 'Finished' }} · {{ watch_stamp(setup.sync_at) }}
+{% if setup.sync_failures %} · Could not update {{ setup.sync_failures|join(', ')|replace('_', ' ')|upper }}.
+{% if setup.sync_updated %}Updated {{ setup.sync_updated|join(', ')|replace('_', ' ')|upper }}.{% endif %}
+<a href="{{ url_for('watch.overview') }}">Check sources</a>{% endif %}</div>
+{% endif %}
+{% if home.failure %}
+{% set stamp, kind, state = home.failure %}
+<div class="home-run"><strong>Last delivery failure</strong> {{ kind }} {{ 'retries stopped' if state == 'given_up' else 'alert not sent' }} · {{ watch_stamp(stamp) }}
+{% if kind == 'Watch' %} · <a href="{{ url_for('watch.events', state=state) }}">Check alerts</a>{% elif nav_can.view %} · <a href="{{ url_for('operations.index') }}">Check operations</a>{% endif %}</div>
+{% endif %}
+{% if timer and timer.cron_notice %}<div class="home-run"><strong>{{ timer.cron_notice }}</strong></div>{% endif %}
+{% if timer and timer.paused %}
+<div class="home-run"><strong>Schedule is paused</strong>{% if timer.since %} since {{ timer.since }}{% endif %} · {% if nav_can.schedule %}<a href="{{ url_for('operations.schedule') }}">Open Schedule</a>{% else %}Ask an administrator to resume it.{% endif %}</div>
+{% elif timer and (timer.start or timer.last_trigger) %}
+{% if timer.clock_error %}<div class="home-run"><strong>{{ 'Timer runs' if timer.cron_notice else 'Scheduled runs' }} are skipped.</strong> The server clock is more than five minutes behind the schedule history. Check the server time. If it is correct, save the schedule again.</div>{% endif %}
+<div class="home-run">{% if timer.running %}<strong>A run is in progress</strong>
+{% elif timer.overdue and timer.cron_notice %}<strong>No run started by the timer since {{ timer.overdue }}</strong>
+{% elif timer.overdue %}<strong>No scheduled {{ 'scan' if inventory_configured else 'run' }}{{ ' recorded' if timer.start == 'Never' }} since {{ timer.overdue }}</strong>
+{% elif timer.start %}<strong>Last scheduled start</strong> {{ timer.start }}
+{% else %}<strong>Last timer start</strong> {{ timer.last_trigger }} (server time){% endif %}
+{% if not timer.start or timer.failed %}</div>
+<div class="home-run"><strong>Last timer {{ 'check' if timer.start else 'run' }}</strong> {{ timer.last_result }} · {{ timer.last_run }} (server time){% endif %}
+{% if timer.overdue or timer.failed %}{% if nav_can.schedule %} · <a href="{{ url_for('operations.schedule') }}">Check schedule</a>{% else %} · Ask an administrator to check the schedule.{% endif %}{% endif %}</div>
+<div class="home-run"><strong>{{ 'Next timer run' if timer.cron_notice else 'Next scheduled run' }}</strong> {{ timer.next_run }}{% if not timer.start %} (server time){% endif %}</div>
 {% endif %}
 {% endcall %}
 {% endif %}
@@ -42,7 +82,7 @@
 {% set next = setup.items|selectattr('state','in',['todo','attention'])|first %}
 <p class="summary-line">Next step · {{ next.title }} · <a href="#getting-started">View setup checklist</a></p>
 {% endif %}
-{% if data.dismissed %}<p>Totals include <a href="{{ url_for('findings', work='dismissed', current='yes') }}">{{ data.dismissed }} dismissed finding{{ '' if data.dismissed == 1 else 's' }}</a>. <a href="{{ url_for('findings', work='open') }}">Open work</a> hides them.</p>{% endif %}
+{% if data.dismissed %}<p>Totals include <a href="{{ url_for('findings', work='dismissed', current='yes') }}">{{ data.dismissed }} dismissed finding{{ '' if data.dismissed == 1 else 's' }}</a>. <a href="{{ url_for('findings', work='open', current='yes') }}">Open work</a> hides them.</p>{% endif %}
 {% if data.ended %}<p><a href="{{ url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
 <div class="home-kpis" id="home-kpis">
 {% if inventory_configured and data.latest %}<p class="summary-line">One finding per asset and advisory. Includes findings from earlier scans.</p>{% endif %}
@@ -65,10 +105,40 @@
 {% for item in home.secondary %}<{% if item.filter %}a class="home-secondary-item" href="{{ url_for('findings', current='yes', **{item.filter: 'yes'}) }}"{% else %}div class="home-secondary-item"{% endif %}><strong class="home-secondary-value">{{ item.value }}</strong><span class="home-secondary-label">{{ item.title }}</span><span class="home-secondary-help">{{ item.help }}</span></{{ 'a' if item.filter else 'div' }}>{% endfor %}
 </section>
 {% endif %}
+{% macro recent_note(part, label) %}
+{% if data.recent_counts and data.recent_counts.get(part) %}
+{% set sample, total = data.recent_counts[part] %}
+<p class="muted">Up to 20 lines from {% if sample < total %}the latest {{ sample }} of {% endif %}{{ total }} {{ label }}.</p>
+{% endif %}
+{% endmacro %}
 {% if data.latest or home.scan_error or data.events %}
 {% set event_times = scan_stamps(data.events|unique(attribute='run_id')|map(attribute='occurred_at')) %}
 {% set changes_title %}<a href="{{ url_for('history') }}">Recent changes</a>{% endset %}
-{% call card(changes_title, 'Newest scan first, then highest risk. Select a change for details.') %}{% if home.scan_error %}<p>Could not check.</p>{% else %}<ul class="break">{% for row in data.events %}<li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}</a> · {{ row.client or 'No client' }}{% if row.exploited %} · {{ kev_badge('CISA / EU' ~ (' / VulnCheck' if data.vulncheck_on else '') ~ (' / Shodan CVEDB' if data.cvedb_on else '') ~ ' KEV') }}{% endif %}{% endif %} · {{ event_times[row.occurred_at] }}</li>{% else %}<li>No changes recorded.</li>{% endfor %}</ul>{% endif %}{% endcall %}
+{% macro change(row, grouped=false) -%}
+<a href="{{ url_for('event', event_id=row.event_id) }}">{% if grouped %}{{ row.asset_id }} · {{ row.client or 'No client' }}{% else %}{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}{% endif %}</a>{% if not grouped %} · {{ row.client or 'No client' }}{% endif %}
+{% if row.exploited %} · {{ kev_badge('CISA / EU' ~ (' / VulnCheck' if data.vulncheck_on else '') ~ (' / Shodan CVEDB' if data.cvedb_on else '') ~ ' KEV') }}{% endif %}
+{%- endmacro %}
+{% call card(changes_title, 'Newest scan first, then highest risk. Open a group to see individual changes.') %}
+{% if home.scan_error %}<p>Could not check.</p>{% else %}
+{{ recent_note('events', 'changes') }}
+<ul class="break home-changes">
+{% for row in data.events %}
+  {% if row.changes %}
+  <li class="home-change-group">
+    <details>
+      <summary>{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.cve_id }} · <span class="nowrap">{{ row.changes|length }} shown</span>{% if row.exploited %} {{ kev_badge() }}{% endif %}</summary>
+      <ul>{% for item in row.changes %}<li>{{ change(item, grouped=true) }}</li>{% endfor %}</ul>
+    </details>
+    <a href="{{ url_for('findings', current='yes', exact_advisory=row.cve_id) }}" aria-label="Current findings for {{ row.cve_id }}">Current findings</a>
+    <span class="muted">{{ event_times[row.occurred_at] }}</span>
+  </li>
+  {% else %}
+  <li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}{{ change(row) }}{% endif %} · {{ event_times[row.occurred_at] }}</li>
+  {% endif %}
+{% else %}<li>No changes recorded.</li>{% endfor %}
+</ul>
+{% endif %}
+{% endcall %}
 {% endif %}
 {% if inventory_configured or data.delivery_counts or home.watch_enabled or data.deliveries %}
 {% call card('Notification delivery', 'Accepted by the service does not confirm that a person received it.') %}
@@ -82,9 +152,9 @@
 {% endif %}
 {% if data.deliveries %}
 <h3 id="recent-deliveries">Recent scan deliveries</h3>
+{{ recent_note('deliveries', 'deliveries') }}
 <p class="help">Totals count individual findings. A recent row can group several findings.</p>
-{% call table_wrap('Recent notification deliveries') %}
-<table class="table-dense review-table" role="table">
+{% call table_wrap('Recent notification deliveries', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row">{% for label in ['Updated','Asset / advisory','Channel','State','Attempts'] %}<th role="columnheader" scope="col">{{ label }}</th>{% endfor %}</tr></thead>
 <tbody role="rowgroup">{% for row in data.deliveries %}<tr role="row">
 <td role="cell" data-label="Updated">{{ watch_stamp(row.updated_at) }}</td>
@@ -92,7 +162,7 @@
 <td role="cell" data-label="Channel">{{ row.channel }}</td>
 <td role="cell" data-label="State">{{ delivery_label(row.state) }}</td>
 <td role="cell" data-label="Attempts">{{ row.attempts }}</td>
-</tr>{% endfor %}</tbody></table>
+</tr>{% endfor %}</tbody>
 {% endcall %}
 {% endif %}
 {% endcall %}
@@ -106,12 +176,6 @@
 {{ weekly_coverage_line(home.coverage_chart) }}
 {% endcall %}
 </div>
-{% endif %}
-{% if data.latest or data.attempt %}
-{% call card('Scan activity', id='scan-activity') %}
-{% if data.latest %}<p>Latest stored scan result: {{ run_labels.get(data.latest.status, 'Not known') }} · {{ watch_stamp(data.latest.completed_at) }}</p>{% endif %}
-{% if data.attempt %}<p>{% if data.attempt.completed_at %}Attempt ended {{ watch_stamp(data.attempt.completed_at) }} · {% endif %}<a href="{{ url_for('operations.index') }}">View operations</a></p>{% else %}<p>No separate attempt details were recorded.</p>{% endif %}
-{% endcall %}
 {% endif %}
 {% if data.latest %}
 {% call card('Source observations', 'What each data source reported when it was last checked.') %}{{ health_summary_table(data.health) }}{% endcall %}

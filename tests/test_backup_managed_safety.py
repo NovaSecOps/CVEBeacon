@@ -562,14 +562,20 @@ def test_prune_zero_keep_min_protects_nothing_extra(tmp_path):
     assert backup.list_backups(config) == []
 
 
-def test_database_discovery_ignores_managed_entries_and_limits(tmp_path):
+def test_database_discovery_ignores_managed_entries_and_limits(tmp_path, monkeypatch):
     config = write_config(tmp_path, inventory=False)
     seed(config)
     private_directory(config.inventory_directory, owner_only=True)
     bulk = config.inventory_directory / "bulk-files"
     bulk.mkdir()
-    for index in range(20001):
+    assert backup.MAX_ENTRIES == 20_000
+    monkeypatch.setattr(backup, "MAX_ENTRIES", 64)
+    monkeypatch.setattr(backup_managed, "MAX_ENTRIES", 64)
+    for index in range(backup.MAX_ENTRIES + 1):
         (bulk / f"f{index:05d}").write_bytes(b"")
+    # Scanning the same files directly would exceed the discovery budget.
+    with pytest.raises(backup.BackupError, match="entry limit"):
+        backup._sqlite_files(bulk, tmp_path / "backups")
     created = backup.create(config)
     assert created.valid and created.managed == "included"
     assert created.databases == 2
@@ -585,12 +591,14 @@ def test_database_discovery_ignores_managed_entries_and_limits(tmp_path):
     assert safety.valid
 
 
-def test_entry_limit_inside_managed_folder_still_saves_database_and_safety(tmp_path):
+def test_entry_limit_inside_managed_folder_still_saves_database_and_safety(tmp_path, monkeypatch):
     config = write_config(tmp_path, inventory=False)
     seed(config)
     directory = config.inventory_directory
     private_directory(directory, owner_only=True)
-    for index in range(20001):
+    assert backup_managed.MAX_ENTRIES == 20_000
+    monkeypatch.setattr(backup_managed, "MAX_ENTRIES", 64)
+    for index in range(backup_managed.MAX_ENTRIES + 1):
         os.close(private_file(directory / f"{index:064x}.json", create=True, exclusive=True))
     created = backup.create(config, include_managed=False)
     assert created.valid and created.managed == "not included"

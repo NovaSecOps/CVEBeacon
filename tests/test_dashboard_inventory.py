@@ -19,13 +19,13 @@ from cvebeacon.private_storage import private_directory, private_file
 from cvebeacon.web_assets import client_key
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_dashboard_watch import PASSWORD, csrf, login
-from watch_support import write_config
+from watch_support import dashboard_users, write_config
 
 
 @pytest.fixture
 def deployment(tmp_path):
     config = write_config(tmp_path, inventory=False)
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     admin = users.authenticate("admin", PASSWORD)
     users.save_role("inventory", {"view", "manage_inventory"}, authorization=admin)
@@ -558,7 +558,7 @@ def test_corrupt_version_gives_recovery_guidance(deployment):
     assert "private-corrupt-version" not in response.text
 
 
-@pytest.mark.parametrize("installed", ("watch", "none", "both"))
+@pytest.mark.parametrize("installed", ("watch", "none", "both", "paused"))
 def test_client_page_explains_the_installed_schedule(deployment, monkeypatch, installed):
     from types import SimpleNamespace
     from cvebeacon import scheduling
@@ -568,10 +568,12 @@ def test_client_page_explains_the_installed_schedule(deployment, monkeypatch, in
     if installed == "none":
         output = b""
     else:
-        plan = scheduling.make_plan(config.config_path, 4, system="linux", command=installed)
+        plan = scheduling.make_plan(config.config_path, 4, system="linux",
+                                    command="both" if installed == "paused" else installed)
         expected = ["watch", "run"] if installed == "watch" else ["run"]
         assert plan.command[-len(expected):] == expected
-        lines = [scheduling.CRON_BEGIN, *scheduling._cron_lines(plan), scheduling.CRON_END]
+        prefix = scheduling.CRON_PAUSED if installed == "paused" else ""
+        lines = [scheduling.CRON_BEGIN, *(prefix + job for job in scheduling._cron_lines(plan)), scheduling.CRON_END]
         output = "\n".join(lines).encode()
 
     def fake_scheduler(argv, **kwargs):
@@ -587,7 +589,9 @@ def test_client_page_explains_the_installed_schedule(deployment, monkeypatch, in
     if installed == "both":
         assert "Your next scheduled scan will include this inventory." in page.text
     else:
-        assert "runs watch jobs only" in page.text if installed == "watch" else "no installed native schedule" in page.text
+        expected = {"watch": "runs watch jobs only", "none": "no installed native schedule",
+                    "paused": "The schedule is paused."}
+        assert expected[installed] in page.text
         # Only link to the schedule for users who may open it.
         assert 'href="/operations/schedule">Schedule</a>' not in page.text
         assert "Ask an administrator to change the schedule." in page.text
@@ -795,6 +799,15 @@ def unassigned_upload(browser, data=CSV):
     preview = general_upload(browser, data)
     assert 'value="unassigned"' in preview.text
     return general_submit(browser, preview, action="unassigned")
+
+
+def test_upload_explains_client_and_spreadsheet_choices_before_preview(deployment):
+    _, _, _, browser = deployment
+    page = browser.get("/inventory/add").text
+    assert "leave No client selected and match the Client column" in page
+    assert "Choosing a client here assigns every row to that client" in page
+    assert "first sheet" in page and "first row" in page
+    assert "4.x" in page and "latest" in page and "blank" in page
 
 
 def test_inventory_navigation_empty_state_and_no_client_upload(deployment):
@@ -1667,3 +1680,12 @@ def test_general_paste_edit_keeps_target_and_invalidates_preview(deployment):
     assert data in html.unescape(edit.text) and 'value="New client"' in edit.text
     assert 'value="json" selected' in edit.text
     assert general_submit(browser, preview, review=False).status_code == 409
+
+
+def test_inventory_distinguishes_saved_web_results_when_inclusion_is_off(tmp_path):
+    from test_web_inventory import snapshot
+
+    config = write_config(tmp_path, inventory=False)
+    snapshot(config.database_path.parent / "web-inventory")
+    text = create_app(config).test_client().get("/inventory").text
+    assert "Saved web results · automatic inclusion off" in text

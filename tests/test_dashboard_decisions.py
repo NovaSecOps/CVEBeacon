@@ -20,9 +20,11 @@ import pytest
 from cvebeacon import backup, cli, dashboard, dashboard_setup, tech_report
 from cvebeacon.models import Applicability as A, HealthStatus, utc_now
 from cvebeacon.notifications import alert_items, render_text
+from cvebeacon.private_storage import private_directory
 from cvebeacon.reporting import write_json, write_xlsx
 from cvebeacon.state import StateStore
 from cvebeacon.stix import export_stix
+from cvebeacon.web_assets import client_key
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_dashboard import dump, post, result, setup
@@ -209,7 +211,7 @@ def test_local_and_shared_cannot_decide(setup, shared, monkeypatch):
     assert "named account" in client.get("/findings").text
     assert "Cannot dismiss" not in detail(client).text
     store.record_scan([observation(cisa_kev=True)])
-    assert "Cannot dismiss. A KEV listing (CISA, EU, VulnCheck or Shodan CVEDB) or reported ransomware use prevents dismissal." in detail(client).text
+    assert "Cannot dismiss. Listed in CISA KEV." in detail(client).text
     with client.session_transaction() as session:
         token = session["csrf"]
     assert client.post(URL, data={"csrf": token}).status_code == 403
@@ -299,7 +301,7 @@ def test_decision_and_filters_use_the_same_full_finding(ready, old, new, query):
     ("version", "identity"), ("client", "identity"),
     ("system", "identity"), ("stale", "confirmed"),
     ("rejected", "rejected"),
-    ("conflicts", "disagree"), ("cisa_kev", "KEV listing"), ("eu_kev", "KEV listing"),
+    ("conflicts", "disagree"), ("cisa_kev", "Listed in CISA KEV."), ("eu_kev", "Listed in EU KEV."),
     ("score", "higher"), ("inventory", "inventory"), ("unreadable", "unavailable"),
 ])
 def test_open_and_return(ready, case, why):
@@ -607,7 +609,7 @@ def test_exact_work_list_totals_and_coverage(ready):
     dismiss(client)
     home = client.get("/").text
     assert _summary_values(home)["Affected findings"] == "2"
-    assert 'href="/findings?work=open"' in home and "1 dismissed finding" in home
+    assert 'href="/findings?work=open&amp;current=yes"' in home and "1 dismissed finding" in home
     query = "work=open&current=yes&client=Example&exact_asset=a&exact_advisory=" + CVE
     page = client.get("/findings?" + query).text
     assert "1 dismissed hidden" in page and "0 matching findings" in page
@@ -804,6 +806,8 @@ def test_home_dismissal_count_and_link_follow_current_exposures(ready):
     assert _summary_values(home)["Affected findings"] == "1"
     link = re.search(r'href="([^"]+)">1 dismissed finding</a>', home)
     assert link and "1 matching finding" in client.get(unescape(link[1])).text
+    open_link = re.search(r'href="([^"]+)">Open work</a>', home)
+    assert open_link and "current=yes" in open_link[1] and "work=open" in open_link[1]
     assert "2 matching findings" in client.get("/findings?work=dismissed").text
     store.record_scan([value, other])
     assert "2 dismissed findings" in client.get("/").text
@@ -1681,10 +1685,33 @@ def run_scan(config, monkeypatch, *results):
     return cli._run_scan(config)
 
 
+def test_only_new_signals_explain_a_dismissal_change():
+    from cvebeacon.finding_decisions import end_reason
+
+    previous = observation(cisa_kev=True).findings[0].to_dict()
+    fresh = observation(cisa_kev=True, eu_kev=True, vulncheck_ransomware=True).findings[0].to_dict()
+    assert end_reason(fresh, previous=previous) == "Listed in EU KEV. Ransomware use reported by VulnCheck."
+    assert end_reason(fresh, previous=fresh) == ""
+
+
+def test_stored_dismissal_reason_is_not_inferred_from_current_listing(ready):
+    _, store, _, client = ready
+    dismiss(client)
+    store.record_scan([observation(cisa_kev=True)])
+    saved = "A KEV listing (CISA, EU, VulnCheck or Shodan CVEDB) or reported ransomware use prevents dismissal."
+    with store.transaction() as db:
+        db.execute("UPDATE review_changes SET detail=? WHERE asset_id='a' AND advisory=?", (saved, CVE))
+    page = detail(client).text
+    assert f" · {saved}" in page and "Cannot dismiss. Listed in CISA KEV." in page
+    with store.reading() as db:
+        assert db.execute("SELECT detail FROM review_changes WHERE asset_id='a' AND advisory=?", (CVE,)).fetchone()[0] == saved
+
+
 @pytest.mark.parametrize("field,reason", [
-    ("cisa_kev", "KEV listing"), ("eu_kev", "KEV listing"), ("vulncheck_kev", "KEV listing"),
-    ("vulncheck_ransomware", "reported ransomware use"), ("shodan_cvedb_kev", "KEV listing"),
-    ("shodan_cvedb_ransomware", "reported ransomware use"), ("rejected", "rejected"),
+    ("cisa_kev", "Listed in CISA KEV."), ("eu_kev", "Listed in EU KEV."),
+    ("vulncheck_kev", "Listed in VulnCheck KEV."), ("shodan_cvedb_kev", "Listed in Shodan CVEDB KEV."),
+    ("vulncheck_ransomware", "Ransomware use reported by VulnCheck."),
+    ("shodan_cvedb_ransomware", "Ransomware use reported by Shodan CVEDB."), ("rejected", "rejected"),
     ("higher", "higher"), ("first", "first"), ("affected", "affected"),
     ("needs_review", "review"), ("conflicts", "disagree"),
 ])
@@ -1715,6 +1742,7 @@ def test_scan_ends_dismissal_without_account_writes(ready, monkeypatch, field, r
         end = db.execute("""SELECT completed_at,detail FROM review_changes JOIN runs USING(run_id)
                             WHERE asset_id='a' AND advisory=?""", (CVE,)).fetchone()
         stamp = datetime.fromisoformat(end[0]).strftime("%Y-%m-%d %H:%M UTC")
+        assert reason in end[1]
         assert f"Dismissal ended · {stamp} · {end[1]}" in page
     assert run_scan(config, monkeypatch, value) == 0
     assert "ended in the last scan" not in client.get("/").text
@@ -1826,14 +1854,19 @@ def test_invalid_identifiers(ready, field, value):
     assert "1 dismissed" not in client.get("/").text
 
 
-def test_exposure_links_clear_only_work(ready):
+def test_exposure_counts_clear_work_but_list_switches_keep_it(ready):
     _, _, _, client = ready
     dismiss(client)
     page = client.get("/findings?work=open&q=widget").text
     for target in ("applicability=affected", "applicability=needs_review", "applicability=coverage_unknown",
                    "applicability=not_affected", "cisa=yes"):
         link, = [unescape(h) for h in re.findall(r'href="([^"]+)"', page) if target in h]
-        assert "work=" not in link and "q=widget" in link
+        assert "q=widget" in link
+        if target == "applicability=affected":
+            assert "work=" not in link
+            assert CVE in client.get(link).text
+        else:
+            assert "work=open" in link
 
 
 @pytest.mark.parametrize("case", ["not requested", "future", "two assets"])
@@ -2556,3 +2589,26 @@ def test_partial_source_failure_cannot_conclude_not_affected(ready):
     store.record_scan([replace(partial, findings=(replace(partial.findings[0], applicability=A.NOT_AFFECTED),))])
     store.record_scan([observation()])
     assert active(client)
+
+
+def test_dismissal_reason_for_unreadable_inventory(ready):
+    config, _, _, client = ready
+    dismiss(client)
+    config.inventory.path.unlink()
+    text = client.get("/findings?work=open").text
+    assert "Could not verify the asset in the current inventory." in text
+    assert "Asset identity changed or removed" not in text
+    inventory(config)
+    assert active(client)
+
+
+def test_changed_asset_keeps_its_reason_while_another_inventory_is_unreadable(ready):
+    config, _, _, client = ready
+    dismiss(client)
+    private_directory(config.inventory_directory, owner_only=True)
+    (config.inventory_directory / f"{client_key('Other')}.json").write_bytes(b"not json")
+    assert active(client)
+    inventory(config, version="2")
+    text = client.get("/findings?work=open").text
+    assert "Asset identity changed or removed from inventory." in text
+    assert "Could not verify the asset" not in text

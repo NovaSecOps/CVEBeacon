@@ -31,6 +31,89 @@ def test_epss_appearing_does_not_create_material_event():
     assert material_fingerprint(item) == material_fingerprint(scored)
 
 
+def test_first_epss_during_outage_and_only_new_kev_alerts(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    now = datetime(2026, 11, 3, 12, tzinfo=timezone.utc)
+    health = (SourceHealth("nvd", HealthStatus.FAILED, now, "offline"),
+              SourceHealth("epss", HealthStatus.OK, now, "loaded"),
+              SourceHealth("eu_kev", HealthStatus.OK, now, "loaded"))
+    store.record_scan([QueryResult(item.asset, (item,), ())])
+
+    def scored(day, score):
+        stamp = date(2026, 11, day)
+        details = {"score": score, "percentile": .8, "score_date": stamp.isoformat()}
+        evidence = Evidence("epss", "predictive_enrichment", "test", details=details)
+        return replace(item, evidence=(evidence,), vulnerability=replace(
+            item.vulnerability, epss_score=score, epss_percentile=.8, epss_date=stamp))
+
+    def record(answer, checks=health):
+        return store.record_scan([QueryResult(answer.asset, (answer,), checks)], channels=("email",))[1]
+
+    assert not record(scored(3, .3))
+    saved, = store.latest_findings()
+    assert saved["vulnerability"]["epss_score"] == .3
+    fresh = scored(4, .9)
+    other = replace(fresh.evidence[0], details={**fresh.evidence[0].details, "cve_id": "CVE-2026-4321"})
+    for answer in (item, scored(2, .8), scored(3, .7), replace(fresh, evidence=()),
+                   replace(fresh, evidence=(other,)),
+                   replace(fresh, evidence=scored(3, .3).evidence),
+                   replace(fresh, asset=replace(item.asset, version="2"))):
+        assert not record(answer)
+        assert store.latest_findings() == [saved]
+    assert not record(fresh, health[:1])
+    assert store.latest_findings() == [saved]
+    for status in (HealthStatus.FAILED, HealthStatus.DISABLED, HealthStatus.DEGRADED):
+        assert not record(fresh, (health[0], replace(health[1], status=status)))
+        assert store.latest_findings() == [saved]
+    assert not store.pending_events("email")
+    eu = Evidence("eu_kev", "known_exploitation", "listed", details={"cveId": item.vulnerability.cve_id})
+    assert len(record(replace(fresh, vulnerability=replace(fresh.vulnerability, eu_kev=True),
+                              evidence=(eu, *fresh.evidence)))) == 1
+    event, = store.pending_events("email")
+    current, = store.latest_findings()
+    assert current == json.loads(event["payload_json"])
+    assert current["vulnerability"]["epss_score"] == .9
+    assert current["vulnerability"]["eu_kev"] is True
+    assert len(store.history()) == 2
+
+
+def test_recovery_keeps_newer_product_epss_and_records_the_scan_answer(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    now = datetime(2026, 11, 3, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: now.isoformat())
+
+    def scan(day, score, *, outage=False, target=item):
+        nonlocal now
+        now += timedelta(days=1)
+        stamp = date(2026, 11, day)
+        details = {"score": score, "percentile": score, "score_date": stamp.isoformat()}
+        evidence = Evidence("epss", "predictive_enrichment", "test", details=details)
+        answer = replace(target, evidence=(*target.evidence, evidence), vulnerability=replace(
+            target.vulnerability, epss_score=score, epss_percentile=score, epss_date=stamp))
+        checks = (SourceHealth("nvd", HealthStatus.FAILED if outage else HealthStatus.OK, now, "test"),
+                  SourceHealth("epss", HealthStatus.OK, now, "test"))
+        return store.record_scan([QueryResult(answer.asset, (answer,), checks)])
+
+    scan(3, .2)
+    assert not scan(5, .8, outage=True)[1]
+    recovery, events = scan(4, .1)
+    assert not events
+    saved, = store.latest_findings()
+    vuln = saved["vulnerability"]
+    assert (vuln["epss_date"], vuln["epss_score"], vuln["epss_percentile"]) == ("2026-11-05", .8, .8)
+    proof, = [e for e in saved["evidence"] if e["source"] == "epss"]
+    assert proof["details"] == {"score": .8, "percentile": .8, "score_date": "2026-11-05"}
+    with store.reading() as db:
+        raw, = db.execute("SELECT payload_json FROM scan_finding_details WHERE run_id=?", (recovery,)).fetchone()
+    assert json.loads(raw)["vulnerability"]["epss_date"] == "2026-11-04"
+    assert not scan(6, .05)[1]
+    assert store.latest_findings()[0]["vulnerability"]["epss_score"] == .05
+    scan(4, .1, target=replace(item, asset=replace(item.asset, version="2")))
+    assert store.latest_findings()[0]["vulnerability"]["epss_score"] == .1
+
+
 def test_core_failure_preserves_known_finding_and_no_false_resolution(tmp_path):
     store = StateStore(tmp_path / "s.db"); item = finding()
     store.record_scan([QueryResult(item.asset, (item,), ())])

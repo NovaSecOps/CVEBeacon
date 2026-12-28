@@ -159,11 +159,11 @@ def save_allowlist(path, document):
     replace_bytes(path, (json.dumps(document, ensure_ascii=True, allow_nan=False) + "\n").encode("utf-8"))
 
 
-def replace_bytes(path, data):
+def replace_bytes(path, data, temporary_directory=None):
     # Check an existing destination too; replacement must never hide a linked or public file.
     if path.exists() or path.is_symlink():
         read_bytes(path)
-    temporary = temporary_bytes(path.parent, data)
+    temporary = temporary_bytes(temporary_directory or path.parent, data)
     try:
         replace_file(temporary, path)
         sync_directory(path.parent)

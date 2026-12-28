@@ -36,6 +36,7 @@ for (const fieldset of document.querySelectorAll("fieldset.criteria")) {
         details.appendChild(summary);
         const more = document.createElement("table");
         more.className = "criteria-table";
+        more.setAttribute("aria-label", "More " + table.getAttribute("aria-label").toLowerCase());
         const body = document.createElement("tbody");
         for (const row of unused) {
             body.appendChild(row);

@@ -95,8 +95,7 @@ Unavailable
 
 {% macro site_table(group) %}
 <div class="tech-report-site-table-wrap">
-{% call table_wrap('Technology exposure for ' ~ group['site']) %}
-<table class="tech-report-table tech-report-site-table">
+{% call table_wrap('Technology exposure for ' ~ group['site'], 'tech-report-table tech-report-site-table') %}
   <thead>
     <tr>
       <th scope="col" class="tech-report-name">Technology</th>
@@ -125,7 +124,6 @@ Unavailable
     </tr>
     {% endfor %}
   </tbody>
-</table>
 {% endcall %}
 </div>
 {% endmacro %}
@@ -154,47 +152,45 @@ Unavailable
 {% endmacro %}
 
 {% macro flat_table() %}
-{% call table_wrap('Technology exposure') %}
-<table class="tech-report-table tech-report-flat-table">
-  <thead>
-    <tr>
-      <th scope="col" class="tech-report-site">Site</th>
-      <th scope="col" class="tech-report-name">Technology</th>
-      <th scope="col" class="tech-report-versions">Versions</th>
-      <th scope="col" class="tech-report-confidence-col">Confidence</th>
-      <th scope="col" class="tech-report-status">Status</th>
-      <th scope="col" class="tech-report-window">CVEs in window</th>
-      <th scope="col" class="tech-report-current">Total current CVEs</th>
-      <th scope="col" class="tech-report-severity">Highest severity</th>
-      <th scope="col" class="tech-report-cvss">Max CVSS</th>
-      <th scope="col" class="tech-report-kev">KEV</th>
-      <th scope="col" class="tech-report-exploit">Exploitation</th>
-      <th scope="col" class="tech-report-epss">Max EPSS</th>
-      <th scope="col" class="tech-report-published">Newest published</th>
-      <th scope="col" class="tech-report-found">First found</th>
+{% call table_wrap('Technology exposure', 'tech-report-table tech-report-flat-table compact-table', stacked=true) %}
+  <thead role="rowgroup">
+    <tr role="row">
+      <th scope="col" class="tech-report-site" role="columnheader">Site</th>
+      <th scope="col" class="tech-report-name" role="columnheader">Technology</th>
+      <th scope="col" class="tech-report-versions" role="columnheader">Versions</th>
+      <th scope="col" class="tech-report-confidence-col" role="columnheader">Confidence</th>
+      <th scope="col" class="tech-report-status" role="columnheader">Status</th>
+      <th scope="col" class="tech-report-window" role="columnheader">CVEs in window</th>
+      <th scope="col" class="tech-report-current" role="columnheader">Total current CVEs</th>
+      <th scope="col" class="tech-report-severity" role="columnheader">Highest severity</th>
+      <th scope="col" class="tech-report-cvss" role="columnheader">Max CVSS</th>
+      <th scope="col" class="tech-report-kev" role="columnheader">KEV</th>
+      <th scope="col" class="tech-report-exploit" role="columnheader">Exploitation</th>
+      <th scope="col" class="tech-report-epss" role="columnheader">Max EPSS</th>
+      <th scope="col" class="tech-report-published" role="columnheader">Newest published</th>
+      <th scope="col" class="tech-report-found" role="columnheader">First found</th>
     </tr>
   </thead>
-  <tbody>
+  <tbody role="rowgroup">
     {% for row in flat_rows %}
-    <tr>
-      <td class="tech-report-site" data-label="Site">{{ row.site }}</td>
-      <th scope="row" class="tech-report-name" data-label="Technology">{{ row.technology }}</th>
-      <td class="tech-report-versions" data-label="Versions">{{ row.versions | join(', ') or 'Version not disclosed' }}</td>
-      <td class="tech-report-confidence-col" data-label="Confidence">{{ conf_badge(row.confidence, row.confidence | capitalize) }}</td>
-      <td class="tech-report-status" data-label="Status">{{ status_badge(row) }}</td>
-      <td class="tech-report-window" data-label="CVEs in window">{{ cve_details(row) }}</td>
-      <td class="tech-report-current" data-label="Total current CVEs">{{ row.current_count if row.current_count is not none else 'Awaiting scan' if row.coverage == 'awaiting_scan' else 'Unavailable' }}</td>
-      <td class="tech-report-severity" data-label="Highest severity">{{ severity_badge(row.severity) }}</td>
-      <td class="tech-report-cvss" data-label="Max CVSS">{{ score(row.max_cvss) }}</td>
-      <td class="tech-report-kev" data-label="KEV">{{ kev(row.cisa_kev, row.eu_kev, row.vulncheck_kev) if vulncheck_on else kev(row.cisa_kev, row.eu_kev) }}</td>
-      <td class="tech-report-exploit" data-label="Exploitation">{{ exploit(row.exploitation) }}</td>
-      <td class="tech-report-epss" data-label="Max EPSS">{{ percentage(row.max_epss) }}</td>
-      <td class="tech-report-published" data-label="Newest published">{{ day(row.newest_published) }}</td>
-      <td class="tech-report-found" data-label="First found">{{ day(row.first_found) }}</td>
+    <tr role="row">
+      <td role="cell" class="tech-report-site" data-label="Site">{{ row.site }}</td>
+      <th role="rowheader" scope="row" class="tech-report-name" data-label="Technology">{{ row.technology }}</th>
+      <td role="cell" class="tech-report-versions" data-label="Versions">{{ row.versions | join(', ') or 'Version not disclosed' }}</td>
+      <td role="cell" class="tech-report-confidence-col" data-label="Confidence">{{ conf_badge(row.confidence, row.confidence | capitalize) }}</td>
+      <td role="cell" class="wide-cell tech-report-status" data-label="Status">{{ status_badge(row) }}</td>
+      <td role="cell" class="wide-cell tech-report-window" data-label="CVEs in window">{{ cve_details(row) }}</td>
+      <td role="cell" class="tech-report-current" data-label="Total current CVEs">{{ row.current_count if row.current_count is not none else 'Awaiting scan' if row.coverage == 'awaiting_scan' else 'Unavailable' }}</td>
+      <td role="cell" class="tech-report-severity" data-label="Highest severity">{{ severity_badge(row.severity) }}</td>
+      <td role="cell" class="tech-report-cvss" data-label="Max CVSS">{{ score(row.max_cvss) }}</td>
+      <td role="cell" class="tech-report-kev" data-label="KEV">{{ kev(row.cisa_kev, row.eu_kev, row.vulncheck_kev) if vulncheck_on else kev(row.cisa_kev, row.eu_kev) }}</td>
+      <td role="cell" class="tech-report-exploit" data-label="Exploitation">{{ exploit(row.exploitation) }}</td>
+      <td role="cell" class="tech-report-epss" data-label="Max EPSS">{{ percentage(row.max_epss) }}</td>
+      <td role="cell" class="tech-report-published" data-label="Newest published">{{ day(row.newest_published) }}</td>
+      <td role="cell" class="tech-report-found" data-label="First found">{{ day(row.first_found) }}</td>
     </tr>
     {% endfor %}
   </tbody>
-</table>
 {% endcall %}
 {% endmacro %}
 
@@ -245,16 +241,16 @@ Unavailable
 {% endif %}
 
 {% if printable %}
-<p class="summary-line report-print-summary">{{ summary['technologies'] }} technologies · {{ summary['sites'] }} sites · {{ summary['cves'] }} CVEs in window · {{ summary['critical'] }} critical · {{ summary['high'] }} high · {{ summary['cisa_kev'] }} CISA KEV · {{ summary['eu_kev'] }} EU KEV{% if vulncheck_on %} · {{ summary['vulncheck_kev'] }} VulnCheck KEV{% endif %} · {{ summary['active'] }} actively exploited · {{ summary['monitored'] }} monitored · {{ summary['unmonitored'] }} not monitored</p>
+<p class="summary-line report-print-summary">{{ summary['technologies'] }} detection{{ '' if summary.technologies == 1 else 's' }} · {{ summary['sites'] }} sites · {{ summary['cves'] }} CVEs in window · {{ summary['critical'] }} critical · {{ summary['high'] }} high · {{ summary['cisa_kev'] }} CISA KEV · {{ summary['eu_kev'] }} EU KEV{% if vulncheck_on %} · {{ summary['vulncheck_kev'] }} VulnCheck KEV{% endif %} · {{ summary['active'] }} actively exploited{% if report.unmonitored is not none %} · {{ summary['monitored'] }} monitored · {{ summary['unmonitored'] }} not monitored{% endif %}</p>
 {% else %}
 {% call stat_grid() %}
-{{ stat(summary['technologies'], 'Technologies', 'Matching technology rows') }}
-{{ stat(summary['sites'], 'Sites', 'With matching technologies') }}
+{{ stat(summary['technologies'], 'Detections', 'One product on one site') }}
+{{ stat(summary['sites'], 'Sites', 'With matching detections') }}
 {{ stat(summary['cves'], 'CVEs in window', 'Distinct CVE IDs') }}
 {{ stat(summary['critical'], 'Critical', 'CVEs in window', tone='critical' if summary['critical'] else none) }}
 {{ stat(summary['cisa_kev'], 'CISA KEV', 'CVEs in window', tone='warning' if summary['cisa_kev'] else none) }}
 {% endcall %}
-<p class="summary-line report-summary-details">High · {{ summary['high'] }} · EU KEV · {{ summary['eu_kev'] }}{% if vulncheck_on %} · VulnCheck KEV · {{ summary['vulncheck_kev'] }}{% endif %} · Actively exploited · {{ summary['active'] }} · Monitored · {{ summary['monitored'] }} · Not monitored · {{ summary['unmonitored'] }}</p>
+<p class="summary-line report-summary-details">High · {{ summary['high'] }} · EU KEV · {{ summary['eu_kev'] }}{% if vulncheck_on %} · VulnCheck KEV · {{ summary['vulncheck_kev'] }}{% endif %} · Actively exploited · {{ summary['active'] }}{% if report.unmonitored is not none %} · Monitored · {{ summary['monitored'] }} · Not monitored · {{ summary['unmonitored'] }}{% endif %}</p>
 
 <details class="filter-panel" open data-filter-panel{% if active_filter_count %} data-active-filters{% endif %}>
 <summary>Filters{% if active_filter_count %} ({{ active_filter_count }} active){% endif %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
@@ -287,7 +283,7 @@ Unavailable
     <div class="tech-report-fields">
       {{ select('site', 'Site', report.sites, filters['site'], 'All sites') }}
       {{ select('category', 'Category', report.categories, filters['category'], 'All categories') }}
-      {{ select('status', 'Status', [('any', 'Any status')] + (status_labels.items() | list), filters['status']) }}
+      {% if report.unmonitored is not none %}{{ select('status', 'Status', [('any', 'Any status')] + (status_labels.items() | list), filters['status']) }}{% endif %}
       {{ select('severity', 'Minimum severity', severities, filters['severity']) }}
       {{ select('kev', 'KEV only', [('any', 'Any'), ('cisa', 'CISA'), ('eu', 'EU')] + ([('vulncheck', 'VulnCheck'), ('either', 'Any catalog')] if vulncheck_on else [('either', 'Either catalog')]), filters['kev']) }}
       {{ select('exploited', 'Exploited only', [('any', 'Any'), ('active', 'Active'), ('poc', 'Active or PoC')], filters['exploited']) }}
@@ -300,7 +296,7 @@ Unavailable
     </fieldset>
     <label class="tech-report-checkbox">
       <input type="checkbox" name="show_empty" value="1"{% if filters['show_empty'] %} checked{% endif %}>
-      Show technologies with no CVEs in the window
+      Show detections with no CVEs in the window
     </label>
   </fieldset>
   <div class="filter-actions">{{ button('Apply filters') }} {{ link_button('Reset', reset_url, kind='secondary') }}</div>
@@ -308,8 +304,8 @@ Unavailable
 </details>
 
 <p class="summary-line">{% if page_count > 1 %}
-{{ summary.technologies }}{% if summary.technologies != report.total_technologies %} of {{ report.total_technologies }}{% endif %} technologies at {{ summary.sites }} site{{ '' if summary.sites == 1 else 's' }}.
-{% elif report['total_technologies'] %}Showing {{ report['technologies'] | length }} of {{ report['total_technologies'] }} technologies{% if not report['rows_capped'] %} at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}{% endif %}.{% else %}No saved technologies for this client.{% endif %}{% if active_filter_count %} <a href="{{ reset_url }}">Clear filters</a>{% endif %}</p>
+{{ summary.technologies }}{% if summary.technologies != report.total_technologies %} of {{ report.total_technologies }}{% endif %} detections at {{ summary.sites }} site{{ '' if summary.sites == 1 else 's' }}.
+{% elif report['total_technologies'] %}Showing {{ report['technologies'] | length }} of {{ report['total_technologies'] }} detection{{ '' if report.total_technologies == 1 else 's' }}{% if not report['rows_capped'] %} at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}{% endif %}.{% else %}No saved detections for this client.{% endif %}{% if active_filter_count %} <a href="{{ reset_url }}">Clear filters</a>{% endif %}</p>
 
 {% if filter_chips %}
 <ul class="filter-chips" aria-label="Active filters">{% for chip in filter_chips %}<li><a class="filter-chip" href="{{ chip['url'] }}">{{ chip['label'] }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>{% endfor %}<li><a class="filter-chip" href="{{ reset_url }}">Clear all</a></li></ul>
@@ -322,13 +318,13 @@ Unavailable
 
 {% if report.unmonitored %}
 {% call callout('info') %}
-<p>{{ report.unmonitored }} detected {{ 'technology is' if report.unmonitored == 1 else 'technologies are' }} not covered by CVE scans, so no CVEs are shown for {{ 'it' if report.unmonitored == 1 else 'them' }}. <a href="{{ web_url }}">Open Web assets to add technologies to inventory</a>.</p>
+<p>{% if not filters.show_empty %}Before hiding detections with no CVEs in the window, {% endif %}{{ report.unmonitored }} {{ 'detection is' if report.unmonitored == 1 else 'detections are' }} not covered by CVE scans, so no CVEs are shown for {{ 'it' if report.unmonitored == 1 else 'them' }}. <a href="{{ web_url }}">Open Web assets to add technologies to inventory</a>.</p>
 {% endcall %}
 {% endif %}
 {% if report.rows_capped or report.cves_capped %}
 {% call callout('info') %}
-{% if report.rows_capped %}<p>Showing the first {{ report['technologies'] | length }} of {{ summary['technologies'] }} matching technology rows at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}. XLSX and JSON include all matching technologies.</p>{% endif %}
-{% if report.cves_capped %}<p>The page shows up to {{ page_cves }} CVEs per technology row.{% if not report.findings_capped %} Counts include all matching CVEs.{% endif %}</p>{% endif %}
+{% if report.rows_capped %}<p>Showing the first {{ report['technologies'] | length }} of {{ summary['technologies'] }} matching detections at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}. XLSX and JSON include all matching detections.</p>{% endif %}
+{% if report.cves_capped %}<p>The page shows up to {{ page_cves }} CVEs per detection.{% if not report.findings_capped %} Counts include all matching CVEs.{% endif %}</p>{% endif %}
 {% endcall %}
 {% endif %}
 
@@ -336,7 +332,7 @@ Unavailable
 {% if view == 'tech' and not printable %}
 {% if page_count > 1 %}
 {% set visible = flat_rows|length %}
-{{ pagination(page ~ ' of ' ~ page_count ~ ' · ' ~ visible ~ (' technology' if visible == 1 else ' technologies') ~ ' on this page', previous_url, next_url, 'technologies') }}
+{{ pagination(page ~ ' of ' ~ page_count ~ ' · ' ~ visible ~ (' detection' if visible == 1 else ' detections') ~ ' on this page', previous_url, next_url, 'detections') }}
 {% endif %}
 {{ flat_table() }}
 {% else %}
@@ -344,20 +340,20 @@ Unavailable
 <details class="product-group report-site-group"{% if group['open'] %} open{% endif %}>
 <summary>
   <span class="group-title">{{ group['site'] }}</span>
-  <span class="group-meta">{{ group['count'] }} technolog{{ 'y' if group['count'] == 1 else 'ies' }}</span>
+  <span class="group-meta">{{ group['count'] }} detection{{ '' if group['count'] == 1 else 's' }}</span>
   <span class="group-meta">{% if group['window_count'] is none %}CVE counts unavailable{% else %}{{ group['window_count'] }} CVE{{ '' if group['window_count'] == 1 else 's' }} in window{% endif %}</span>
   {{ severity_badge(group['severity']) }}
   <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg>
 </summary>
-<div class="group-body">{% if group.rows %}{{ site_table(group) }}{{ site_cards(group) }}{% else %}<p>Filter by this site to see its technologies.</p>{% endif %}</div>
+<div class="group-body">{% if group.rows %}{{ site_table(group) }}{{ site_cards(group) }}{% else %}<p>Filter by this site to see its detections.</p>{% endif %}</div>
 </details>
 {% endfor %}
 {% endif %}
 {% else %}
 {% if report['total_technologies'] %}
-{{ empty_state('No technologies match this report', 'No saved technologies match these filters. Clear the filters or choose a wider time window.', none if printable else reset_url, none if printable else 'Clear filters') }}
+{{ empty_state('No detections match this report', 'No saved detections match these filters. Clear the filters or choose a wider time window.', none if printable else reset_url, none if printable else 'Clear filters') }}
 {% else %}
-{{ empty_state('No detected technologies yet', 'Detection results are hints for review, not proof of what is installed. Run detection after saving an authorised site.', none if printable else url_for('web.detection', client=report.client), none if printable else 'Open Detection') }}
+{{ empty_state('No saved detections yet', 'Detection results are hints for review, not proof of what is installed. Run detection after saving an authorised site.', none if printable else url_for('web.detection', client=report.client), none if printable else 'Open Detection') }}
 {% endif %}
 {% endif %}
 {% endif %}

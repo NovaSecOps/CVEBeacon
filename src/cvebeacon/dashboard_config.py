@@ -29,14 +29,16 @@ from flask import (Blueprint, abort, g, has_request_context, redirect, render_te
 from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import HTTPException
 
-from .config import (CANONICAL_FIELDS, OPTIONAL_FIELDS, BackupConfig, DashboardConfig,
+from .config import (CANONICAL_FIELDS, CREDENTIAL_TEXT as _CREDENTIAL_TEXT,
+                     MAPPING_CREDENTIAL as _MAPPING_CREDENTIAL, OPTIONAL_FIELDS, BackupConfig, DashboardConfig,
                      EmailConfig, HttpConfig, InventoryConfig, SourceConfig,
                      TeamsConfig, WatchConfig, WATCH_SOURCES, WebConfig, load_config,
                      notification_recipients)
 from .dashboard_config_fields import metadata
-from .errors import CVEBeaconError, ConfigurationError
+from .errors import CVEBeaconError, ConfigurationError, StateError
 from .locking import (LOCK_NAME, run_lock_path, owner_storage_paths,
                       is_owner_record_path, validate_lock_storage)
+from .private_storage import private_file
 from .watch.channels import (CREDENTIAL_FIELDS, ChannelConfig, COMMON_KEYS, TYPE_KEYS,
                              ENV_NAME_PATTERN, SECRET_FILE_LIMIT, SecretRef, SMTP_DEFAULT_PORTS, _email_addresses)
 from .watch.directories import ensure_private_directory
@@ -274,13 +276,14 @@ SECTIONS = {
 RULE_FIELDS = defaults(Rule)
 MAPPING_FIELDS = dict.fromkeys(("vendor", "product", "cpe"))
 BOOLEAN_FIELDS = {"managed", "web_snapshots", "enabled", "secure_cookie", "allow_insecure", "notify_reported",
-                  "compress", "inventory_auto_remove", "shodan_internetdb_enabled"}
+                  "compress", "inventory_auto_remove", "shodan_internetdb_enabled", "shodan_account_enabled",
+                  "client_contacts", "comment_updates"}
 NUMBER_FIELDS = {"port", "max_items", "priority", "min_interval_seconds", "timeout_seconds",
                  "connect_timeout", "read_timeout", "retries", "backoff_seconds", "header_row",
                  "minimum_request_interval", "backfill_days", "overlap_minutes",
                  "session_lifetime_seconds", "session_idle_seconds", "retention_days", "keep_min",
                  "removal_grace_days"}
-COMPLEX_FIELDS = {"sources", "channels", "events", "cvss_providers", "condition", "columns",
+COMPLEX_FIELDS = {"sources", "channels", "events", "cvss_providers", "condition", "columns", "labels",
                   "to", "cc", "bcc", "recipients", "conversation_references"}
 _PRESET_REQUIRED_COLUMNS = {key: key for key in CANONICAL_FIELDS}
 _PRESET_GENERAL_COLUMNS = {key: key for key in (*CANONICAL_FIELDS, *OPTIONAL_FIELDS)}
@@ -309,6 +312,7 @@ _SESSION_SAFE_TABLES = {
     "sources": {"osv_enabled", "nvd_enabled", "cve_enabled", "euvd_enabled", "cisa_kev_enabled",
                 "eu_kev_enabled", "epss_enabled", "vulncheck_enabled", "vulncheck_api_key_env",
                 "vulncheck_api_key_file", "shodan_cvedb_enabled", "shodan_internetdb_enabled",
+                "shodan_account_enabled", "shodan_api_key_file",
                 "nvd_api_key_env", "nvd_api_key_file", "minimum_request_interval"},
     "inventory": {"path", "format", "worksheet", "header_row", "records_path", "delimiter", "encoding", "web_snapshots", "managed"},
     "web": {"inventory_sync", "removal_grace_days", "inventory_auto_remove"},
@@ -336,6 +340,8 @@ _SESSION_CHANNEL_TYPES = {
     "matrix": {"homeserver", "room_id", "access_token_env", "access_token_file"},
     "ntfy": {"server", "topic", "token_env", "token_file", "priority"},
     "gotify": {"server", "app_token_env", "app_token_file", "priority"},
+    "jira": {"site", "link_site", "project", "issue_type", "auth", "username",
+             "token_env", "token_file", "labels", "comment_updates"},
     "webhook": {"url", "url_env", "url_file", "header_name", "header_value_env", "header_value_file"},
 }
 _SESSION_ABSENT = object()
@@ -845,8 +851,16 @@ def read_regular(path, *, private=False):
 
 
 def write_temp(directory, content, *, info=None, prefix=".config-"):
-    fd, name = tempfile.mkstemp(prefix=prefix, dir=directory)
-    path = Path(name)
+    if os.name == "nt" and prefix in (STAGE_PREFIX, SECRET_PREFIX):
+        # A renamed file retains its ACL. Protect the contents from the first write.
+        path = Path(directory) / (prefix + secrets.token_hex(8))
+        try:
+            fd = private_file(path, create=True, exclusive=True)
+        except StateError as exc:
+            raise OSError("Cannot create a private settings file") from exc
+    else:
+        fd, name = tempfile.mkstemp(prefix=prefix, dir=directory)
+        path = Path(name)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(content)
@@ -1005,6 +1019,10 @@ def source_effective_states(config):
         ),
         "vulncheck_env": sources.vulncheck_api_key_env,
         "shodan_cvedb": "on" if sources.shodan_cvedb_enabled else "off: disabled",
+        "shodan_account": (
+            "off: disabled" if not (sources.shodan_internetdb_enabled and sources.shodan_account_enabled)
+            else "on" if config.shodan_api_key() else "off: no key"
+        ),
     }
 
 
@@ -1032,6 +1050,8 @@ def _config_reference_paths(configs):
             result.add(config.sources.nvd_api_key_file.resolve())
         if config.sources is not None and config.sources.vulncheck_api_key_file is not None:
             result.add(config.sources.vulncheck_api_key_file.resolve())
+        if config.sources is not None and config.sources.shodan_api_key_file is not None:
+            result.add(config.sources.shodan_api_key_file.resolve())
         for channel in config.watch.channels:
             for key in CREDENTIAL_FIELDS.get(channel.type, ()):
                 if not key.endswith("_file"):
@@ -1255,7 +1275,7 @@ class Editor:
             return None, b"", None, ABSENT_VERSION
         try:
             document = tomllib.loads(content.decode("utf-8"))
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             document = None
         return document, content, info, version
 
@@ -1363,7 +1383,7 @@ class Editor:
                 try:
                     document = tomllib.loads(
                         read_regular(entry, private=True)[0].decode("utf-8"))
-                except (OSError, ValueError, UnicodeError, CVEBeaconError):
+                except (OSError, ValueError, UnicodeError, RecursionError, CVEBeaconError):
                     return None
                 for path, value in secret_references(document).items():
                     if not path[-1].endswith("_file") or not isinstance(value, str):
@@ -1649,6 +1669,7 @@ class Editor:
 
     def commit(self, identifier, section, users, permission, confirmed, *,
                origin=("full", None)):
+        """Return whether sessions ended, or None for an unchanged configuration."""
         self.cleanup()
         with _config_writer_lock(self.path):
             pending = self.pending.get(identifier)
@@ -1701,9 +1722,10 @@ class Editor:
             if old is not None and section != "rollback":
                 check_document(old)
             current_config = None
+            current_content = None
             if old is not None:
                 try:
-                    current_config = self.validate(old)[0]
+                    current_config, current_content = self.validate(old)
                 except ConfigurationError:
                     current_config = None
             checks_config = current_config or self.config
@@ -1779,7 +1801,12 @@ class Editor:
                 raise ConfigurationError("Configuration changes cannot turn off account authentication")
             if not destination_users.has_admin():
                 raise ConfigurationError("The destination account database needs an enabled administrator")
-            if self.jobs is not None:
+            # Compare the same TOML serialization used by the preview. A secret
+            # replacement, a live access change or a file edited outside the
+            # dashboard can still require a commit.
+            unchanged = (content == current_content and updated == self.config and not end_sessions
+                         and not pending.staged and not prepared)
+            if self.jobs is not None and not unchanged:
                 transition = self.jobs.reserve_reconfigure(updated, destination_users)
             # The shared writer guard covers the account transaction, every
             # permission/credential check, target capture and live writes, the
@@ -1816,6 +1843,11 @@ class Editor:
                                       [checks_config, self.config],
                                       [pending.document] if invalid_current else
                                       [item for item in (old, pending.document) if item is not None])
+                if unchanged:
+                    if self.current_version() != version:
+                        abort(409, "Configuration changed; reload the form")
+                    self._discard_locked(identifier)
+                    return None
                 for replacement, target_info, secret_temp in prepared:
                     if not self._check_replacement(old or {}, pending.document, replacement,
                                                    checks_config, updated):
@@ -1978,6 +2010,8 @@ def effective_reference_path(config, reference):
         return config.sources.nvd_api_key_file
     if reference == ("sources", "vulncheck_api_key_file"):
         return config.sources.vulncheck_api_key_file
+    if reference == ("sources", "shodan_api_key_file"):
+        return config.sources.shodan_api_key_file
     if (len(reference) >= 4 and reference[0] == "watch"
             and reference[1] == "channels" and reference[-1].endswith("_file")):
         channel = next((item for item in config.watch.channels
@@ -2000,6 +2034,7 @@ def credential_identities(config):
             "source", config.sources.vulncheck_api_key_env,
             config.sources.vulncheck_api_key_file,
         ),
+        ("source", "shodan_api_key"): ("source", None, config.sources.shodan_api_key_file),
         ("notifications", "teams"): config.teams,
         ("notifications", "email"): config.email,
     }
@@ -2155,6 +2190,8 @@ def _config_reference_map(config):
         values[("sources", "nvd_api_key_file")] = str(config.sources.nvd_api_key_file)
     if config.sources.vulncheck_api_key_file is not None:
         values[("sources", "vulncheck_api_key_file")] = str(config.sources.vulncheck_api_key_file)
+    if config.sources.shodan_api_key_file is not None:
+        values[("sources", "shodan_api_key_file")] = str(config.sources.shodan_api_key_file)
     for channel in config.watch.channels:
         for key in CREDENTIAL_FIELDS.get(channel.type, ()):
             if not key.endswith("_file"):
@@ -2232,6 +2269,8 @@ def effective_paths(config):
         values[("source", "nvd_api_key_file")] = config.sources.nvd_api_key_file
     if config.sources.vulncheck_api_key_file is not None:
         values[("source", "vulncheck_api_key_file")] = config.sources.vulncheck_api_key_file
+    if config.sources.shodan_api_key_file is not None:
+        values[("source", "shodan_api_key_file")] = config.sources.shodan_api_key_file
     for channel in config.watch.channels:
         for key in CREDENTIAL_FIELDS.get(channel.type, ()):
             if not key.endswith("_file"):
@@ -2874,7 +2913,7 @@ def groups_for(section, document, *, new_type="smtp", row_types=None, count=None
                            "This channel carries a credential or secret reference. "
                            "Editing or replacing it requires manage_secrets; you may delete it."
                            if readonly_channel else
-                           ("Dashboard sign-in and session settings are administrator-only."
+                           ("Dashboard settings are administrator-only."
                             if readonly_dashboard else
                             ("Legacy notification channels are credential-bearing; "
                              "changing them requires manage_secrets."
@@ -3596,6 +3635,11 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
         if section in SCHEMAS:
             for (path, _), row in zip(SCHEMAS[section], rows):
                 set_table(candidate, path, row if row is not None else {})
+            if section == "inventory" and get_table(document, "inventory").get("path"):
+                inventory = candidate["inventory"]
+                if not (inventory.get("path") or inventory.get("web_snapshots")):
+                    # Keep uploads available even if Watch is turned off before the first upload.
+                    inventory.setdefault("managed", True)
         elif section == "rules":
             candidate.setdefault("watch", {})["rules"] = [
                 row for row in rows if row is not None and row.get("name")
@@ -3648,11 +3692,6 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
     except BaseException:
         editor.discard_staged(staged)
         raise
-
-
-
-_CREDENTIAL_TEXT = re.compile(r"[a-z][a-z0-9+.-]*://|\b[A-Za-z_][A-Za-z0-9_]*\s*=", re.I)
-_MAPPING_CREDENTIAL = re.compile(r"\S@\S|\bauthorization\s*:|\b(?:basic|bearer)\s+\S", re.I)
 
 
 def _mapping_resets(groups, form):
@@ -3842,6 +3881,45 @@ def _field_labels_render_context():
     return {"field_labels": FIELD_LABELS}
 
 
+def _section_states(editor, permissions):
+    """Summarize saved settings without exposing names or references."""
+    visible = [key for key, permission in SECTIONS.items() if permission in permissions]
+    if not visible:
+        return {}
+    try:
+        document, _, _, _, config = editor.read()
+    except (ConfigurationError, OSError, TypeError, ValueError, RuntimeError):
+        # Invalid paths and deeply nested TOML can fail before validation.
+        return dict.fromkeys(visible, "Unavailable")
+
+    def counts(items, noun):
+        off = sum(not item.enabled for item in items)
+        return f"{len(items)} {noun}{'' if len(items) == 1 else 's'}" + (f", {off} off" if off else "")
+
+    watch = config.watch
+    sources = sum(getattr(config.sources, f.name) for f in fields(SourceConfig) if f.name.endswith("_enabled"))
+    locations = ("database" in get_table(document, "state"), "directory" in get_table(document, "output"))
+    mappings = len(config.product_mappings)
+    retries = config.http.retries
+    days = config.backup.retention_days
+    states = {
+        "watch": "On" if watch.enabled else "Off",
+        "sources": f"{sources} selected",
+        "rules": counts(watch.rules, "rule"),
+        "channels": counts(watch.channels, "channel"),
+        "reporting": {"open": "Open", "registered": "Registered names",
+                      "authenticated": "Signed-in accounts"}[watch.reporting_identity],
+        "inventory": "Managed lists on" if config.managed_inventory else "Managed lists off",
+        "dashboard": "Secure cookies on" if config.dashboard.secure_cookie else "Secure cookies off",
+        "http": "1 retry" if retries == 1 else f"{retries} retries",
+        "system": ("Default locations", "1 location set", "Both locations set")[sum(locations)],
+        "backup": f"{days} day{'' if days == 1 else 's'}, keep at least {config.backup.keep_min}",
+        "notifications": counts((config.teams, config.email), "channel"),
+        "product-mappings": f"{mappings} mapping{'' if mappings == 1 else 's'}",
+    }
+    return {key: states[key] for key in visible}
+
+
 def register_config(app, config, *, host):
     """Register isolated routes and a dispatcher for immutable reloads."""
     from .dashboard import requires
@@ -3876,6 +3954,7 @@ def register_config(app, config, *, host):
     @requires("view")
     def index():
         return render_template("config_index.html", sections=SECTIONS,
+                               states=_section_states(editor, g.permissions),
                                read_only=editor.read_only())
 
     def page(section, permission):
@@ -3915,7 +3994,7 @@ def register_config(app, config, *, host):
                                           {permission}, request.form.get("lockout") == "yes",
                                           origin=("full", None))
                     return redirect(url_for("login") if ended else
-                                    url_for("config_editor." + section, saved=1), code=303)
+                                    url_for("config_editor." + section, saved=0 if ended is None else 1), code=303)
                 if action != "preview" and not rule_action:
                     abort(400, "Unsupported configuration action; reload the form")
                 if request.form.get("version") != version:
@@ -4132,7 +4211,7 @@ def register_config(app, config, *, host):
                     ended = editor.commit(request.form.get("preview"), "rollback", app.extensions["dashboard_users"],
                                           set(SECTIONS.values()), request.form.get("lockout") == "yes")
                     return redirect(url_for("login") if ended else
-                                    url_for("config_editor.backups", saved=1), code=303)
+                                    url_for("config_editor.backups", saved=0 if ended is None else 1), code=303)
                 if request.form.get("action") != "preview":
                     abort(400, "Unsupported rollback action; reload the form")
                 if request.form.get("version") != version:
@@ -4143,7 +4222,7 @@ def register_config(app, config, *, host):
                 raw = read_regular(editor.backup_dir / name, private=True)[0]
                 try:
                     candidate = tomllib.loads(raw.decode("utf-8"))
-                except (ValueError, UnicodeError):
+                except (ValueError, UnicodeError, RecursionError):
                     raise ConfigurationError("Backup cannot be decoded") from None
                 current_config = None
                 if document is not None:

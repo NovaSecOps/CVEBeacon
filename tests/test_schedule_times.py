@@ -1323,6 +1323,7 @@ def test_cli_password_stdin_requires_logged_out(tmp_path, capsys):
 
 
 def test_cli_schedule_run_logged_out_is_rejected_on_linux(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_schedule_timer", lambda args: None)
     config = write_schedule_config(tmp_path, watch=True)
     monkeypatch.setattr("cvebeacon.scheduling.platform.system", lambda: "Linux")
     assert (
@@ -1376,6 +1377,7 @@ url = "https://example.invalid/hook"
 
 
 def test_cli_schedule_times_uses_the_config_default_command(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_schedule_timer", lambda args: None)
     config = write_schedule_config(tmp_path, watch=True)
     installed = []
     monkeypatch.setattr("cvebeacon.scheduling.platform.system", lambda: "Linux")
@@ -1400,6 +1402,7 @@ def test_cli_schedule_times_uses_the_config_default_command(tmp_path, monkeypatc
 
 
 def test_cli_schedule_both_config_defaults_to_both(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_schedule_timer", lambda args: None)
     config = write_schedule_config(tmp_path, inventory=True, watch=True)
     installed = []
     monkeypatch.setattr("cvebeacon.scheduling.platform.system", lambda: "Linux")

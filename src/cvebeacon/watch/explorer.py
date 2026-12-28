@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from itertools import islice
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import re
 import sqlite3
@@ -309,7 +309,7 @@ def search(store, *, query="", source="", kev="", severity="", since=None, until
                 where.append("c.cve_id=?")
                 values.append(identifier)
             else:
-                tokens = re.findall(r"\w+", query, re.UNICODE)[:32]
+                tokens = re.findall(r"\w+", query, re.UNICODE)
                 legacy = int(db.execute("SELECT value FROM watch_meta WHERE key='schema_version'").fetchone()[0]) < 8
                 fts = bool(use_fts and tokens and (legacy or db.execute("SELECT 1 FROM sqlite_master WHERE name='watch_fts'").fetchone()))
                 if fts:
@@ -323,17 +323,24 @@ def search(store, *, query="", source="", kev="", severity="", since=None, until
                     # Reuse the exact SQLite tokenizer and prefix semantics on
                     # one candidate at a time. No historical text copy, index
                     # backfill or persistent write is needed for legacy NVD.
-                    ascii_terms = re.findall(r"[A-Za-z0-9]+", " ".join(tokens)) if all(token.isascii() for token in tokens) else ()
+                    ascii_terms = re.findall(r"[a-z0-9]+", " ".join(tokens).lower()) if all(token.isascii() for token in tokens) else ()
+                    prefix = query.lower() if query.isascii() and query.isalnum() else None
                     last_text, last_result = None, 0
                     def matches(text, expression):
                         nonlocal last_text, last_result
                         if text == last_text:
                             return last_result
-                        # This rejection is safe only when both sides are
-                        # ASCII. Unicode/diacritic behavior belongs to FTS5.
+                        # Only shortcut plain ASCII prefixes at certain token
+                        # boundaries. Leave punctuation and Unicode to FTS5.
                         if ascii_terms and text.isascii():
                             folded = text.lower()
-                            if any(term.lower() not in folded for term in ascii_terms):
+                            if prefix:
+                                start = folded.find(prefix)
+                                if start < 0:
+                                    return 0
+                                if start == 0 or folded[start - 1] in " \n":
+                                    return 1
+                            elif any(term not in folded for term in ascii_terms):
                                 return 0
                         matcher.execute("INSERT INTO candidate(candidate) VALUES ('delete-all')")
                         matcher.execute("INSERT INTO candidate VALUES (?)", (text,))
@@ -545,14 +552,15 @@ def search(store, *, query="", source="", kev="", severity="", since=None, until
         return SearchResult(tuple(store._view(db, row[0], catalogs) for row in rows), total, fts, unchecked_rows)
 
 
-def source_presence(store, identifier):
-    with store.read() as db:
+def source_presence(store, identifier, *, db=None):
+    with store.read() if db is None else nullcontext(db) as db:
         meta, checks = _source_checks(db, identifier)
         providers = {row['source']: row for row in db.execute("SELECT source,source_updated,checked_at FROM watch_provider WHERE cve_id=?", (identifier,))}
         output = []
         for source in SOURCES:
             updated = None
-            checked = meta.get(f"sync_{source}_at") or meta.get(f"sync_{source}_success_at")
+            synced = meta.get(f"sync_{source}_at") or meta.get(f"sync_{source}_success_at")
+            checked = synced
             if source == "nvd":
                 row = db.execute("SELECT c.last_modified,c.updated_at FROM watch_cve c WHERE c.cve_id=? AND NOT EXISTS(SELECT 1 FROM watch_origin o WHERE o.cve_id=c.cve_id)", (identifier,)).fetchone()
                 present = row is not None
@@ -589,6 +597,10 @@ def source_presence(store, identifier):
                 checked = check["checked_at"]
             absent = _checked(meta, checks, source)
             state = "present (last check absent)" if present and check_is_latest and check["present"] == 0 else "present" if present else "absent" if absent else "not synced"
+            # A record's last observation can predate a failed feed sync.
+            error = meta.get(f"sync_{source}_error")
+            if check_is_latest and (not synced or checked >= synced):
+                error = check["error"]
             output.append({"source": source, "state": state,
-                           "updated": updated, "checked": checked, "error": bool(check["error"] if check_is_latest else meta.get(f"sync_{source}_error"))})
+                           "updated": updated, "checked": checked, "error": bool(error)})
         return tuple(output)

@@ -67,6 +67,8 @@ def blocked(data, row, asset, *, confirm_in=None):
         return MISSING_HISTORY
     if data["settings"] is None:
         return f"Cannot read the configuration file {data['config_name']}."
+    if data["inventory_incomplete"] and key not in data["identities"]:
+        return "Could not verify the asset in the current inventory."
     if data["identities"].get(key) != asset_key(asset):
         return "Asset identity changed or removed from inventory."
     if not _confirmed(row["last_seen"], data["now"]):
@@ -130,8 +132,8 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
     data["identities"] = {k: asset_key(a) for k, a in inventory.items()}
     for item in data["assets"]:
         asset = Asset(**item["asset"])
-        if data["identities"].get(asset.asset_id) != asset_key(asset):
-            data["identities"].pop(asset.asset_id, None)
+        if data["identities"].get(asset.asset_id, asset_key(asset)) != asset_key(asset):
+            data["identities"][asset.asset_id] = None
     mappings = {}
     try:
         current = load_config(config.config_path, allow_state_only=True)

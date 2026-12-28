@@ -18,12 +18,12 @@ from cvebeacon.models import (Applicability as A, Asset, Evidence, Finding, Heal
                               QueryResult, SourceHealth, Vulnerability, utc_now)
 from cvebeacon.state import StateStore
 from cvebeacon.web_assets import paths
-from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from cvebeacon.watch.users import BOOTSTRAP
 
 from test_dashboard_accounts import PASSWORD, csrf, login
 from test_dashboard_web import save
 from test_web_inventory import snapshot
-from watch_support import write_config
+from watch_support import dashboard_users, write_config
 
 PRODUCTS = [
     dict(asset_id="w-nginx", hostname="a.example", vendor="nginx", product="nginx", name="nginx",
@@ -54,7 +54,7 @@ def _dashboard(tmp_path, *, snapshots=False):
         config.config_path.write_text("[inventory]\nweb_snapshots = true\n\n" + text,
                                       encoding="utf-8", newline="\n")
         config = load_config(config.config_path)
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     admin = users.authenticate("admin", PASSWORD)
     users.save_role("web-only", {"view", "manage_web_assets"}, authorization=admin)
@@ -180,6 +180,28 @@ def test_web_save_confirms_removed_name(blank, route):
         assert {a.product for a in managed_rows(config)} == {"nginx", "lodash"}
     else:
         assert len(saved(config)) == 1
+
+
+def test_products_offer_restore_before_adding_again(blank):
+    from test_client_archive import REMOVED, removed, write_client
+
+    config, users, app, client = blank
+    seed(blank)
+    other = removed(config, users, "Another client")
+    assert other not in page(client)
+    archive = removed(config, users, "Acme")
+    products = page(client)
+    link = f'href="{REMOVED}/{archive}">Preview</a>'
+    assert link in products and products.index(link) < products.index("Tick the products")
+    assert 'name="confirm_name"' in client.get(f"{REMOVED}/{archive}").text
+    reader = app.test_client()
+    login(reader, "webonly")
+    assert archive not in page(reader)
+    save_products(config, [PRODUCTS[2]])
+    review = page(client)
+    assert link in review and review.index(link) < review.index("Add selected to inventory")
+    write_client(config, "Acme", current=False, history=0, sync=0)
+    assert archive not in page(client)
 
 
 def test_web_only_writer_learns_nothing_about_removed_names(blank):
@@ -370,7 +392,7 @@ def test_web_coverage_cpe_version_and_contradictions(blank):
                           dict(PRODUCTS[1], cpe=cpe)])
     result = preview(client, action="all")
     assert confirmation(result)["pick"] == ["w-nginx"]
-    assert "<td>1.25.3</td>" in result.text and "v-w-nginx" not in confirmation(result)
+    assert '<td role="cell" data-label="Version">1.25.3</td>' in result.text and "v-w-nginx" not in confirmation(result)
     assert save_inventory(client, result).status_code == 303
     saved, = managed_rows(blank[0])
     assert (saved.version, saved.cpe) == ("1.25.3", cpe)
@@ -475,7 +497,14 @@ def test_unreadable_managed_inventory_warns_and_page_still_renders(blank):
     (config.inventory_directory / f"{client_key('Acme')}.json").write_bytes(b"not json")
     text = page(client)
     assert "could not be read" in text
-    assert "Ready to add" in products_card(text)
+    assert "nginx" in products_card(text) and "Ready to add" not in text
+    overview = client.get("/web-assets?client=Acme").text
+    assert "Inventory sync unavailable" in overview and "Managed inventory coverage is unavailable." not in overview
+    assert "ready to add" not in overview and "Add 2 products" not in overview
+    steps = overview.split("Next steps", 1)[1]
+    assert "No outstanding work" not in steps and "products to review" not in steps
+    changes = client.get("/web-assets/changes?client=Acme").text
+    assert "Save sync settings" in changes and "You need permission" not in changes
 
 
 def test_inventory_status_filter_values(blank):
@@ -548,11 +577,18 @@ def test_add_all_ready_ignores_filters_and_skips_the_rest(blank):
     assert sorted(asset.asset_id for asset in managed_rows(config)) == ["w-lodash-m", "w-nginx-m"]
 
 
-def test_all_sites_contribute_to_counts_actions_and_findings(blank):
+def test_all_sites_contribute_to_counts_actions_and_findings(blank, monkeypatch):
+    from datetime import datetime
     from test_tech_report import export, scan_result
     from test_web_assets_reported import mark
-    from test_web_inventory_sync import complete, page as changes, post, product
+    from test_web_inventory_sync import NOW, complete, page as changes, post, product
 
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.replace(hour=2).astimezone(tz)  # One hour after detection.
+
+    monkeypatch.setattr(dashboard_web, "datetime", Clock)
     config, _, _, client = blank
     sites = {("https", f"h{h:02d}.example", 443, "/"): True for h in range(15)}
     web_assets.save_allowlist(paths(config, "Acme")[0],
@@ -1424,3 +1460,27 @@ def test_web_link_uses_primary_advisory_when_a_cve_alias_exists(saved_web):
     StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
     link = html.unescape(re.search(r'href="([^"]+)">1 CVE</a>', row(page(client), "WordPress"))[1])
     assert "GHSA-2345-6789-cfgh" in client.get(link).text
+
+
+def test_snapshot_advice_requires_inventory_settings_access(blank):
+    _, _, app, admin = blank
+    seed(blank)
+    assert ">Inventory settings</a>" in page(admin)
+    reader = app.test_client()
+    login(reader, "webonly")
+    text = page(reader)
+    assert ">Inventory settings</a>" not in text
+    assert "Ask an administrator to change snapshot settings." in text
+
+
+@pytest.mark.parametrize("view", ["site", "category", "tech"])
+def test_products_with_unreadable_inventory(blank, view):
+    config, _, _, client = blank
+    seed(blank)
+    write_managed(config, [])
+    web_assets.replace_bytes(config.inventory_directory / f"{client_key('Acme')}.json", b"invalid")
+    text = client.get("/web-assets/products", query_string={"client": "Acme", "view": view}).text
+    assert "Managed inventory coverage is unavailable." in text
+    for claim in ("Ready to add", "Not monitored", "Add all", "Add selected", "not covered by CVE scans"):
+        assert claim not in text
+    assert "Mark selected as reported" in text or view == "tech"

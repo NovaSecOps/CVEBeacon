@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -31,6 +32,30 @@ def test_inventory_inspect_with_explicit_path_needs_no_configuration(tmp_path, c
     missing_config = tmp_path / "does-not-exist.toml"
     assert cli.main(["--config", str(missing_config), "inventory", "inspect", str(inventory)]) == 0
     assert '"format": "csv"' in capsys.readouterr().out
+
+
+def test_inspect_explains_how_to_use_configured_encoding(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("inventory.csv").write_bytes("asset_id,vendor,product\na,Café,Widget\n".encode("cp1252"))
+    assert cli.main(["inventory", "inspect", "inventory.csv"]) == 2
+    message = capsys.readouterr().err
+    assert "CSV UTF-8" in message and 'encoding = "cp1252"' in message
+    assert "inventory inspect without a file name" in message
+    Path("cvebeacon.toml").write_bytes(b'[inventory]\npath="inventory.csv"\nencoding="cp1252"\n')
+    assert cli.main(["inventory", "inspect"]) == 0
+    assert r"Caf\u00e9" in capsys.readouterr().out
+
+
+def test_missing_headings_distinguish_an_alternate_file_from_the_configured_one(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("inventory.csv").write_bytes(b"asset_id,vendor,product\na,Example,Widget\n")
+    Path("other.csv").write_bytes(b"Asset,Maker,Application\nb,Example,Widget\n")
+    Path("cvebeacon.toml").write_bytes(b'[inventory]\npath="inventory.csv"\n')
+    assert cli.main(["inventory", "validate", "other.csv"]) == 2
+    message = capsys.readouterr().err
+    assert "configured" in message and "another file" in message
+    assert cli.main(["inventory", "inspect", "other.csv"]) == 0
+    assert '"Maker"' in capsys.readouterr().out
 
 
 def test_schedule_interactive_default_is_four_hours(tmp_path, monkeypatch, capsys):
@@ -144,10 +169,12 @@ def test_timer_control_disable_works_without_runtime_config(monkeypatch, capsys)
     monkeypatch.setattr(scheduling, "timer_control", control)
     assert cli.main(["--config", "missing.toml", "schedule", "timer-control", "disable"]) == 0
     assert called == [("disable", {})]
-    assert "dashboard schedule control disabled" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "dashboard schedule control disabled" in output
+    assert "--if-due" in output and "any pause" in output and "schedule resume" in output
 
 
-def test_timer_control_enable_passes_explicit_data_dir_without_loading_config(tmp_path, monkeypatch):
+def test_timer_control_enable_passes_explicit_data_dir_without_loading_config(tmp_path, monkeypatch, capsys):
     from cvebeacon import scheduling
 
     monkeypatch.setattr(cli, "load_config", lambda *args, **kwargs: pytest.fail("root must not load runtime config"))
@@ -163,6 +190,8 @@ def test_timer_control_enable_passes_explicit_data_dir_without_loading_config(tm
         "--config", str(config_path), "schedule", "timer-control", "enable", "--data-dir", str(tmp_path),
     ]) == 0
     assert called == [("enable", {"config_path": str(config_path), "data_directory": str(tmp_path)})]
+    output = capsys.readouterr().out
+    assert "saved pause" in output and "schedule resume" in output
 
 
 @pytest.mark.parametrize("flag", ["--v", "--ve", "--ver"])
@@ -195,7 +224,10 @@ def test_version_option_prints_version_without_config_state_or_logging(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_version_option_real_entry_point_without_config(tmp_path):
+def test_version_option_real_entry_point_without_config(tmp_path, monkeypatch):
+    # Keep the same import paths when the child starts in an empty directory.
+    if paths := os.environ.get("PYTHONPATH"):
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(os.path.abspath(p) for p in paths.split(os.pathsep)))
     result = subprocess.run(
         [sys.executable, "-m", "cvebeacon", "--version"],
         cwd=tmp_path,

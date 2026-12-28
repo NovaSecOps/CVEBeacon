@@ -14,18 +14,37 @@ from operator import itemgetter
 from pathlib import Path
 import sqlite3
 
-from .applicability import UNIDENTIFIED_REASON, known_version
+from .applicability import UNIDENTIFIED_REASON, VERSION_UNKNOWN_REASON, known_version
 from .clients import MAX_CLIENT_FINDINGS, ScanInfo, _latest_successful_scan, _read
 from .identity import name_key
 from .models import score_or_none
 from .optional_sources import CVEDB_ONLY_REASON, OPTIONAL_SOURCES
 from .sources.osv import UNSUPPORTED_IDENTITY
 from .state import _LISTS
+from .version_warnings import VersionWarnings
 from .web_inventory import WEB_ASSET_ID
 
 PAGE_SIZE = 50
 LISTS = {"cisa_kev": "CISA", "eu_kev": "EU", "vulncheck": "VulnCheck"}
 CORE = {"nvd", "euvd", "cve_list", "osv"}
+TERMS = (
+    "An advisory is a published security problem, usually a CVE. Each counts once per client. Assets without a client are excluded.",
+    "If any asset is affected, the advisory counts as affected. Each asset with a finding needing review still counts once under Assets needing review.",
+    "CVSS rates severity from 0 to 10.",
+    "New includes only comparable advisories absent from the earlier scan. Those needing review count too. An advisory that returns keeps its first seen date.",
+    "No longer found is not proof of a repair. An asset may have moved or been removed by hand. Products included automatically from a web detection go under Not compared if they disappear.",
+    "Inconclusive assets have missing or unknown coverage, or coverage needing review. No results covers empty searches with complete checks in that scan.",
+    "Assets with incomplete checks count once across both scans for a missing source, version or scan detail. A dash means no comparison.",
+    "Not recorded means the scan did not check or save that value. An advisory without a CVE cannot be looked up on these lists.",
+)
+
+
+def count(side, index):
+    if not side:
+        return "—"
+    if index != 1 or not side[3]:
+        return side[index]
+    return "not recorded" if side[3] == side[0] else f"{side[1]} ({side[3]} not recorded)"
 
 
 @dataclass(slots=True)
@@ -37,6 +56,7 @@ class Asset:
     unidentified: bool = False
     package: tuple[str, str] | None = None
     commit: str = ""
+    product: str = ""
 
 
 @dataclass(slots=True)
@@ -131,7 +151,8 @@ def _inventory(db, run):
             else:
                 gap = gap or "Package name not recorded"
         snapshot.assets[asset] = Asset(key, version, gap, bool(coverage and answered and not found),
-                                       reason == UNIDENTIFIED_REASON, package, commit or "")
+                                       reason == UNIDENTIFIED_REASON, package, commit or "",
+                                       product if isinstance(product, str) else "")
     # A missing assignment must never look like a removed asset.
     expected, unknown = db.execute(
         "SELECT asset_count,coverage_unknown_count FROM runs WHERE run_id=?", (run.run_id,)
@@ -277,7 +298,8 @@ def _past_events(db, snapshot, key, group, recorded):
         yield finding, asset, first, score, cisa, eu, None, reason, origin
 
 
-def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=False):
+def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=False, warnings=None,
+                  totals_only=False):
     """Use the client and asset indexes to process just one client at a time."""
     group = {}
     excluded = set()
@@ -301,6 +323,24 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=Fal
             if finding.aliases is None:
                 finding.aliases = set()
             finding.aliases.add(identifier)
+
+    # Review-only totals need no dates, scores or KEV flags. The only
+    # evidence that can hide a row is a Shodan-only reason. If present,
+    # let the normal history rules resolve aliases and later changes.
+    has_details = not monthly and db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='scan_finding_details'").fetchone()
+    if totals_only and not cvedb and not any(f.affected for f in group.values()):
+        def hidden(source):
+            return db.execute(
+                f"""SELECT 1 FROM scan_asset_clients c CROSS JOIN {source}
+                    WHERE c.run_id=? AND c.client_key=? AND CASE WHEN json_valid(d.payload_json)
+                    THEN json_extract(d.payload_json,'$.reason') END=? LIMIT 1""",
+                (run_id, key, CVEDB_ONLY_REASON),
+            ).fetchone()
+
+        if not (has_details and hidden("scan_finding_details d USING(run_id,asset_id)")
+                or (earlier or monthly) and hidden("events d ON d.asset_id=c.asset_id")):
+            return group, excluded
 
     @lru_cache(maxsize=128)
     def unanswered(origin, asset):
@@ -338,6 +378,9 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=Fal
             if missing.isdisjoint(lists | CORE) and all(values[source] is False for source in lists):
                 exploited = False
         finding.observe(first, score, exploited)
+        if warnings and asset in warnings.by_asset and reason == VERSION_UNKNOWN_REASON:
+            warnings.by_asset[asset].add_priority(finding.cve or finding.advisory, exploited is True,
+                                                  score if score_or_none(score) is not None else -1)
 
     # Only the newest successful run keeps its details. Monthly reports use
     # durable events on both sides, even before the next scan drops those rows.
@@ -349,7 +392,7 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=Fal
                     '$.vulnerability.vulncheck_kev','$.reason') END
            FROM scan_asset_clients c CROSS JOIN scan_finding_details d USING(run_id,asset_id)
            WHERE c.run_id=? AND c.client_key=?""", (run_id, key),
-    ) if not monthly and db.execute("SELECT 1 FROM sqlite_master WHERE name='scan_finding_details'").fetchone() else ()
+    ) if has_details else ()
     for asset, original, first, fields in details:
         primary = original.strip().upper()
         finding = group.get(primary)
@@ -442,8 +485,23 @@ def _reason(asset, old, new):
 
 
 def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions, monthly):
-    before, hidden_then = _observations(db, old, key, cvedb, lists, earlier=True, monthly=monthly)
-    after, hidden_now = _observations(db, new, key, cvedb, lists, monthly=monthly)
+    before, hidden_then = _observations(db, old, key, cvedb, lists, earlier=True, monthly=monthly,
+                                        totals_only=not limit)
+    reminders = VersionWarnings()
+    if monthly and limit and key in new.names:
+        for identity, payload in db.execute(
+            """SELECT a.asset_id,a.payload_json FROM scan_asset_clients c
+               CROSS JOIN scan_assets a USING(run_id,asset_id)
+               WHERE c.run_id=? AND c.client_key=? AND json_valid(a.payload_json)""", (new.run.run_id, key)
+        ):
+            item = new.assets[identity]
+            if not item.commit and not known_version(item.version):
+                asset = json.loads(payload).get("asset")
+                if (isinstance(asset, dict) and asset.get("asset_id") == identity
+                        and isinstance(asset.get("client"), str) and asset["client"].casefold() == key):
+                    reminders.register(asset, empty=item.empty)
+    after, hidden_now = _observations(db, new, key, cvedb, lists, monthly=monthly, warnings=reminders,
+                                      totals_only=not limit)
     end = "later" if monthly else "latest"
     then, now = key in old.names, key in new.names
     groups = {"New": [], "Still found": [], "No longer found": [], "Not compared": []}
@@ -485,16 +543,26 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions, monthly):
             for status, label in (("affected", "Affected"), ("needs_review", "Needs review")):
                 assets = [asset for asset, value in finding.assets.items() if value == status]
                 if assets:
-                    shown = nsmallest(3, assets)
-                    if title == "No longer found":
-                        shown = [f"{asset} · {_reason(asset, old, new)}" for asset in shown]
+                    shown = []
+                    for asset in nsmallest(3, assets):
+                        saved = (new if current else old).assets[asset]
+                        software = f"{saved.product} {saved.version}".strip()
+                        detail = f"{asset} · {software}" if software else asset
+                        if title == "No longer found":
+                            detail += f" · {_reason(asset, old, new)}"
+                        shown.append(detail)
                     groups_by_status.append((label, len(assets), shown))
+            warnings = [missing] if missing else []
+            if excluded:
+                warnings.append("An optional source is hidden. The two scans cannot be compared.")
+            if ambiguous:
+                warnings.append("Advisory identifiers overlap. The match is uncertain.")
             rows.append(dict(finding=finding, earlier=not current, groups=groups_by_status,
-                             previous=prior if current else None,
-                             ambiguous=ambiguous, missing=missing, excluded=excluded))
+                             previous=prior if current else None, warnings=warnings))
         if items:
             sections.append(dict(title=title, total=len(items), rows=rows))
     return dict(name=new.names.get(key) or old.names[key], sections=sections,
+                reminders=reminders.rows(), reminder_count=len(reminders.groups),
                 then=_counts(before, old, key) if then else None, now=_counts(after, new, key) if now else None,
                 added=added, gone=gone, held=held, comparable=then and now,
                 gaps=len(gaps), unchecked=nsmallest(limit, gaps.items()))
@@ -538,20 +606,28 @@ def _known_client(db, client):
     ).fetchone()
 
 
+def _attempt_status(db):
+    run = db.execute("SELECT status FROM runs ORDER BY completed_at DESC,rowid DESC LIMIT 1").fetchone()
+    attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC,rowid DESC LIMIT 1").fetchone()
+    return dict(failed=bool((run and run[0] == "failed") or (attempt and attempt[0] == "failed")),
+                running=bool(attempt and attempt[0] == "running"))
+
+
 def client_progress(path: Path, *, day: date | None = None, days: int = 30, month: date | None = None,
+                    current_month: bool = False,
                     oldest: bool = False, client: str = "", page: int = 1,
-                    printable: bool = False, cvedb: bool = False, vulncheck: bool = False):
+                    printable: bool = False, cvedb: bool = False, vulncheck: bool = False, write_client=None):
     """Return bounded display rows and full counts from the selected scans."""
     def read(db: sqlite3.Connection):
         if month:
+            status = _attempt_status(db) if current_month else dict(failed=False, running=False)
             earlier, latest, fallback = _month_scans(db, month)
             if not earlier:
                 if client and not _known_client(db, client):
                     return {}
-                return dict(no_pair=True, latest=latest, clients=[])
+                return dict(no_pair=True, latest=latest, clients=[], **status)
             target = month
-            first = attempt = None
-            failed = False
+            first = None
         else:
             fallback = False
             latest = _latest_successful_scan(db)
@@ -570,10 +646,7 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30, mont
             earlier = ScanInfo(*row) if row else None
             if oldest and earlier:
                 target = date.fromisoformat(earlier.completed_at[:10])
-            failed = db.execute(
-                "SELECT status FROM runs ORDER BY completed_at DESC,rowid DESC LIMIT 1"
-            ).fetchone()[0] == "failed"
-            attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1").fetchone()
+            status = _attempt_status(db)
         old, new = _inventory(db, earlier), _inventory(db, latest)
         _settle_gaps(old, new)
         lists = {source for side in (old, new) for source, enabled in side.lists.items() if enabled}
@@ -595,26 +668,32 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30, mont
                 return {}
         keys = set(selected)
         gaps = defaultdict(dict)
-        for asset in old.assets.keys() | new.assets.keys():
-            a, b = old.assets.get(asset), new.assets.get(asset)
-            if (a and a.gap) or (b and b.gap):
-                message = " · ".join(f"{label} scan — {item.gap}" for label, item in
-                                     (("Earlier", a), ("Later" if month else "Latest", b)) if item and item.gap)
-                for item in (a, b):
-                    if item and item.client in keys:
-                        gaps[item.client][asset] = message
+        for label, side in (("Earlier", old), ("Later" if month else "Latest", new)):
+            for asset, item in side.assets.items():
+                if item.gap and item.client in keys:
+                    prior = gaps[item.client].get(asset)
+                    gaps[item.client][asset] = (prior + " · " if prior else "") + f"{label} scan — {item.gap}"
         single = bool(client) or len(names) == 1
-        limit = MAX_CLIENT_FINDINGS if single else 20 if printable else 0
+        limit = MAX_CLIENT_FINDINGS if single or write_client else 20 if printable else 0
         exclusions = _package_exclusions(db, old, new)
-        rows = [_compare(db, key, old, new, gaps[key], limit, cvedb, lists, exclusions, bool(month)) for key in selected]
+        enabled = [name for source, name in LISTS.items() if source in lists]
+        prefix = ", ".join(enabled[:-1]) + " or " if len(enabled) > 1 else ""
+        label = prefix + enabled[-1] + " KEV" if enabled else "KEV lists"
+        report = dict(latest=latest, earlier=earlier, target=target.isoformat(), fallback=fallback,
+                      lists=enabled, list_label=label, terms=TERMS, total=len(names), **status)
+        rows = []
+        for key in selected:
+            row = _compare(db, key, old, new, gaps[key], limit, cvedb, lists, exclusions, bool(month))
+            if write_client:
+                write_client(report, row)
+            else:
+                rows.append(row)
+        if write_client:
+            return report
         totals = None if single else _totals(rows)
         if not printable and not single:
             rows = rows[start:start + PAGE_SIZE]
-        return dict(latest=latest, earlier=earlier, target=target.isoformat(), fallback=fallback,
-                    lists=[name for source, name in LISTS.items() if source in lists],
-                    oldest=first[1] if first else None, total=len(names),
-                    failed=failed or (attempt and attempt[0] == "failed"),
-                    running=attempt and attempt[0] == "running",
+        return dict(**report, oldest=first[1] if first else None,
                     more=start + PAGE_SIZE < len(names), single=single, totals=totals, clients=rows)
 
     return _read(path, read, None if Path(path).exists() else {})

@@ -19,7 +19,7 @@ from cvebeacon import dashboard_web, web_assets
 from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
 from cvebeacon.web_assets import paths
 
-from test_dashboard import setup  # noqa: F401
+from test_dashboard import result as scan_result, setup  # noqa: F401
 from test_dashboard_accounts import accounts, csrf  # noqa: F401
 from test_dashboard_web import save, web  # noqa: F401
 
@@ -383,6 +383,122 @@ def test_selection_toolbar_does_not_cover_product_summaries(tmp_path, web):
     assert result["overlaps"] == 0
 
 
+def frame_report(tmp_path, url, script, width=390):
+    wrapper = tmp_path / "frame.html"
+    harness = finish_script("""
+      window.addEventListener('load', function () {
+        const doc = document.querySelector('iframe').contentDocument;
+        const width = doc.defaultView.innerWidth;
+    """ + script + "});")
+    wrapper.write_text(
+        f'<iframe width="{width}" height="1600" src="{html.escape(url)}"></iframe>'
+        f'<script>{harness}</script>', encoding="utf-8", newline="\n")
+    measurements = report(dump_dom(wrapper.as_uri(), width=1400, height=1800))
+    assert measurements["width"] == width
+    return measurements
+
+
+def test_long_site_filter_fits_phone(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    site = "a" * 58 + ".example.org"
+    seed(config, [product("web-a1", site, "Alpha")])
+    url = render_page(tmp_path, client, {"site": site}, "")
+    layout = frame_report(tmp_path, url, """
+        const site = doc.getElementById('f-site');
+        const rect = site.getBoundingClientRect();
+        finish({width, value: site.value, left: rect.left, right: rect.right,
+                page: doc.documentElement.scrollWidth});
+    """)
+    assert layout["value"] == site
+    assert 0 <= layout["left"] < layout["right"] <= layout["width"]
+    assert layout["page"] == layout["width"]
+
+
+def test_filter_controls_share_top_and_bottom_edges(tmp_path, web):
+    url = render_page(tmp_path, web[3], {}, "", path="/audit")
+    layout = frame_report(tmp_path, url, """
+        const controls = doc.querySelectorAll('form.filters :is(input[type=date], select, button)');
+        finish({width, edges: Array.from(controls, control => {
+            const rect = control.getBoundingClientRect();
+            return [rect.top, rect.bottom];
+        })});
+    """, width=1280)
+    assert len(layout["edges"]) == 4
+    assert len(set(map(tuple, layout["edges"]))) == 1
+
+
+def test_inventory_preview_keeps_case_sensitive_headings(tmp_path, web):
+    from test_dashboard_inventory import general_paste
+
+    client = web[3]
+    sample = [{"version": "1", "Version": "2", 'Name <"&>': "3", "x" * 250: "4"}]
+    preview = general_paste(client, json.dumps(sample), format="json")
+    assert preview.status_code == 200
+    path = tmp_path / "preview.html"
+    css = client.get("/static/dashboard.css").text
+    path.write_text(re.sub(r'<link rel="stylesheet" href="[^"]*dashboard\.css">',
+                           lambda _: f"<style>{css}</style>", preview.text), encoding="utf-8", newline="\n")
+    for width in (390, 1280):
+        layout = frame_report(tmp_path, path.as_uri(), """
+            const table = doc.querySelector('.compact-table');
+            const headings = table.querySelectorAll('thead th');
+            const cells = table.querySelectorAll('tbody td');
+            finish({width, fields: Array.from(cells, (cell, i) => [
+                headings[i+1].textContent, cell.dataset.label, cell.textContent,
+                (width < 640 ? getComputedStyle(cell, '::before') : getComputedStyle(headings[i+1])).textTransform
+            ]), fits: table.parentNode.scrollWidth <= table.parentNode.clientWidth});
+        """, width=width)
+        assert layout["fields"] == [[key, key, value, "none"] for key, value in sample[0].items()]
+        assert layout["fits"]
+
+
+def test_alert_dates_and_identifiers_stay_together_with_long_names(tmp_path):
+    from test_dashboard_watch import login, seeded
+
+    _, _, store, _, client = seeded(tmp_path)
+    login(client, "reader")
+    channel = "support-" + "operations" * 10
+    with store.transaction() as db:
+        db.execute("UPDATE watch_event SET rule=? WHERE rule='all'", ("platform-" + "x" * 54,))
+        db.execute("UPDATE watch_delivery SET channel=?", (channel,))
+    url = render_page(tmp_path, client, {"client": "", "channel": channel}, "", path="/watch/events")
+    layout = frame_report(tmp_path, url, """
+        const table = doc.querySelector('.alert-table');
+        const cells = table.querySelectorAll('tbody td:first-child a, tbody td:nth-last-child(-n+2)');
+        const lines = Array.from(cells, cell => {
+            const range = doc.createRange();
+            range.selectNodeContents(cell);
+            return range.getClientRects().length;
+        });
+        table.querySelectorAll('details').forEach(item => item.open = true);
+        const wrap = table.closest('.table-wrap');
+        finish({width, lines, channel: doc.querySelector('.filter-chips').innerText,
+                fits: wrap.scrollWidth <= wrap.clientWidth && doc.documentElement.scrollWidth <= width});
+    """, width=1280)
+    assert channel in layout["channel"] and layout["fits"]
+    assert len(layout["lines"]) >= 3 and set(layout["lines"]) == {1}
+
+
+def test_asset_source_observations_stack_only_on_phone(tmp_path, setup):
+    _, store, client = setup
+    store.record_scan([scan_result()])
+    url = render_page(tmp_path, client, {"asset_id": "a"}, "", path="/asset")
+    script = """
+        const region = doc.querySelector('[aria-label="Source observations"]');
+        const cells = Array.from(region.querySelectorAll('tbody td'));
+        finish({width, overflow: region.scrollWidth - region.clientWidth,
+                tops: cells.map(cell => cell.getBoundingClientRect().top),
+                labels: cells.map(cell => doc.defaultView.getComputedStyle(cell, '::before').content)});
+    """
+    desktop = frame_report(tmp_path, url, script, width=1280)
+    assert len(set(desktop["tops"])) == 1
+    phone = frame_report(tmp_path, url, script)
+    assert phone["overflow"] == 0
+    assert len(set(phone["tops"])) == 6 and phone["tops"] == sorted(phone["tops"])
+    assert phone["labels"][2:5] == ['"Last check result"', '"Freshness"', '"Checked / source timestamp"']
+
+
 def test_filter_fields_stay_on_one_row_at_1400(tmp_path, web):
     config, _, _, client = web
     assert save(client).status_code == 303
@@ -469,6 +585,27 @@ def test_findings_keeps_five_equal_filter_columns_at_1400(tmp_path, setup):
     assert result["columns"] == 5
     assert result["firstRow"] == 5
     assert max(result["widths"]) - min(result["widths"]) <= 1
+
+
+def test_opening_a_technology_shows_a_scrollable_list_of_sites_on_mobile(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [product(f"web-a{i}", f"site{i:02}.example", "Alpha") for i in range(25)])
+    harness = finish_script("""
+      const group = document.querySelector('.web-tech-group');
+      group.querySelector('summary').click();
+      const panel = group.querySelector('.web-evidence-panel');
+      const sites = panel.querySelectorAll('li');
+      const firstVisible = panel.getBoundingClientRect().height > 0 &&
+          !panel.closest('details:not([open])') && group.querySelector('dd') === panel;
+      panel.scrollTop = panel.scrollHeight;
+      finish({firstVisible, count: sites.length, scrolled: panel.scrollTop > 0,
+              last: sites[sites.length-1].innerText.includes('site24.example'),
+              desktopClosed: !document.querySelector('.web-tech-table details.web-evidence').open});
+    """)
+    url = render_page(tmp_path, client, {"view": "tech"}, harness)
+    assert report(dump_dom(url, width=390, height=800)) == {
+        "firstVisible": True, "count": 25, "scrolled": True, "last": True, "desktopClosed": True}
 
 
 def test_by_technology_collapses_each_technology_to_its_summary_on_mobile(tmp_path, web):
@@ -799,6 +936,9 @@ FLAT_WIDTH_HARNESS = finish_script("""
     var wrap = document.querySelector('.tech-report-flat-table').closest('.table-wrap');
     finish({width: document.documentElement.scrollWidth,
             client: document.documentElement.clientWidth,
+            fields: Array.from(wrap.querySelectorAll('tbody tr:first-child > *'))
+              .filter(cell => cell.getClientRects().length && getComputedStyle(cell, '::before').content !== 'none')
+              .map(cell => cell.dataset.label),
             tableScroll: wrap.scrollWidth > wrap.clientWidth});
   });
 """)
@@ -834,7 +974,7 @@ def test_report_page_does_not_scroll_with_long_unbroken_values(tmp_path, web):
     assert result["width"] == result["client"]
 
 
-def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
+def test_report_flat_view_keeps_all_fields_without_sideways_scrolling_on_mobile(tmp_path, web):
     config, _, _, client = web
     assert save(client).status_code == 303
     seed(config, [
@@ -844,7 +984,29 @@ def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
                              width=380, height=800))
     assert result["width"] == result["client"]
     assert result["client"] <= 640
-    assert result["tableScroll"] is True
+    assert result["tableScroll"] is False
+    assert len(result["fields"]) == 14
+    assert result["fields"][:2] == ["Site", "Technology"]
+
+
+def test_printed_technology_table_fits_the_page(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [product("web-a1", "a.example", "Alpha")])
+    url = render_report_page(tmp_path, client, {"view": "tech"}, "")
+    layout = frame_report(tmp_path, url, """
+        // Apply print rules at a paper width without a printer or a PDF reader.
+        for (const sheet of doc.styleSheets) {
+            for (const rule of sheet.cssRules) {
+                if (rule.media) rule.media.mediaText = rule.media.mediaText
+                    .replaceAll("screen", "not all").replaceAll("print", "all");
+            }
+        }
+        const table = doc.querySelector('.tech-report-flat-table');
+        finish({width, fits: table.parentNode.scrollWidth <= table.parentNode.clientWidth,
+                visible: Array.from(table.tBodies[0].rows[0].cells).filter(c => c.offsetHeight).length});
+    """, width=794)
+    assert layout["fits"] and layout["visible"] == 14
 
 
 TAB_VISIBILITY_HARNESS = finish_script("""
@@ -911,15 +1073,16 @@ def test_keyboard_focus_starts_at_the_first_asset(tmp_path, setup, width):
         region.focus();
         finish({focused: document.activeElement === region,
                 bar: document.querySelector('.topbar').getBoundingClientRect().bottom,
-                header: region.querySelector('th').getBoundingClientRect().top,
+                start: region.querySelector(matchMedia('(max-width: 640px)').matches
+                    ? 'tbody tr' : 'th').getBoundingClientRect().top,
                 first: region.querySelector('tbody tr').getBoundingClientRect().bottom,
                 wide: region.scrollWidth > region.clientWidth});
       });
     """)
     url = render_page(tmp_path, client, {"client": ""}, harness, path="/assets")
     result = report(dump_dom(url, width=width, height=800))
-    assert result["focused"] and (width == 1400 or result["wide"])
-    assert result["bar"] <= result["header"] < result["first"] <= 800
+    assert result["focused"] and not result["wide"]
+    assert result["bar"] <= result["start"] < result["first"] <= 800
 
 
 @pytest.mark.parametrize("width", [380, 1400])
@@ -1086,6 +1249,11 @@ EXPANDED_BOUNDS = finish_script("""
       word.setEnd(badge.firstChild, "Reported".length);
       if (word.getClientRects().length > 1) overflow.push(badge.textContent);
     }
+    for (const rule of document.querySelectorAll('.alert-table td[data-label="Rule"]')) {
+      const word = document.createRange();
+      word.selectNodeContents(rule);
+      if (word.getClientRects().length > 1) overflow.push(rule.textContent);
+    }
   }
   finish({page:root.scrollWidth - root.clientWidth, overflow});
 """)
@@ -1094,6 +1262,28 @@ EXPANDED_BOUNDS = finish_script("""
 def check_bounds(url, widths):
     for width in widths:
         assert report(dump_dom(url, width=width, height=800)) == {"page": 0, "overflow": []}, width
+
+
+def test_assets_stack_with_all_labels_on_phones_only(tmp_path, setup):
+    config, _, client = setup
+    config.inventory.path.write_text(
+        "asset_id,vendor,product,version\n" + "x" * 116 + ",Acme,Widget,1\n",
+        encoding="utf-8", newline="\n")
+    harness = finish_script("""
+      const wrap = document.querySelector('main .table-wrap');
+      const cells = [...wrap.querySelectorAll('tbody td')];
+      finish({overflow: wrap.scrollWidth - wrap.clientWidth,
+              labels: cells.map(cell => getComputedStyle(cell, '::before').content),
+              display: getComputedStyle(cells[0]).display});
+    """)
+    url = render_page(tmp_path, client, {"client": ""}, harness, path="/assets")
+    phone = report(dump_dom(url, width=390, height=800))
+    assert phone["overflow"] == 0
+    assert phone["display"] == "block"
+    assert [json.loads(label) for label in phone["labels"]] == [
+        "Asset", "Client", "Vendor", "Product", "Version", "Last scan coverage"]
+    desktop = report(dump_dom(url, width=1280, height=800))
+    assert desktop["display"] == "table-cell" and desktop["labels"] == ["none"] * 6
 
 
 def test_expanded_home_tables_fit_and_long_asset_ids_wrap(tmp_path, setup, monkeypatch):
@@ -1130,6 +1320,7 @@ def test_long_names_and_expanded_scores_fit(tmp_path, monkeypatch, path):
     StateStore(config.database_path).record_scan([finding_result("a", name, "Widget", "CVE-2026-0001")])
     with store.transaction() as db:
         db.execute("UPDATE watch_delivery SET status='failed', channel=?", ("m" * 64,))
+        db.execute("UPDATE watch_event SET rule='critical'")
     if path == "/watch/clients":
         path += "/" + key
     page, url = render_page(tmp_path, client, {"client": "", "name": name}, EXPANDED_BOUNDS,

@@ -76,7 +76,7 @@ OPERATION_LABELS = {
     "watch-evaluate": "Evaluate every stored CVE",
     "watch-notify": "Deliver pending alerts",
     "watch-retry-failed": "Retry failed deliveries",
-    "watch-retry-ambiguous": "Retry ambiguous deliveries",
+    "watch-retry-ambiguous": "Retry Unsure deliveries",
     "watch-run": "Watch run",
     "run": "Run scan and watch together",
     "notify-test": "Send channel test",
@@ -342,12 +342,15 @@ class JobStore:
     def recent(self, limit: int = MAX_HISTORY) -> tuple[Job, ...]:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_JOBS:
             raise ValueError("invalid job history limit")
-        return tuple(
-            self._job(row)
-            for row in self._rows(
-                "SELECT * FROM dashboard_job ORDER BY id DESC LIMIT ?", (limit,)
-            )
-        )
+        if limit == MAX_HISTORY:
+            # Retention applies to completed jobs. Active jobs have their own slots.
+            sql = """SELECT * FROM dashboard_job WHERE status IN ('queued','running')
+                     OR id IN (SELECT id FROM dashboard_job
+                               WHERE status IN ('succeeded','failed','cancelled')
+                               ORDER BY id DESC LIMIT ?) ORDER BY id DESC"""
+        else:
+            sql = "SELECT * FROM dashboard_job ORDER BY id DESC LIMIT ?"
+        return tuple(self._job(row) for row in self._rows(sql, (limit,)))
 
     def active(self) -> tuple[Job, ...]:
         return tuple(
@@ -551,23 +554,27 @@ def channel_names(config: AppConfig) -> tuple[str, ...]:
 
 
 def full_history_confirmation_required(config: AppConfig) -> bool:
-    """Whether the next sync would start the CLI's full-history path."""
+    return full_history_state(config) is not False
+
+
+def full_history_state(config: AppConfig) -> bool | None:
+    """Whether the next sync starts full history, or None if we cannot check."""
     if not config.watch.enabled:
         return False
     database = Path(config.watch.database)
     metadata: dict[str, str] = {}
-    if database.is_file():
-        try:
-            if any(Path(str(database) + suffix).exists() for suffix in ("-wal", "-journal")):
-                return True
-            with closing(sqlite3.connect(
-                f"{database.resolve().as_uri()}?mode=ro&immutable=1", uri=True, timeout=0.1
-            )) as db:
-                metadata = dict(db.execute("SELECT key,value FROM watch_meta"))
-        except (sqlite3.Error, OSError, ValueError):
-            # A corrupt or unreadable store cannot be inspected safely; make
-            # the operator confirm rather than silently passing --yes.
-            return True
+    try:
+        if not stat.S_ISREG(database.stat().st_mode):
+            return None
+        # Let SQLite read committed WAL frames and respect locks without waiting.
+        with closing(sqlite3.connect(
+            f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=0
+        )) as db:
+            metadata = dict(db.execute("SELECT key,value FROM watch_meta"))
+    except FileNotFoundError:
+        pass  # A new store uses the configured initial mode.
+    except (sqlite3.Error, OSError, ValueError):
+        return None
     first_run = "initialized_at" not in metadata
     if not first_run:
         return False
@@ -585,9 +592,11 @@ def build_command(
     backup_id: str | None = None,
     include_secrets: bool = False,
     include_managed: bool = True,
+    compress_state: bool = False,
     created_by: str | None = None,
     cve_id: str | None = None,
     actor: str | None = None,
+    account_consent: str | None = None,
 ) -> list[str]:
     """Build the CLI child command without a shell or any secret value."""
     if operation not in OPERATION_LABELS:
@@ -613,6 +622,8 @@ def build_command(
             args = [*base, "backup", "create"]
             if include_secrets:
                 args.append("--include-secrets")
+            if compress_state:
+                args.append("--compress-state")
             if not include_managed:
                 args.append("--no-managed")
             if created_by:
@@ -637,6 +648,8 @@ def build_command(
         from .web_assets import client_label
         label = client_label(client)
         args = [*base, "web", "exposure-lookup", f"--client={label}"]
+        if account_consent is not None:
+            args.extend(["--shodan-account", f"--consent-at={account_consent}"])
         if actor:
             args.append(f"--actor={actor}")
         return args

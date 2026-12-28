@@ -14,12 +14,9 @@
 {% if chart.state == 'available' %}
 <details class="disclosure home-chart-data">
 <summary>View data table</summary>
-{% call table_wrap(chart.table_label) %}
-<table>
-<caption>{{ chart.title }} values</caption>
+{% call table_wrap(chart.table_label, caption=chart.title ~ ' values') %}
 <thead><tr>{% for header in chart.headers %}<th scope="col">{{ header }}</th>{% endfor %}</tr></thead>
 <tbody>{% for row in chart.rows %}<tr>{% for cell in row.cells %}{% if loop.first %}<th scope="row">{{ cell }}</th>{% else %}<td{% if not chart.numeric_columns or loop.index0 in chart.numeric_columns %} class="num"{% endif %}>{{ cell }}</td>{% endif %}{% endfor %}</tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 </details>
 {% endif %}

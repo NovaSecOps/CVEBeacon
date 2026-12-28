@@ -11,22 +11,12 @@ import pytest
 from cvebeacon import dashboard_config as config_module
 from cvebeacon.dashboard_config_fields import FIELD_LABELS
 from cvebeacon.watch.channels import CHANNEL_TYPES
-from cvebeacon.watch.users import UserStore
-from test_dashboard import setup as base_setup
 from test_dashboard_accounts import accounts as account_fixture, login
 from test_dashboard_rule_builder import page_form
 
 
 _BANNED = re.compile(r"\b(TOML|safe|protected|working|healthy|all\s+set|not\s+affected)\b", re.I)
 _TABLE_NAME = re.compile(r"\[(?:watch\.channels|notifications\.(?:teams|email))\.[^]]+\]")
-
-
-@pytest.fixture
-def setup(base_setup, monkeypatch):
-    monkeypatch.setattr(
-        UserStore, "_trusted_directory_chain", staticmethod(lambda directory: ())
-    )
-    return base_setup
 
 
 @pytest.fixture

@@ -102,6 +102,24 @@ def writable(tmp_path):
     return config, users, users.authenticate("admin", PASSWORD)
 
 
+def test_unreadable_shared_file_gives_an_action_without_exposing_the_path(writable):
+    from cvebeacon.managed_inventory import publish_managed_inventory
+
+    config, users, proof = writable
+    missing = config.config_path.parent / "private-stock.csv"
+    config = replace(config, inventory=InventoryConfig(path=missing))
+    label = "Example"
+    path = config.inventory_directory / f"{client_key(label)}.json"
+    with pytest.raises(ConfigurationError) as error:
+        publish_managed_inventory(
+            config, path, [Asset("id", "Vendor", "Product", "1", client=label)],
+            expected_revision="empty", users=users, proof=proof, mode="add", client=label,
+            profile={"name": label, "notes": "", "contact": ""},
+        )
+    assert "cvebeacon inventory validate" in str(error.value)
+    assert missing.name not in str(error.value) and not path.exists()
+
+
 def test_publish_acquires_and_releases_the_inventory_lock(writable):
     from cvebeacon.errors import ConfigurationError
     from cvebeacon.locking import OperationLock

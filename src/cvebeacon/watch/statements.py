@@ -235,11 +235,11 @@ def build_fields(
             else MISSING
         ),
         "epss_date": _text(view.epss_date),
-        "kev": "yes" if kev_added is not None else "no" if {"cisa_kev", "eu_kev"} <= checked else "Unknown",
+        "kev": "yes" if view.cisa_listed or view.eu_listed else "no" if {"cisa_kev", "eu_kev"} <= checked else "Unknown",
         "kev_date_added": _text(kev_added),
         "kev_due_date": _text(view.cisa_kev_due),
         "kev_required_action": _text(view.cisa_required_action),
-        "eu_kev": "yes" if view.eu_kev_added is not None else "no" if "eu_kev" in checked else "Unknown",
+        "eu_kev": "yes" if view.eu_listed else "no" if "eu_kev" in checked else "Unknown",
         "ssvc_exploitation": _text(view.ssvc_exploitation),
         "cwes": ", ".join(view.cwes) or MISSING,
         "affected_products": _products(view) or MISSING,

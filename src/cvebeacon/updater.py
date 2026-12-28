@@ -123,6 +123,7 @@ REASON_STEPS = {
     "finalize-cleanup": "finalize-cleanup-failed",
 }
 ADVICE = {
+    "removal-refused": "Removal could not finish. Check installed versions and the updater log before trying again.",
     "update-busy": "Another update is running. Wait for it to finish and retry.",
     "config-busy": "A configuration change is in progress. Wait for it to finish and retry.",
     "run-busy": "A scan or another job holds the run lock. Check Operations and retry when it finishes.",
@@ -327,11 +328,18 @@ def _previous_advisory(path, *, parent=None):
     return info.st_dev, info.st_ino
 
 
+@dataclass(frozen=True)
+class Removal:
+    version: str
+    release_id: str
+
+
 def read_request(path):
     value = _json(read_bounded(path, MAX_REQUEST))
-    if not isinstance(value, dict) or set(value) != {"version", "user", "time"}:
+    if not isinstance(value, dict) or set(value) not in ({"version", "user", "time"},
+                                                       {"remove", "release_id", "user", "time"}):
         raise UpdateError("invalid update request fields")
-    release_version(value["version"])
+    release_version(value.get("remove", value.get("version")))
     if not isinstance(value["user"], str) or not re.fullmatch(r"[\w.@-]{1,128}", value["user"], re.ASCII):
         raise UpdateError("invalid update request user")
     if not isinstance(value["time"], str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", value["time"]):
@@ -340,19 +348,26 @@ def read_request(path):
         datetime.fromisoformat(value["time"])
     except ValueError:
         raise UpdateError("invalid update request time") from None
+    if "remove" in value:
+        if not isinstance(value["release_id"], str) or not re.fullmatch("[0-9a-f]{64}", value["release_id"]):
+            raise UpdateError("invalid removal request")
+        return Removal(value["remove"], value["release_id"])
     return value["version"]  # No identity, path or privilege comes from this file.
 
 
 def request_update(config, target, proof, users, *, current=None):
     if not config.update.enabled:
         raise UpdateError("updates are disabled")
-    release_version(target)
+    removal = isinstance(target, Removal)
+    release_version(target.version if removal else target)
     path, _ = control_paths(config.config_path)
     with users.transaction() as db:
         actor = users.require_admin_in(db, proof)
         try:
             original = path.lstat()
             waiting = read_request(path)
+            if removal or isinstance(waiting, Removal):
+                return waiting
             if not current or not release_version(waiting) <= release_version(current) < release_version(target):
                 return waiting
             # Only the watched name can be obsolete. The updater renames it
@@ -368,8 +383,10 @@ def request_update(config, target, proof, users, *, current=None):
                 path.unlink(missing_ok=True)
             except OSError as exc:
                 raise UpdateError("cannot remove the old request", reason_code="request-remove-failed") from exc
-        request = {"version": target, "user": actor.username, "time": stamp()}
-        users._append_audit(db, "update_request:" + target, actor.username, request["time"], actor=actor.username)
+        request = {"remove": target.version, "release_id": target.release_id} if removal else {"version": target}
+        request.update(user=actor.username, time=stamp())
+        action = "remove_version:" + target.version if removal else "update_request:" + target
+        users._append_audit(db, action, actor.username, request["time"], actor=actor.username)
     # Authorization and its audit are durable before the path unit can run.
     try:
         private_directory(path.parent)
@@ -410,6 +427,7 @@ def status_time(entry, key="time"):
 
 EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
 OUTCOMES = frozenset({
+    "removed",
     "adopted", "busy", "recovered; request again", "recovery-refused", "refused",
     "refused; administrator review required", "rollback-failed", "rolled-back", "up-to-date", "updated",
 })
@@ -1637,6 +1655,9 @@ class Updater:
                 raise
             if target is None:
                 return {"result": "no-request"}
+        removal = target if isinstance(target, Removal) and from_request else None
+        if removal:
+            target = removal.version
         if target is not None and diagnostic_version(target) is None:
             self.failure_reason = "version-invalid"
             self.event("version", "failed", reason=self.failure_reason)
@@ -1652,8 +1673,16 @@ class Updater:
                 return {"result": "busy", "version": target}
             raise
         try:
-            pending = self._read_pending(result="refused")
-            result = self._recover(pending) if pending else self._apply_or_restore(target)
+            if removal:
+                from .update_versions import remove
+                self.failure_reason = "removal-refused"
+                remove(self, removal)
+                self.failure_reason = pending = None
+                self.event("remove")
+                result = {"result": "removed", "version": target}
+            else:
+                pending = self._read_pending(result="refused")
+                result = self._recover(pending) if pending else self._apply_or_restore(target)
         except OPERATION_ERRORS:
             if requested:
                 reason = self.failure_reason or "update-failed"
@@ -2005,6 +2034,13 @@ def _suspend_requests(reason):
 
 def _cli(args, config=None):
     action = args.update_command
+    if action == "versions":
+        from .update_versions import inventory
+        rows, notice = inventory(args.config)
+        for row in rows:
+            row.pop("release_id")
+        print(json.dumps({"versions": rows, "notice": notice}, indent=2))
+        return 0
     if action == "guard":
         from .update_transaction import ensure_ready
         ensure_ready(args.role)

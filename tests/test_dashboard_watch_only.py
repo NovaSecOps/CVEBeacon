@@ -9,7 +9,11 @@ import pytest
 from cvebeacon import dashboard
 from cvebeacon.dashboard_jobs import build_command
 from cvebeacon.errors import ConfigurationError
+from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
+from cvebeacon.state import StateStore
+from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from test_dashboard_watch import record
 from watch_support import write_config
 
 PASSWORD = "Synthetic watch-only dashboard password"
@@ -335,3 +339,18 @@ def test_inventory_configuration_keeps_inventory_pages(tmp_path):
     operations = client.get("/operations/").text
     assert "Scan inventory" in operations
     assert "Unavailable: no inventory is configured." not in operations
+
+
+def test_cve_page_links_stored_findings_only_when_they_can_open(watch_only_client):
+    config, _, client = watch_only_client
+    cve = "CVE-2026-0001"
+    WatchStore(config.watch.database).upsert_nvd([record(cve)], catalogs=config.watch.sources)
+    page = client.get("/watch/cve/" + cve)
+    assert page.status_code == 200 and "Clients with matching assets" in page.text
+    assert "View stored findings" not in page.text
+    # Results from an inventory that was removed later stay readable.
+    asset = Asset("a", "Acme", "Widget", "1", client="Alder")
+    finding = Finding(asset, Vulnerability(cve), Applicability.AFFECTED, "high", "Match")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
+    assert "View stored findings for all clients" in client.get("/watch/cve/" + cve).text
+    assert "Alder" in client.get("/findings", query_string={"exact_cve": cve}).text
