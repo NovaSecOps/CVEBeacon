@@ -1091,19 +1091,38 @@ class StateStore:
             visible = ""
             counts_filter = ""
             params = ()
+            hidden = """json_extract(e.payload_json, '$.reason') IS ?
+                        AND json_extract(e.payload_json, '$.applicability') IS 'needs_review'"""
             if not include_cvedb_only:
-                visible = """WHERE NOT (json_extract(e.payload_json, '$.reason') IS ?
-                                  AND json_extract(e.payload_json, '$.applicability') IS 'needs_review')"""
+                visible = f"WHERE NOT ({hidden})"
                 params = (CVEDB_ONLY_REASON,)
                 # Accepted totals are historical. Only check the payload of outstanding deliveries.
                 counts_filter = f"""WHERE d.state='accepted' OR EXISTS (
                     SELECT 1 FROM events e {visible} AND e.event_id=d.event_id)"""
 
+            @lru_cache(maxsize=1)
+            def hidden_counts():
+                # Scan historical payloads only once for both lists. Look up
+                # channels only for the events excluded by the source filter.
+                return db.execute(
+                    "SELECT COUNT(*) AS events, COALESCE(SUM((SELECT COUNT(*) FROM deliveries d "
+                    f"WHERE d.event_id=e.event_id)), 0) AS deliveries FROM events e WHERE {hidden}", params,
+                ).fetchone()
+
+            recent_counts = {}
+
             def recent(part, sql):
                 if part not in parts:
                     return []
-                return _recent_alerts(db.execute(sql, (*params, RECENT_ROW_LIMIT + 1)),
-                                      vulncheck=include_vulncheck, cvedb=include_cvedb_only,
+                rows = db.execute(sql, (*params, RECENT_ROW_LIMIT + 1)).fetchall()
+                total = len(rows)
+                if total > RECENT_ROW_LIMIT:
+                    total = db.execute(f"SELECT COUNT(*) FROM {part}").fetchone()[0]
+                    if visible:
+                        total -= hidden_counts()[part]
+                if total > 20:
+                    recent_counts[part] = (min(total, RECENT_ROW_LIMIT), total)
+                return _recent_alerts(iter(rows), vulncheck=include_vulncheck, cvedb=include_cvedb_only,
                                       newest_scan_first=part == "events")
 
             latest = one("SELECT * FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1")
@@ -1189,6 +1208,7 @@ class StateStore:
                     asset_values)} if retained is not None and "reviews" in parts else {},
                 "assets": list(asset_checks()),
                 "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
+                "recent_counts": recent_counts,
                 "events": recent("events", f"""
                     SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type,{_RECENT_PAYLOAD} AS payload_json
                     FROM events e {visible} ORDER BY event_id DESC LIMIT ?"""),
@@ -1222,7 +1242,7 @@ class StateStore:
                                    completed_at, status, asset_count, coverage_unknown_count,
                                    ROW_NUMBER() OVER (
                                        PARTITION BY {week_start}
-                                       ORDER BY strftime('%Y-%m-%d %H:%M:%f', completed_at) DESC, run_id DESC
+                                       ORDER BY strftime('%Y-%m-%d %H:%M:%f', completed_at) DESC, rowid DESC
                                    ) AS week_position
                             FROM runs
                             WHERE strftime('%Y-%m-%d %H:%M:%f', completed_at) >= strftime('%Y-%m-%d %H:%M:%f', ?)

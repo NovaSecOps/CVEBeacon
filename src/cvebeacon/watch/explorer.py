@@ -309,7 +309,7 @@ def search(store, *, query="", source="", kev="", severity="", since=None, until
                 where.append("c.cve_id=?")
                 values.append(identifier)
             else:
-                tokens = re.findall(r"\w+", query, re.UNICODE)[:32]
+                tokens = re.findall(r"\w+", query, re.UNICODE)
                 legacy = int(db.execute("SELECT value FROM watch_meta WHERE key='schema_version'").fetchone()[0]) < 8
                 fts = bool(use_fts and tokens and (legacy or db.execute("SELECT 1 FROM sqlite_master WHERE name='watch_fts'").fetchone()))
                 if fts:

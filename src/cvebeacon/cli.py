@@ -1020,7 +1020,7 @@ def _run_stix_export(args, config: AppConfig) -> int:
 
 def _source_status(store: StateStore) -> list[dict[str, object]]:
     with store.reading() as db:
-        row = db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC LIMIT 1").fetchone()
+        row = db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1").fetchone()
         return [] if row is None else [dict(x) for x in db.execute("SELECT asset_id,source,status,checked_at,message,freshness_at FROM source_health WHERE run_id=? ORDER BY asset_id,source", (row[0],))]
 
 

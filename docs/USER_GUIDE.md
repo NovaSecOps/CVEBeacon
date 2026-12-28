@@ -721,7 +721,7 @@ cvebeacon source-status
 
 With an inventory, `doctor` shows scan history size, free disk space and estimated monthly growth under `space`. The time left covers history alone. Free up space if the next full backup cannot fit or less than a month remains. This warning leaves the exit code unchanged.
 
-`doctor --live` also performs a bounded query against enabled public sources without committing scan state and returns a nonzero status if any check fails. Without an inventory, `doctor` checks the watch deployment instead: configuration, the watch and state data directories, watch database, channels, sources and the native schedule; it says that inventory checks are skipped and exits nonzero only for a real problem. `doctor` also stops with code `2` when an installed Extensions or Automation package does not match the Core version. `source-status` reports the latest persisted scan’s per-asset source outcome, including failed refreshes. An incomplete scan is recorded with run status `failed` and retains its source-health evidence and useful partial findings. Use `--verbose` for additional local diagnostics. Secrets and full webhook URLs are not printed.
+`doctor --live` also performs a bounded query against enabled public sources without committing scan state and returns a nonzero status if any check fails. Without an inventory, `doctor` checks the watch deployment instead: configuration, the watch and state data directories, watch database, channels, sources and the native schedule; it says that inventory checks are skipped and exits nonzero only for a real problem. `doctor` also stops with code `2` when an installed Extensions or Automation package does not match the Core version. `source-status` reports the latest persisted scan’s per-asset source outcome, including failed refreshes. When completion times tie, source status and the weekly coverage chart use the scan recorded last. An incomplete scan is recorded with run status `failed` and retains its source-health evidence and useful partial findings. Use `--verbose` for additional local diagnostics. Secrets and full webhook URLs are not printed.
 
 Common failures:
 
@@ -812,7 +812,7 @@ Later alerts cover new or materially changed findings and any outstanding
 delivery work. Other review reasons keep individual lines. The dashboard’s
 **Recent changes** and **Recent scan deliveries** link each summary
 to matching **Findings**. Each list examines up to 2,000 recent events or
-deliveries and displays up to 20 lines. At the limit, “at least” means the
+deliveries and displays up to 20 lines. On longer lists, Home shows the sample size and the total. At the limit, “at least” means the
 count covers only the records examined. **History** retains every event
 and delivery totals still count events. Watch rules and single-CVE statements are independent.
 

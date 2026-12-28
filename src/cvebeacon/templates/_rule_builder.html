@@ -190,6 +190,7 @@
   {% else %}
     <p>{{ match.get('match_count', 0) }} of the {{ match.get('stored', 0) }} most recently changed stored CVEs match this rule.</p>
     {% if match.get('matches') %}
+      {% if match.matches|length < match.match_count %}<p>Showing the first {{ match.matches|length }} of {{ match.match_count }} matches.</p>{% endif %}
       <ul>
       {% for item in match.get('matches') %}
         <li>{% if has_endpoint('watch.cve') %}<a href="{{ url_for('watch.cve', cve_id=item.get('cve_id')) }}">{{ item.get('cve_id') }}</a>{% else %}{{ item.get('cve_id') }}{% endif %}{% if item.get('score') is not none %} · highest score {{ item.get('score') }}{% endif %}{% if item.get('reasons') %} · {{ item.get('reasons')|join('; ') }}{% endif %}</li>

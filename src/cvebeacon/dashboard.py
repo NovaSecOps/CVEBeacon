@@ -1367,9 +1367,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         cursor = _text(request.args, "before")
         if cursor and (not cursor.isascii() or not cursor.isdigit() or not 1 <= int(cursor) <= 2**63 - 1):
             abort(400)
-        rows = store.history(asset_id=asset_id or None, cve_id=cve_id or None, limit=200, before_event_id=int(cursor) if cursor else None)
-        return render_template("history.html", rows=rows, asset_id=asset_id, cve_id=cve_id,
-                               next_cursor=rows[-1]["event_id"] if len(rows) == 200 else None)
+        rows = store.history(asset_id=asset_id or None, cve_id=cve_id or None, limit=201, before_event_id=int(cursor) if cursor else None)
+        return render_template("history.html", rows=rows[:200], asset_id=asset_id, cve_id=cve_id,
+                               next_cursor=rows[199]["event_id"] if len(rows) > 200 else None)
 
     @app.get("/event/<int:event_id>")
     @requires("view")

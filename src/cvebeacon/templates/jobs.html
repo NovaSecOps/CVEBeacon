@@ -4,8 +4,8 @@
 {% from 'ui.html' import page_header, callout, empty_state, table_wrap, badge, link_button, explain %}
 {% block title %}Job history · CVEBeacon{% endblock %}
 {% block content %}
-{% call page_header('Job history', 'Every task the dashboard has started. Open a job to see its log and result.') %}{{ link_button('Back to Operations', url_for('operations.index'), kind='secondary') }}{% endcall %}
-{% call callout('info', 'How long jobs are kept') %}<p>This page shows the most recent {{ max_jobs }} jobs. Older job rows and their logs are removed automatically. Each start and outcome is also in the account audit trail.</p>{% endcall %}
+{% call page_header('Job history', 'Recent tasks the dashboard has started. Open a job to see its log and result.') %}{{ link_button('Back to Operations', url_for('operations.index'), kind='secondary') }}{% endcall %}
+{% call callout('info', 'How long jobs are kept') %}<p>This page shows all active jobs and the most recent {{ max_jobs }} finished jobs. Older job rows and their logs are removed automatically. Each start and outcome is also in the account audit trail.</p>{% endcall %}
 {% if jobs is none %}
 {% call callout('warning') %}<p>Job history is unavailable.</p>{% endcall %}
 {% elif jobs %}

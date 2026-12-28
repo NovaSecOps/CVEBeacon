@@ -145,6 +145,7 @@
 <a class="btn btn-secondary btn-small" href="{{ product_urls['category'] }}" {% if flt['view'] == 'category' %}aria-current="page"{% endif %}>By category</a></p>
 
 {% call card('Detected products', 'Software found on the saved sites. Each result is a hint that a person should review, not proof of what is installed.', id='detected-products') %}
+{% if findings_notice %}{% call callout('warning') %}<p>{{ findings_notice }}</p>{% endcall %}{% endif %}
 {% if not products %}
 {{ empty_state('No products detected yet', 'Run detection after saving an authorised site. Detection results are hints for review, not proof of what is installed.', url_for('web.detection', client=client), 'Open Detection') }}
 <p><a href="{{ url_for('web.sites', client=client, _anchor='add-asset') }}">Add a site</a></p>

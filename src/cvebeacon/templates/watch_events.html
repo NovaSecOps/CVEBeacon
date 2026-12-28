@@ -72,7 +72,7 @@
   <td role="cell" data-label="Rule">{{ row.rule }}</td>
   {% set outcome = delivery[row.id] %}
   <td role="cell" data-label="Delivery">{{ outcome.summary }}
-    {% if outcome.latest %}<div>Latest recorded failure{% if outcome.truncated %} in partial results{% endif %} {{ stamp(outcome.latest) }}</div>{% endif %}
+    {% if outcome.latest %}<div>Latest recorded failure {{ stamp(outcome.latest) }}</div>{% endif %}
     {% if outcome.details %}<div><a href="{{ url_for('watch.cve', cve_id=row.cve_id, client=filters.client or none, _anchor='events') }}">Recent deliveries<span class="visually-hidden"> for {{ row.cve_id }}</span></a></div>{% endif %}
   </td>
   <td role="cell" data-label="Reported for all clients">{% set item = marks.get(row.cve_id) %}{% if item %}{{ badge('Reported by ' ~ watch_identity(item.by, item.username), 'info') }}{% else %}<span class="muted">not reported</span>{% endif %}</td>

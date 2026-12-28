@@ -125,7 +125,8 @@ still count in the delivery totals below. A successful retry clears the failure.
 
 Open **Operations** to retry. With run permission, choose **Scan inventory**
 to retry scan alerts or **Deliver pending alerts** for Watch alerts due for
-another attempt. If Watch shows **Gave up**, fix the channel first. Someone
+another attempt. Watch skips deliveries still waiting for their retry time
+before it fills a batch, so they cannot delay alerts that are ready. If Watch shows **Gave up**, fix the channel first. Someone
 with retry permission can then choose **Retry failed deliveries**. This
 retries all failed Watch deliveries on enabled channels. Either retry can
 cover several CVEs. Check the destination before choosing **Retry Unsure
@@ -184,6 +185,10 @@ incomplete totals if it cannot read a finding's summary.
 
 **Recent changes** shows the recorded client and flags KEV listings from
 CISA and EU, plus VulnCheck and Shodan CVEDB when enabled.
+Recent changes and recent scan deliveries each show up to 20 lines from the
+latest 2,000 visible records. Larger lists show how many records were considered
+and the full total. **History** lists up to 200 events per page. **Older events**
+appears only when more events match.
 **Notification delivery** follows. Scan alerts
 and CVE watch alerts have separate totals by channel and state, failures first.
 A scan failure total links to **Recent scan deliveries** only when the table
@@ -233,9 +238,9 @@ its result.
 
 ## Views and investigation
 
-- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success.
-  For waiting or failed deliveries, **Recent deliveries** opens **Events** on the CVE page. Older alerts may be outside that list.
-  **Latest recorded failure** uses the most recent recorded time among matching **Failed** and **Gave up** deliveries. Partial results cover only the channels shown. A retry can replace a failure time. Waiting alone does not mean a delivery failed.
+- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes count all matching channels.
+  For waiting or failed deliveries, **Recent deliveries** opens **Events** on the CVE page. The list shows the latest 50 alerts and up to 20 channels per alert. When more exist, it shows the totals and links to the full alert list for that CVE.
+  **Latest recorded failure** uses the most recent recorded time among matching **Failed** and **Gave up** deliveries. The time includes matching channels beyond the 20 shown on the CVE page. A retry can replace a failure time. Waiting alone does not mean a delivery failed.
   Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
 - **Findings** counts matches across all pages. **CISA KEV findings** counts matches per asset and advisory. **CISA KEV CVEs** on Home counts each CVE once. A zero applies to the current filters. **Switch to Needs review**, for example, replaces the current applicability filter. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
 - **Coverage** lists current assets with no conclusive scan result, including assets awaiting their first scan. Only asset filters apply. **Back to findings** restores the original finding filters and page. **Clear all** removes every filter and keeps Coverage open.
@@ -388,7 +393,7 @@ Operations shows whether monitoring is “Scheduled automatically”, “Paused�
 
 **Cancel.** Cancelling a running job sends the documented interrupt: `SIGINT` to the command's process group on Linux, or `Ctrl+Break` on Windows. The CLI handles both interrupts through its cleanup path. Windows jobs require a console and a separate process group; console-less operation is refused. After three seconds without exit, the dashboard terminates the child, waits another two seconds, then kills it if necessary. Forced termination is labelled explicitly because cleanup is not confirmed. An interrupt the dashboard did not request, such as an external break or a running-job dashboard shutdown, is reported as an external interrupt rather than a cancellation and its audit entry names no cancelling account. Capture failures and orderly dashboard shutdown also stop and reap the child, including when cancellation bookkeeping fails. Queued rows whose cancellation cannot be saved remain stored for restart recovery. A queued job can be cancelled before it starts; cancellation records the requesting account separately from the starter.
 
-**History.** The last 200 terminal jobs are kept in `dashboard-jobs.db` inside the private `dashboard-jobs/` directory beside the state database, with the job logs in the same directory. Active jobs and logs are never pruned. At most 20 jobs may be queued or running; further submissions receive a conflict response. The directory is created 0700 on POSIX or with a protected owner-only ACL on Windows, and an existing directory that is accessible to other accounts is refused. The database and log files are created owner-only, without following links. Existing linked or non-regular log files are refused. Every job start, cancellation request and outcome is appended to the chained account audit trail with its job identifier and operation. Failed outcome appends stay pending and are retried independently, and their rows and logs remain retained. Transient storage or audit failures are logged and retried with a delay capped at five seconds; later jobs can still run once storage recovers. A dashboard restart marks jobs that were still queued or running as failed, because the tracking process no longer exists.
+**History.** Job history shows all queued and running jobs alongside the last 200 finished jobs. The last 200 terminal jobs are kept in `dashboard-jobs.db` inside the private `dashboard-jobs/` directory beside the state database, with the job logs in the same directory. Active jobs and logs are never pruned. At most 20 jobs may be queued or running; further submissions receive a conflict response. The directory is created 0700 on POSIX or with a protected owner-only ACL on Windows, and an existing directory that is accessible to other accounts is refused. The database and log files are created owner-only, without following links. Existing linked or non-regular log files are refused. Every job start, cancellation request and outcome is appended to the chained account audit trail with its job identifier and operation. Failed outcome appends stay pending and are retried independently, and their rows and logs remain retained. Transient storage or audit failures are logged and retried with a delay capped at five seconds; later jobs can still run once storage recovers. A dashboard restart marks jobs that were still queued or running as failed, because the tracking process no longer exists.
 
 **Full history.** Operations asks for confirmation before a first Watch sync
 that would download the full history. It reads the last saved settings without
@@ -399,7 +404,9 @@ button appears below its task description.
 
 ## Client web technology detection
 
-**Web assets** is its own section in the sidebar. **Overview** summarises the
+**Web assets** is its own section in the sidebar. The client switcher lists up
+to eight saved clients and shows the total when there are more. Use **All clients**
+to find another client. **Overview** summarises the
 client's sites, detected products, latest detection, inventory changes and next
 actions. In **Next steps**, choose **Review products** to see only products
 that need review. The list also points to expired or soon-to-expire site
@@ -408,7 +415,7 @@ that still need a decision when sync is off. It suggests adding ready products
 only when managed inventories are on.
 **Sites** holds the saved list, add and change forms and bulk import.
 **Detection** holds the plan and run controls, the latest run summary with its
-notes, the entries to review and the last detection job. **Products** holds the
+notes, the entries to review and the latest detection job in retained history. **Products** holds the
 product summary, filters with active chips, the By site, By technology and By
 category views, the inventory and report-mark actions and the review hints.
 **Changes** holds the inventory sync settings and the proposed additions,
@@ -662,7 +669,9 @@ still requires a fresh authorisation attestation. Reaching the redirect limit
 points to the Maximum redirects field. Request counts include connection
 attempts and redirects. The page never renders response bodies, cookie values
 or arbitrary response fields. The Detection review table shows up to 1,000
-entries. Complete records stay in the private files.
+entries. The tabs, next steps and Detection count every saved entry. When
+there are more than 1,000, the table states how many it shows and how many
+are saved. The remaining entries stay in the private files.
 
 The client's inventory page links to **Web assets** and shows the number of
 authorised sites saved for that client. Web asset filenames remain keyed by the
@@ -903,7 +912,8 @@ unavailable when the account store is missing.
 
 Results are informational only and are labelled "Reported by Shodan InternetDB;
 unverified". They never create inventory rows, findings or alerts. CVE IDs link
-to the local CVE detail page when that CVE exists in the watch database. The
+to the local CVE detail page when that CVE exists in the watch database.
+The page checks every ID in the saved results against that database. The
 latest result per client is stored in `<data>/web-exposure/<client-key>.json`
 with owner-only permissions, separate from the `web-assets/` allowlists. The
 reader validates the whole file; malformed content is shown as "stored results
@@ -1006,7 +1016,15 @@ without matching findings. JSON nests CVEs under each detection and includes
 the window and filters. The report displays up to 1,000 detections and 200 CVEs per
 detection. **By technology** splits long tables into pages and keeps each row's
 CVE details together. **Previous** and **Next** preserve the filters. Summary
-counts cover all matching rows. Exports include up to 50,000 CVE entries across all technologies.
+counts cover all matching rows. Exports include up to 50,000 CVE entries across
+all technologies. If more match, the report shows the export limit and total
+before download. The workbook, JSON notices and CSV response headers also
+give both numbers.
+
+Products and the report read up to 200,000 current findings for the selected
+technologies before applying CVE date and severity filters. If more qualify,
+counts can be incomplete. A notice shows how many findings were used and
+the total. Narrow the site or technology selection to see complete counts.
 
 **Printable view** shows a card for each displayed detection and the same
 site totals as the report. Use the browser's Print command and choose **Save
@@ -1844,7 +1862,8 @@ first.
 
 **Check against recent CVEs** is a read-only preview against the 100 most
 recently modified stored CVEs. It reports the match count and shows up to ten
-matching IDs; it does not queue or send alerts or change watch state. A rule
+matching IDs. When there are more, it shows how many IDs are listed out of
+all matches in the preview. It does not queue or send alerts or change watch state. A rule
 configuration with more than 101 rules is read-only in the dashboard editor;
 edit that configuration file directly.
 Unrecognized configuration fields must be reviewed outside the editor before
@@ -2158,8 +2177,8 @@ when moving between pages. Use **Clear filters** to reset them.
 Filters combine with AND across fields and OR between choices in the same field.
 Events and reported status each take a single choice.
 Results sort by publication, modification, CVSS, EPSS or KEV. Searches are
-limited to 256 characters and use FTS5 word prefixes when available, with literal
-LIKE fallback.
+limited to 256 characters. With FTS5, every word in the search must match
+a word prefix. Without FTS5 the search uses literal LIKE matching.
 The CVSS and exploitation indexes are built on the first watch write after
 upgrading. Broad filters can take longer on databases awaiting that write.
 

@@ -1214,4 +1214,4 @@ def test_dashboard_distinguishes_collection_truncation_from_display_limit(setup,
     assert "Fingerprint analysis stopped early for 2 sites" in page.text
     assert "Fingerprint analysis encountered an error" in page.text
     assert "Web analysis reached its time limit on 1 site" in page.text
-    assert ("Showing the first 1,000 saved entries per table" in page.text) == (persisted_entry_count > 1000)
+    assert (f"Showing the first 1,000 of {persisted_entry_count:,} saved entries." in page.text) == (persisted_entry_count > 1000)

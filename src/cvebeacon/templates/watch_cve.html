@@ -171,6 +171,7 @@
 {% endcall %}
 
 {% call card('Events', 'Alerts stored for this CVE, newest first.', id='events') %}
+{% if event_count > event_rows|length %}<p class="muted">Showing the latest {{ event_rows|length }} of {{ event_count }} alerts. <a href="{{ url_for('watch.events', cve=cve_id) }}">View all alerts for this CVE</a></p>{% endif %}
 {% call table_wrap('Stored events and delivery outcomes', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Time</th><th role="columnheader" scope="col">Rule</th><th role="columnheader" scope="col">Kind</th><th role="columnheader" scope="col">First check</th><th role="columnheader" scope="col">Reasons</th><th role="columnheader" scope="col">Published</th><th role="columnheader" scope="col">First stored in Watch</th><th role="columnheader" scope="col">Deliveries</th></tr></thead>
 <tbody role="rowgroup">{% for row in event_rows %}<tr role="row">
