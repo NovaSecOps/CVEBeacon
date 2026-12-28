@@ -1686,6 +1686,26 @@ def test_schedule_names_other_target_before_replacement(ops, monkeypatch, system
     assert any(args == ["crontab", "-"] or "/Create" in args for args, _ in calls)
 
 
+def test_schedule_page_can_replace_a_partly_paused_block(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    state = {}
+    runner, _ = fake_scheduler(state)
+    app.extensions["dashboard_schedule_runner"] = runner
+    scheduling.install(scheduling.make_plan(config.config_path, times="07:00,19:15"), run=runner)
+    first, line, rest = state["text"].split("\n", 2)
+    state["text"] = "\n".join((first, scheduling.CRON_PAUSED + line, rest))
+    login(client, "scheduler")
+    page = client.get("/operations/schedule").text
+    assert "changed by hand" in page and ">Installed<" not in page and ">Pause</button>" not in page
+    form = dict(mode="interval", every="6", command="watch")
+    confirm = re.search(r'name="replace" value="([^"]+)"', page)
+    if confirm:
+        form["replace"] = confirm[1]
+    assert submit(client, "/operations/schedule/install", **form).status_code == 303
+    assert "PAUSED" not in state["text"] and "watch run" in state["text"]
+
+
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
 def test_schedule_distinguishes_interpreters_in_one_directory(ops, monkeypatch, system):
     config, _, app, client = ops

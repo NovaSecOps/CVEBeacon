@@ -324,13 +324,61 @@ def test_failed_delivery_waits_for_backoff_then_retries(tmp_path):
     assert rows(store) == [("hook", "sent", 1, None)]
 
 
-def test_retry_delay_doubles_and_caps(tmp_path):
+@pytest.mark.parametrize("initial", [False, True])
+def test_retry_delay_doubles_and_caps(tmp_path, initial):
     config = make_config(tmp_path)
-    store = seed(config)
-    assert store.delivery_retry_delay(1) == timedelta(minutes=5)
-    assert store.delivery_retry_delay(2) == timedelta(minutes=10)
-    assert store.delivery_retry_delay(10) == timedelta(hours=6)
-    assert store.delivery_retry_delay(50) == timedelta(hours=6)
+    store = seed(config, initial=initial)
+    sent = []
+    for attempts, minutes in ((1, 5), (2, 10), (3, 20), (4, 40), (5, 80), (6, 160), (7, 320), (8, 360), (9, 360)):
+        with sqlite3.connect(store.path) as db:
+            db.execute("UPDATE watch_delivery SET status='failed', attempts=?, updated_at=?", (attempts, NOW.isoformat()))
+        for wait in (timedelta(minutes=-1), timedelta(minutes=minutes, seconds=-1), timedelta(minutes=minutes)):
+            deliver(config, store, lambda _: sent.append(attempts) or httpx.Response(200, json={}), clock=lambda: NOW + wait)
+            assert sent.count(attempts) == (wait == timedelta(minutes=minutes))
+
+
+def test_waiting_failures_do_not_hide_a_new_alert(tmp_path):
+    config = make_config(tmp_path)
+    store = seed(config, identifiers=tuple(f"CVE-2026-{number:04d}" for number in range(1, 1001)))
+    assert deliver(config, store, lambda _: httpx.Response(500)).channels[0].failed == 1000
+    store = seed(config, identifiers=("CVE-2026-5000",))
+    due = store.delivery_events("hook", now=NOW + timedelta(minutes=1))
+    assert [event.cve_id for event in due] == ["CVE-2026-5000"]
+
+
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_a_delivery_saved_while_the_clock_was_ahead_is_not_stuck(tmp_path, initial, interrupted):
+    config = make_config(tmp_path)
+    store = seed(config, initial=initial)
+    ahead = (NOW + timedelta(days=60)).isoformat()
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE watch_delivery SET status=?, attempts=1, updated_at=?",
+                   ("sending" if interrupted else "failed", ahead))
+    sent = []
+    for hours in (1, 24):
+        now = NOW + timedelta(hours=hours)
+        store = WatchStore(store.path, clock=lambda: now)
+        deliver(config, store, lambda _: sent.append(hours) or httpx.Response(200, json={}), clock=lambda: now)
+    # An interrupted send may have arrived, so it is reported and not sent again.
+    assert sent == ([] if interrupted else [1])
+    assert rows(store)[0][1] == ("ambiguous" if interrupted else "sent")
+
+
+def test_a_teams_bot_wait_saved_while_the_clock_was_ahead_is_not_stuck(tmp_path):
+    store = seed(make_config(tmp_path))
+    key = ("bot", "tenant", "app", "recipient", "message")
+    now = NOW + timedelta(days=60)
+    store = WatchStore(store.path, clock=lambda: now)
+
+    def claim():
+        return store.claim_teams_bot_recipient(key, retry_ambiguous=False, now=now.timestamp())
+
+    assert claim() == "sending"
+    store.finish_teams_bot_recipient(key, "failed", error="HTTP 429", not_before=now.timestamp() + 30)
+    assert claim() == "deferred"
+    now = NOW + timedelta(hours=1)
+    assert claim() == "sending"
 
 
 def test_gives_up_after_ten_attempts(tmp_path):
