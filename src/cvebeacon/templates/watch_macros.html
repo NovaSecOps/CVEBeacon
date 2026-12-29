@@ -24,6 +24,21 @@
 {%- if view.euvd_exploited_since and view.ssvc_exploitation in ('none', 'poc') %} · {{ view.ssvc_exploitation }} ({{ view.ssvc_source }}){% endif %}
 {%- endmacro %}
 
+{#- Software from the inventory scan, with the versions that were checked. -#}
+{% macro software(groups, limit=3, partial=false) -%}
+{% for item in groups[:limit] %}{{ '; ' if not loop.first }}{{ item.name }}{% if item.versions %} {{ item.versions[:3] | join(', ') }}{% if item.versions | length > 3 %} and {{ item.versions | length - 3 }} more version{{ '' if item.versions | length == 4 else 's' }}{% endif %}{% endif %}{% if item.unknown %} (version unknown){% endif %}{% endfor %}
+{%- if groups | length > limit %}; {{ groups | length - limit }} more product{{ '' if groups | length - limit == 1 else 's' }}{% endif %}{% if partial %}; more assets not listed here{% endif %}
+{%- endmacro %}
+
+{#- Software named by the CVE record. It says nothing about the inventory. -#}
+{% macro record_software(view) -%}
+{%- if view and view.products %}{{ view.products[:3] | join(', ') }}{% if view.products | length > 3 %} and {{ view.products | length - 3 }} more{% endif %}{% if view.vendors %} ({{ view.vendors[:3] | join(', ') }}){% endif %}{% endif -%}
+{%- endmacro %}
+
+{% macro reasons(items) -%}
+{% for item in items %}{{ '; ' if not loop.first }}{{ alert_reason(item) }}{% endfor %}
+{%- endmacro %}
+
 {#- Plain-language names for stored event kinds. The raw kind is still shown on the pages. -#}
 {% macro event_kind(kind) -%}
 {%- set labels = {

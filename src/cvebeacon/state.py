@@ -98,7 +98,7 @@ _LEGACY_ASSET_FIELDS = {"asset_id", "vendor", "product", "version"}
 _APPLICABILITIES = frozenset(item.value for item in Applicability)
 _CVSS_FIELDS = ("cvss_score", "cvss_vector", "cvss_version")
 # Keep only filter, count and sort fields in memory across the whole list.
-_SUMMARY_FLAGS = ("cisa_kev", "eu_kev", "vulncheck_kev")
+_SUMMARY_FLAGS = ("cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
 _SUMMARY_FIELDS = ("cve_id", "advisory_id", "aliases", "source_ids", "cvss_score") + _SUMMARY_FLAGS
 _SUMMARY_PAYLOAD = (
     "CASE WHEN json_valid(payload_json) THEN json_quote(json_extract(payload_json, '$.asset')) END AS asset, "
@@ -517,6 +517,7 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> Iter
     for row in rows:
         item = dict(row)
         asset, applicability, reason, *values = json.loads(item.pop("payload_json"))
+        item["asset"] = asset
         event = "event_type" in item
         vuln = dict(zip(_EVENT_FIELDS if event else _RECENT_VULN_FIELDS, values))
         priority = risk(vuln, vulncheck=vulncheck, cvedb=cvedb)
@@ -1422,7 +1423,8 @@ class StateStore:
                     (state, changed, error, channel, *chunk),
                 )
 
-    def history(self, *, asset_id: str | None = None, cve_id: str | None = None, limit: int = 100, before_event_id: int | None = None) -> list[dict[str, object]]:
+    def history(self, *, asset_id: str | None = None, cve_id: str | None = None, limit: int = 100,
+                before_event_id: int | None = None, include_asset: bool = False) -> list[dict[str, object]]:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10_000:
             raise StateError("history limit must be an integer from 1 through 10000")
         clauses, values = [], []
@@ -1444,8 +1446,17 @@ class StateStore:
             clauses.append("event_id<?"); values.append(before_event_id)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self.reading() as db:
-            rows = db.execute(f"SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type FROM events{where} ORDER BY event_id DESC LIMIT ?", (*values, limit)).fetchall()
-            return [dict(row) for row in rows]
+            fields = "event_id,run_id,occurred_at,asset_id,cve_id,event_type"
+            if include_asset:
+                fields += ",CASE WHEN json_valid(payload_json) THEN json_quote(json_extract(payload_json,'$.asset')) END AS asset"
+            rows = db.execute(f"SELECT {fields} FROM events{where} ORDER BY event_id DESC LIMIT ?", (*values, limit))
+            result = [dict(row) for row in rows]
+            if include_asset:
+                for item in result:
+                    asset = _decode(item.pop("asset"))
+                    if _valid_asset(asset) and asset["asset_id"] == item["asset_id"]:
+                        item["asset"] = asset
+            return result
 
     def latest_findings(self, *, unreadable: dict[str, set[str]] | None = None) -> list[dict[str, object]]:
         """Keep unreadable rows in the scan baseline as review-only placeholders."""

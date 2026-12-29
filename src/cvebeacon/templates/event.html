@@ -12,7 +12,10 @@
 {% call card('What this event records', 'The asset, CVE and change type stored with this observation.') %}
 {{ definition_list([
   ('Event type', 'A new finding' if event.event_type == 'new' else 'A changed finding' if event.event_type == 'changed' else event.event_type),
-  ('Asset', event.finding.asset.asset_id),
+  ('Asset', asset_name(event.finding.asset)),
+  ('Client', event.finding.asset.client or 'No client'),
+  ('System', event.finding.asset.system_id or 'Not recorded'),
+  ('Asset ID', event.finding.asset.asset_id),
   ('CVE', event.finding.vulnerability.cve_id),
   ('Vendor', event.finding.asset.vendor),
   ('Product', event.finding.asset.product),

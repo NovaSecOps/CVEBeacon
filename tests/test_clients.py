@@ -656,5 +656,11 @@ def test_client_counts_without_cvedb_stay_linear_with_many_findings(tmp_path):
                        (cve, now, now, json.dumps({"reason": reason})))
         db.set_progress_handler(lambda: work.append(1) and None, 1000)
         rows = clients_module._client_page_rows(db, "run", ["acme"], include_cvedb_only=False)
-    assert rows[0]["total"] == 1500
-    assert len(work) < 1500
+        assert rows[0]["total"] == 1500
+        assert len(work) < 1500
+        work.clear()
+        db.set_progress_handler(lambda: work.append(1) or len(work) > 1500, 1000)
+        matches, overflow = clients_module._client_cves_from_run(
+            db, "run", ["acme"], include_cvedb_only=False)
+        assert len(matches) == 1500 and not overflow
+        assert len(work) < 1500

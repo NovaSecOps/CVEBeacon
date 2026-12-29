@@ -25,6 +25,7 @@ from .version_warnings import VersionWarnings
 from .web_inventory import WEB_ASSET_ID
 
 PAGE_SIZE = 50
+PRIORITY_LIMIT = 5
 LISTS = {"cisa_kev": "CISA", "eu_kev": "EU", "vulncheck": "VulnCheck"}
 CORE = {"nvd", "euvd", "cve_list", "osv"}
 TERMS = (
@@ -582,6 +583,46 @@ def _totals(rows):
                 one_scan=sum(not row["comparable"] for row in rows))
 
 
+def _priorities(rows, list_label, lists):
+    """Rank saved signals across all clients without changing table order."""
+    candidates = []
+    total = 0
+    fields = ((0, "Affected advisories"), (2, "Advisories needing review"),
+              (4, "Inconclusive assets"), (6, "Assets needing review"))
+    for row in rows:
+        now, then = row["now"], row["then"]
+        if now is None:
+            continue
+        known = now[1] if lists else 0
+        added = row["added"] if row["comparable"] else 0
+        increases = [max(0, now[index] - then[index]) if row["comparable"] else 0
+                     for index, _ in fields]
+        if not (known or added or any(increases)):
+            continue
+        reasons = []
+        if known:
+            reasons.append(f"{known} affected advisor{'y' if known == 1 else 'ies'} in {list_label} (known exploited)")
+        if added:
+            reasons.append(f"{added} new advisor{'y' if added == 1 else 'ies'}")
+        for (index, label), increase in zip(fields, increases):
+            if increase:
+                reasons.append(f"{label} {then[index]} → {now[index]}")
+        notes = []
+        if then is None:
+            notes.append("No earlier results. Changes cannot be measured.")
+        if lists and now[3]:
+            notes.append(f"KEV status not recorded for {now[3]} affected advisor{'y' if now[3] == 1 else 'ies'}.")
+        if row["gaps"]:
+            notes.append("Partial checks.")
+        if row["held"]:
+            notes.append(f"{row['held']} advisor{'y' if row['held'] == 1 else 'ies'} not compared.")
+        rank = (-known, -added, *(-value for value in increases), row["name"].casefold(), row["name"])
+        item = dict(name=row["name"], reasons=reasons, notes=notes, rank=rank)
+        candidates = nsmallest(PRIORITY_LIMIT, [*candidates, item], key=itemgetter("rank"))
+        total += 1
+    return candidates, total
+
+
 def _month_scans(db, month):
     """Use UTC completion times, breaking ties in the same order as the latest view."""
     start = month.isoformat()
@@ -691,9 +732,11 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30, mont
         if write_client:
             return report
         totals = None if single else _totals(rows)
+        priorities, priority_total = _priorities(rows, label, enabled) if not single and not printable else ([], 0)
         if not printable and not single:
             rows = rows[start:start + PAGE_SIZE]
         return dict(**report, oldest=first[1] if first else None,
-                    more=start + PAGE_SIZE < len(names), single=single, totals=totals, clients=rows)
+                    more=start + PAGE_SIZE < len(names), single=single, totals=totals, clients=rows,
+                    priorities=priorities, priority_total=priority_total)
 
     return _read(path, read, None if Path(path).exists() else {})

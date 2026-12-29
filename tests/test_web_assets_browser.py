@@ -1273,6 +1273,8 @@ def test_assets_stack_with_all_labels_on_phones_only(tmp_path, setup):
       const wrap = document.querySelector('main .table-wrap');
       const cells = [...wrap.querySelectorAll('tbody td')];
       finish({overflow: wrap.scrollWidth - wrap.clientWidth,
+              product: cells[0].querySelector('a').textContent,
+              identity: cells[0].querySelector('.asset-ref').textContent,
               labels: cells.map(cell => getComputedStyle(cell, '::before').content),
               display: getComputedStyle(cells[0]).display});
     """)
@@ -1281,9 +1283,12 @@ def test_assets_stack_with_all_labels_on_phones_only(tmp_path, setup):
     assert phone["overflow"] == 0
     assert phone["display"] == "block"
     assert [json.loads(label) for label in phone["labels"]] == [
-        "Asset", "Client", "Vendor", "Product", "Version", "Last scan coverage"]
+        "Asset", "Client", "System", "Version", "Last scan coverage"]
+    assert phone["product"] == "Acme Widget" and "x" * 116 in phone["identity"]
     desktop = report(dump_dom(url, width=1280, height=800))
-    assert desktop["display"] == "table-cell" and desktop["labels"] == ["none"] * 6
+    assert desktop["display"] == "table-cell" and desktop["labels"] == ["none"] * 5
+    assert desktop["product"] == phone["product"] and desktop["identity"] == phone["identity"]
+    assert desktop["overflow"] == 0
 
 
 def test_expanded_home_tables_fit_and_long_asset_ids_wrap(tmp_path, setup, monkeypatch):

@@ -247,6 +247,22 @@ def _page_number(values, name="page") -> int:
     return int(raw)
 
 
+def _asset_name(asset) -> str:
+    """Prefer recognizable inventory labels. The ID remains the exact lookup key."""
+    fields = asset.to_dict() if isinstance(asset, Asset) else asset
+    product = (fields.get("product") or "").strip()
+    vendor = (fields.get("vendor") or "").strip()
+    if product:
+        if vendor and not (product.casefold() + " ").startswith(vendor.casefold() + " "):
+            return f"{vendor} {product}"
+        return product
+    if fields.get("commit"):
+        repo = (fields.get("repository") or "").rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+        return f"{repo or 'Repository'} · commit {fields['commit'][:12]}"
+    return (fields.get("purl") or fields.get("cpe") or fields.get("repository")
+            or fields.get("system_id") or fields["asset_id"])
+
+
 def _commit_only_identity(asset) -> bool:
     """An exact repository commit is identified without a release version."""
     fields = asdict(asset) if isinstance(asset, Asset) else asset
@@ -436,6 +452,33 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     app = Flask(__name__)
     # Lets templates link to features that are not always registered.
     app.jinja_env.globals["has_endpoint"] = lambda name: name in app.view_functions
+    @app.template_global()
+    def system_name(asset):
+        """Resolve saved web system keys locally, once per client per request."""
+        fields = asset.to_dict() if isinstance(asset, Asset) else asset
+        system = fields.get("system_id", "")
+        client = fields.get("client")
+        if not client or not re.fullmatch(r"web-[0-9a-f]{16}", system):
+            return system
+        from . import web_assets
+        from .web_inventory import web_system_id
+
+        if not hasattr(g, "site_names"):
+            g.site_names = {}
+        if client not in g.site_names:
+            hosts = g.site_names[client] = {}
+            try:
+                path, _ = web_assets.read_paths(config, client)
+                document, _ = web_assets.read_allowlist(path, client)
+                for entry in document["assets"]:
+                    host = entry.get("hostname")
+                    if isinstance(host, str) and host and len(host) <= 256:
+                        hosts[web_system_id(document["client"], host)] = host
+            except (CVEBeaconError, OSError, ValueError, UnicodeError):
+                pass
+        return g.site_names[client].get(system, system)
+
+    app.jinja_env.globals["asset_name"] = _asset_name
     # Exact repository commits are assessed without a release version.
     app.jinja_env.globals["is_commit_only"] = _commit_only_identity
     app.jinja_env.globals["managed_inventory_enabled"] = config.managed_inventory
@@ -792,6 +835,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         affected = needs_review = 0
         if home:
+            from .dashboard_home import Attention
+
+            attention = Attention(vulncheck=vulncheck_on, cvedb=cvedb_on)
             classify, _ = _observation_check(data, db, bulk=True)
             data["observations"] = {"affected": Counter(), "needs_review": Counter()}
         affected_severity = Counter()
@@ -838,6 +884,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 if status in data["observations"]:
                     observation = classify(row, observed)
                     data["observations"][status][observation] += 1
+                    if prior and row["key"] in prior:
+                        row["attention_observation"] = observation
+                    else:
+                        attention.add(row, observation)
                 if finding["applicability"] == "affected":
                     affected += 1
                     affected_severity[_cvss_severity(finding["vulnerability"].get("cvss_score"))] += 1
@@ -890,13 +940,17 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data["findings"] = findings
         if home:
             if prior:
-                # Only the totals belong in the Home cache.
+                # Wait until decisions have been checked before ranking these rows.
                 review = data.copy()
                 # Ended decisions can refer to history, but the cards count current exposures only.
                 decisions.assess(config, review, prior, now, assets, db)
                 data["dismissed"] = sum(row["current_inventory"] and row["dismissed"] for row in findings)
                 data["ended"] = review["ended"]
                 data["findings_incomplete"] = review["findings_incomplete"]
+                for row in findings:
+                    if "attention_observation" in row and not row["dismissed"]:
+                        attention.add(row, row["attention_observation"])
+            data["attention"] = attention
             for key in ("changes", "runs"):
                 data.pop(key)
             data["findings"] = []
@@ -975,13 +1029,16 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         def build():
             now = datetime.now(timezone.utc)
             with store.reading() as db:
+                prior = decisions.latest(users) if newest else {}
                 data = snapshot(
-                    home=True, prior=decisions.latest(users) if newest else None,
+                    home=True, prior=prior,
                     inventory_config=inventory_config,
                     inventory_resolved=True,
                     summarize_findings=True,
                     now=now, db=db,
                 )
+            if newest is None or prior is None or g.restore_warning:
+                data["attention"] = None
             home = build_home_context(
                 config,
                 data,
@@ -1128,6 +1185,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             advisory, cve = search_ids(tuple(sorted(finding_ids(vuln))))
             fields = {"asset": asset["asset_id"], "client": label or "No client", **{key: asset.get(key, "") for key in asset_keys[1:]},
                       "advisory": advisory, "cve": cve}
+            if fields["system_id"].startswith("web-") and (query or "system_id" in wanted):
+                name = system_name(asset)
+                if name != fields["system_id"]:
+                    fields["system_id"] += " " + name
             return (all(value in str(fields[key]).casefold() for key, value in wanted.items()
                         if vuln or key in asset_keys)
                     and (not vuln and advisory_query
@@ -1328,6 +1389,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if not value:
                 continue
             shown = filter_values.get(key, {}).get(value, value.title() if value in {"yes", "no", "unknown"} else value)
+            if key == "exact_asset" and value in data["inventory"] and filters["current"]:
+                current = data["inventory"][value]
+                shown = f"{_asset_name(current)} · {system_name(current) or current.client or value}"
             if key == "review_event":
                 shown = review_label
             changes = {"view": "coverage", key: ""} if view == "coverage" else {key: ""}
@@ -1416,7 +1480,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         cursor = _text(request.args, "before")
         if cursor and (not cursor.isascii() or not cursor.isdigit() or not 1 <= int(cursor) <= 2**63 - 1):
             abort(400)
-        rows = store.history(asset_id=asset_id or None, cve_id=cve_id or None, limit=201, before_event_id=int(cursor) if cursor else None)
+        rows = store.history(asset_id=asset_id or None, cve_id=cve_id or None, limit=201,
+                             before_event_id=int(cursor) if cursor else None, include_asset=True)
         return render_template("history.html", rows=rows[:200], asset_id=asset_id, cve_id=cve_id,
                                next_cursor=rows[199]["event_id"] if len(rows) > 200 else None)
 
@@ -1445,9 +1510,16 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         query = _text(request.args, "q")
         page = _page_number(request.args)
         client = _text(request.args, "client")
-        rows = [row for row in data["coverage"]
-                if (not client or client.casefold() == row["asset"]["client"].casefold())
-                and (not query or query.casefold() in " ".join(row["asset"].values()).casefold())]
+        needle = query.casefold()
+
+        def matches(asset):
+            if client and client.casefold() != asset["client"].casefold():
+                return False
+            if not needle or needle in " ".join(asset.values()).casefold():
+                return True
+            return asset.get("system_id", "").startswith("web-") and needle in system_name(asset).casefold()
+
+        rows = [row for row in data["coverage"] if matches(row["asset"])]
 
         def assets_url(**changes):
             values = {key: value for key, value in (("q", query), ("client", client)) if value}

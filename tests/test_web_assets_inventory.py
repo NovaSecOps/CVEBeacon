@@ -1238,6 +1238,10 @@ def test_site_results_and_group_links_count_distinct_local_cves(snapshots_on):
     StateStore(config.database_path).record_scan([first, second, result("s1", 5.0, site=snapshot_system_id("Acme", "a.example"))])
     for view in ("site", "category"):
         card = products_card(page(client, view=view))
+        if view == "site":
+            summaries = re.findall(r'<summary><span class="group-title">(.+?)</summary>', card)
+            assert any("c.example" in group and "Critical" in group and "with CVEs" in group for group in summaries)
+            assert not any("z.example" in group and "with CVEs" in group for group in summaries)
         local, repeated, other, fallback = [
             card.split(f'id="product-{item["asset_id"]}"')[1].split("</tr>")[0] for item in items]
         assert "Medium" in local and "1 CVE" in local and "Critical" not in local
@@ -1249,6 +1253,8 @@ def test_site_results_and_group_links_count_distinct_local_cves(snapshots_on):
     assert tech.count("<strong>nginx</strong>") == 1 and "Coverage unknown" in tech
     group = row(tech, "nginx").split("</tr>")[0]
     assert "2 CVEs" in group and "Critical" in group
+    assert re.search(r'exact_asset=row-two[^"]*">c.example', group)
+    assert re.search(r'exact_asset=row&amp;[^"]*">a.example', group)
     links = [html.unescape(url) for url in re.findall(r'href="([^"]*exact_asset=[^"]*)"', group)]
     assert len(links) == 3
     for url in links:

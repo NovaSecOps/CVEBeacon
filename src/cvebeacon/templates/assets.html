@@ -2,33 +2,28 @@
 {% from 'ui.html' import page_header, card, empty_state, table_wrap, applicability_badge, button, link_button, help, badge, pagination %}
 {% block title %}Assets · CVEBeacon{% endblock %}
 {% block content %}
-{{ page_header('Assets', 'The software and systems in your inventory, with the coverage recorded by the latest scan.') }}
-{{ help('Coverage means whether the last scan could check an item. Unknown coverage is not the same as no vulnerabilities.') }}
-{{ help('A product or package row without a version is scanned against every version of the product.') }}
+{{ page_header('Assets', 'Select software to review its findings and scan coverage.') }}
 {{ status(data) }}
 {% if not data.inventory_error %}
-{% call card('Find an asset', 'Search by asset ID, client, vendor, product, version, category, system, ecosystem or package name.') %}
-<form method="get" class="filters">
-<label>Search assets<input name="q" value="{{ query }}" maxlength="256" placeholder="Client or product name"></label>
+<form method="get" class="filters" role="search" aria-label="Find an asset">
+<label>Search assets<input name="q" value="{{ query }}" maxlength="256" placeholder="Product, system, client or ID"></label>
 <label>Exact client<input name="client" value="{{ client }}" maxlength="256"></label>
 {{ button('Search') }} {% if query %}{{ link_button('Clear search', clear_query, kind='secondary') }}{% endif %}
 </form>
-{% endcall %}
 {% if client %}<ul class="filter-chips" aria-label="Active filters"><li><a class="filter-chip" href="{{ clear_client }}">Client: {{ client }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li></ul>{% endif %}
 <p class="muted">{% if total_assets %}Showing {{ page_start }}–{{ page_end }} of {{ total_assets }} asset{{ '' if total_assets == 1 else 's' }}{% if query %} matching “{{ query }}”{% endif %}.{% else %}0 assets{% if query %} matching “{{ query }}”{% endif %}.{% endif %}</p>
 {% if rows %}
-{% call card('Inventory assets', 'Each asset links to its findings, coverage, and recorded identities.') %}
 {% call table_wrap('Inventory assets', 'asset-table', stacked=true) %}
-<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">Vendor</th><th role="columnheader" scope="col">Product</th><th role="columnheader" scope="col">Version</th><th role="columnheader" scope="col">Last scan coverage</th></tr></thead>
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">System</th><th role="columnheader" scope="col">Version</th><th role="columnheader" scope="col">Last scan coverage</th></tr></thead>
 <tbody role="rowgroup">{% for row in rows %}<tr role="row">
-<td role="cell" data-label="Asset"><a href="{{ url_for('asset', asset_id=row.asset.asset_id) }}">{{ row.asset.asset_id }}</a><br><span class="muted">{{ row.asset.category or 'No category' }} · {{ row.asset.system_id or 'No system' }}</span></td>
+<td role="cell" data-label="Asset"><a href="{{ url_for('asset', asset_id=row.asset.asset_id) }}">{{ asset_name(row.asset) }}</a>
+{% if row.asset.ecosystem or row.asset.category %}<span class="asset-context">{{ [row.asset.ecosystem, row.asset.category]|select|join(' · ') }}</span>{% endif %}
+<span class="asset-ref">ID · {{ row.asset.asset_id }}</span></td>
 <td role="cell" data-label="Client">{{ row.asset.client or 'No client' }}</td>
-<td role="cell" data-label="Vendor">{{ row.asset.vendor }}</td>
-<td role="cell" data-label="Product">{{ row.asset.product }}<br><span class="muted">{{ row.asset.ecosystem or 'No ecosystem' }}</span></td>
-<td role="cell" data-label="Version">{% if row.asset.version %}{{ row.asset.version }}{% elif not is_commit_only(row.asset) %}{{ badge('Version unknown', 'warning') }} Check the installed version.{% endif %}</td>
-<td role="cell" data-label="Last scan coverage">{% if row.coverage %}{{ applicability_badge(row.coverage) }}{% else %}<span class="muted">Evaluated; review findings and source status</span>{% endif %}{% if row.reason %}<br><span class="muted">{{ row.reason }}</span>{% endif %}</td>
+<td role="cell" data-label="System">{{ system_name(row.asset) or '—' }}</td>
+<td role="cell" data-label="Version">{% if row.asset.version %}{{ row.asset.version }}{% elif is_commit_only(row.asset) %}Commit {{ row.asset.commit[:12] }}{% else %}{{ badge('Version unknown', 'warning') }} Check the installed version.{% endif %}</td>
+<td role="cell" data-label="Last scan coverage">{% if row.coverage %}{{ applicability_badge(row.coverage) }}{% else %}<span class="muted">Evaluated · <a href="{{ url_for('findings', exact_asset=row.asset.asset_id, current='yes') }}">View findings</a></span>{% endif %}{% if row.reason %}<br><span class="muted">{{ row.reason }}</span>{% endif %}</td>
 </tr>{% endfor %}</tbody>
-{% endcall %}
 {% endcall %}
 {% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'assets') }}{% endif %}
 {% else %}
@@ -39,4 +34,9 @@
 {% endif %}
 {% endif %}
 {% endif %}
+<details class="disclosure"><summary>Search and coverage guide</summary>
+{{ help('Search by asset ID, client, vendor, product, version, category, system, ecosystem or package name.') }}
+{{ help('Coverage means whether the last scan could check an item. Unknown coverage is not the same as no vulnerabilities.') }}
+{{ help('A product or package row without a version is scanned against every version of the product.') }}
+</details>
 {% endblock %}

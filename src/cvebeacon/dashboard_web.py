@@ -613,7 +613,19 @@ def _cve_cell(items, findings, *, inventory_unavailable=False):
         label = " · ".join(filter(None, (label, "Scanned " + ", ".join(sorted(scanned)))))
     results = [findings[key] for key in assets]
     top = max((result.top for result in results if result.top is not None), default=None)
-    return {"state": state, "label": label, "assets": assets,
+    locations = {}
+    if len(assets) > 1:
+        for item in items:
+            for key in item["covered_ids"]:
+                locations.setdefault(key, set()).add(_site_label(item))
+    asset_labels = {}
+    for key, names in locations.items():
+        if key in findings and findings[key]:
+            site = min(names)
+            if len(names) > 1:
+                site += f" + {len(names) - 1} more"
+            asset_labels[key] = f"{site} · {findings[key].version}"
+    return {"state": state, "label": label, "assets": assets, "asset_labels": asset_labels,
             "count": len({identifier for result in results for identifier in result}), "level": _severity_level(top),
             "review": any(result.review for result in results)}
 
@@ -1176,6 +1188,12 @@ def create_web_blueprint(config):
             for row in tech_rows or visible:
                 row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings,
                                        inventory_unavailable=bool(managed_warning))
+            for group in product_groups:
+                matches = [item["cve"]["level"] for item in group["items"] if item["cve"].get("count")]
+                if matches:
+                    levels = ("critical", "high", "medium", "low", "none", "unknown")
+                    group["top_level"] = min(matches, key=levels.index)
+                    group["with_cves"] = len(matches)
         filter_chips = []
         if flt["conf"] != set(_CONFIDENCE_CHOICES):
             for level in _CONFIDENCE_CHOICES:

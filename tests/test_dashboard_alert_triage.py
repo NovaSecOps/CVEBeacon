@@ -1,0 +1,399 @@
+"""Alerts and CVE pages name the software, clients, reason and next step."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from html import unescape
+from io import BytesIO
+import re
+import sqlite3
+
+import pytest
+
+from cvebeacon import dashboard, dashboard_watch
+from cvebeacon.dashboard_watch import _alert_reason, _match_asset, _software
+from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
+from cvebeacon.state import StateStore
+from cvebeacon.watch.records import EUVDUpdate, KEVFields
+from test_cve_explorer import official
+from test_dashboard_clients import with_scan
+from test_dashboard_watch import csrf, login, record, seeded
+
+CVE = "CVE-2026-0001"
+
+
+def plain(markup):
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", markup)).split())
+
+
+def context(browser, cve=CVE, **filters):
+    page = browser.get("/watch/events", query_string={"cve": cve, **filters})
+    assert page.status_code == 200
+    blocks = re.findall(r'class="alert-context">(.*?)</th>', page.text, re.DOTALL)
+    assert len(blocks) == page.text.count('data-label="CVE">') >= 1
+    return blocks[0]
+
+
+def block(client, path, name):
+    page = client.get(path)
+    assert page.status_code == 200
+    return page.text.split(f'id="{name}"')[1].split("</section>")[0]
+
+
+def scan(config, *assets, cve=CVE, status=Applicability.AFFECTED):
+    StateStore(config.database_path).record_scan([
+        QueryResult(asset, (Finding(asset, Vulnerability(cve), status, "high", "test"),), ()) for asset in assets])
+
+
+@pytest.fixture
+def scanned(tmp_path):
+    config, users, store, app, client = with_scan(tmp_path)
+    login(client, "reader")
+    return config, store, client
+
+
+def test_alert_names_software_clients_reason_and_next_step(scanned):
+    _, _, client = scanned
+    markup = context(client)
+    text = plain(markup)
+    assert "Acme Widget 1, 2" in text and "Critical" in text and "Actively exploited" in text
+    assert "1 affected" in text and "1 needs review" in text
+    assert "Clients: Acme, Globex (needs review)" in text and "Initech" not in text
+    assert "Next: Fix or mitigate 1 affected asset." in text
+    link = unescape(re.search(r'<a href="(/findings[^"]+)">Open findings', markup)[1])
+    assert f"exact_cve={CVE}" in link and "applicability=affected" in link and "scan_client" not in link
+    assert client.get(link).status_code == 200
+
+
+def test_client_filter_scopes_software_counts_and_links(scanned):
+    _, _, client = scanned
+    markup = context(client, client="Globex")
+    text = plain(markup)
+    assert "Acme Widget 2" in text and "Widget 1" not in text
+    assert "1 needs review" in text and "1 affected" not in text
+    assert "Client: Globex. Other clients may also be affected." in text
+    assert "Next: Confirm 1 asset that needs review." in text and "not a clean result" in text
+    link = unescape(re.search(r'<a href="(/findings[^"]+)">Open findings', markup)[1])
+    assert "scan_client=Globex" in link and "applicability=needs_review" in link
+
+
+def test_no_scan_and_no_match_stay_separate_and_never_clean(tmp_path):
+    config, _, _, _, client = seeded(tmp_path)
+    login(client, "reader")
+    text = plain(context(client))
+    assert "widget (acme) · from the CVE record, not your inventory" in text
+    assert "No successful inventory scan is available, so exposure is unknown." in text
+    scan(config, Asset("z", "Other", "Tool", "1", client="Acme"), cve="CVE-2026-0999")
+    text = plain(context(client))
+    assert "No match in the last successful scan. Exposure is still possible." in text
+    assert "No successful inventory scan" not in text and "not affected" not in text.lower()
+    todo = plain(block(client, f"/watch/cve/{CVE}", "next"))
+    assert "No match in the last successful scan. Exposure is still possible." in todo
+
+
+def test_unreadable_scan_rows_are_not_shown_as_no_match(scanned, monkeypatch):
+    _, _, client = scanned
+    monkeypatch.setattr(dashboard_watch, "_scan_matches", lambda *args, **kwargs: None)
+    for text in (plain(context(client)), plain(block(client, f"/watch/cve/{CVE}", "next"))):
+        assert "The last successful scan could not be read. Exposure is still possible." in text
+        assert "No match" not in text
+
+
+def test_assets_without_a_client_or_version_stay_visible(tmp_path):
+    config, _, _, _, client = seeded(tmp_path)
+    login(client, "reader")
+    scan(config, Asset("n1", "Acme", "Widget", ""), Asset("n2", purl="pkg:npm/widget@1"),
+         status=Applicability.NEEDS_REVIEW)
+    text = plain(context(client))
+    assert "Acme Widget (version unknown)" in text and "pkg:npm/widget@1" in text
+    assert "2 assets without a client" in text and "2 need review" in text
+    findings = block(client, f"/watch/cve/{CVE}", "findings")
+    assert 'data-label="Software">Acme Widget (version unknown)</td>' in findings
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_alerts_and_cve_follow_visible_scan_sources(tmp_path, enabled):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config, _, _, _, _ = seeded(tmp_path)
+    config = replace(config, sources=replace(config.sources, shodan_cvedb_enabled=enabled))
+    browser = dashboard.create_app(config).test_client()
+    login(browser, "reader")
+
+    def observation(key, client, reason):
+        asset = Asset(key, "Acme", key, "1", client=client)
+        finding = Finding(asset, Vulnerability(CVE), Applicability.NEEDS_REVIEW, "limited", reason)
+        return QueryResult(asset, (finding,), ())
+
+    hidden = observation("Optional", "North", CVEDB_ONLY_REASON)
+    unassigned = observation("UnknownOwner", "", CVEDB_ONLY_REASON)
+    store = StateStore(config.database_path)
+    store.record_scan([hidden, unassigned])
+    path = f"/watch/cve/{CVE}"
+    for text in (plain(context(browser)), plain(block(browser, path, "next"))):
+        assert ("Confirm 2 assets" in text) is enabled
+        assert ("No match in the last successful scan" in text) is not enabled
+    filtered = browser.get("/watch/events", query_string={"client": "North", "cve": CVE})
+    assert filtered.status_code == 200 and ('class="alert-context"' in filtered.text) is enabled
+
+    store.record_scan([hidden, unassigned, observation("Visible", "South", "Version needed")])
+    text = plain(context(browser))
+    assert "South" in text and "Acme Visible" in text
+    assert ("North" in text and "1 asset without a client" in text) is enabled
+    assert ("Confirm 3 assets" if enabled else "Confirm 1 asset") in text
+    assert ("North" in block(browser, path, "clients")) is enabled
+    for name in ("findings", "evidence"):
+        section = block(browser, path, name)
+        assert "Visible" in section
+        assert ("Optional" in section) is enabled and ("UnknownOwner" in section) is enabled
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_explorer_and_statement_share_the_cve_source_setting(tmp_path, enabled):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config, _, _, _, _ = seeded(tmp_path)
+    config = replace(config, sources=replace(config.sources, shodan_cvedb_enabled=enabled))
+    browser = dashboard.create_app(config).test_client()
+    login(browser, "ops")
+
+    def observation(key, client, reason):
+        asset = Asset(key, "Acme", key, "1", client=client)
+        finding = Finding(asset, Vulnerability(CVE), Applicability.NEEDS_REVIEW, "limited", reason)
+        return QueryResult(asset, (finding,), ())
+
+    StateStore(config.database_path).record_scan([
+        observation("only", "North", CVEDB_ONLY_REASON), observation("blank", "", CVEDB_ONLY_REASON),
+        observation("common", "South", "Check version")])
+    path = f"/watch/cve/{CVE}/statement"
+    template = BytesIO(b"Clients [${affected_clients}] Unassigned [${unassigned_assets}]")
+    statement = browser.post(path, data={"csrf": csrf(browser, path), "template": "upload",
+                                         "template_file": (template, "clients.md")})
+    assert statement.status_code == 200 and "South" in statement.text
+    assert ("North" in statement.text) is enabled
+    assert ("Unassigned [1 needs review]" in statement.text) is enabled
+    for selection in ("client=North", "unassigned=yes", "client=North&unassigned=yes", "client=South"):
+        page = browser.get("/watch/cves?" + selection)
+        assert page.status_code == 200 and (CVE in page.text) is (enabled or selection == "client=South")
+
+
+def test_alert_lookup_uses_the_advisory_index_and_preserves_package_aliases(tmp_path, monkeypatch):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    path = tmp_path / "scan.db"
+    StateStore(path).initialize()
+    stamp = "2026-12-01T00:00:00+00:00"
+    keys = [f"CVE-2026-{i:05}" for i in range(3000)]
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO scan_asset_clients VALUES('r','a','North','north')")
+        db.executemany("INSERT INTO scan_findings VALUES ('r','a',?,?,'needs_review')",
+                       ((key, key) for key in keys))
+        db.executemany("INSERT INTO scan_finding_details VALUES ('r','a',?,?,?,?)",
+                       ((key, stamp, stamp, '{}') for key in keys))
+        db.execute("INSERT INTO scan_findings VALUES ('r','a',?,'PKG-ABC','needs_review')", (CVE,))
+        db.execute("INSERT INTO scan_finding_details VALUES ('r','a','Pkg-AbC',?,?,json_object('reason',?))",
+                   (stamp, stamp, CVEDB_ONLY_REASON))
+    work = []
+
+    def read(_, fn, default):
+        with sqlite3.connect(path) as db:
+            db.row_factory = sqlite3.Row
+            db.set_progress_handler(lambda: work.append(1) or len(work) > 1000, 1000)
+            return fn(db)
+
+    monkeypatch.setattr(dashboard_watch, "_read", read)
+    sample = keys[-49:]
+    result = dashboard_watch._scan_matches(path, "r", [CVE, *sample], owners=True, include_cvedb_only=False)
+    assert not result[CVE]["needs_review"] and not result[CVE]["clients"]
+    assert all(result[key]["needs_review"] == 1 for key in sample)
+    assert len(work) < 1000
+
+
+def test_unreadable_client_filter_does_not_claim_no_alerts(scanned):
+    config, _, browser = scanned
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_finding_details SET payload_json='{' WHERE asset_id='g1'")
+    response = browser.get("/watch/events?client=Globex")
+    assert response.status_code == 200 and "Could not verify this client" in response.text
+    assert "No matching events" not in response.text
+
+
+def test_one_damaged_detail_preserves_other_client_matches(scanned):
+    config, _, browser = scanned
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_finding_details SET payload_json='{' WHERE asset_id='g1' AND advisory_id=?", (CVE,))
+    for path in ("/watch/events", "/watch/cves"):
+        page = browser.get(path + "?client=Globex")
+        assert page.status_code == 200 and "Results incomplete" in page.text
+        assert 'href="/watch/cve/CVE-2026-0002?client=Globex"' in page.text
+
+
+def test_find_the_owner_before_reporting_an_unassigned_asset(tmp_path):
+    config, _, _, _, client = seeded(tmp_path)
+    login(client, "reader")
+    scan(config, Asset("a", "Acme", "Mail", "1"))
+    todo = plain(block(client, f"/watch/cve/{CVE}", "next"))
+    assert "Identify who owns the affected asset" in todo
+    assert "Tell the affected clients" not in todo
+
+
+def test_large_matches_are_bounded_and_say_so(tmp_path, monkeypatch):
+    config, _, _, _, client = seeded(tmp_path)
+    login(client, "reader")
+    monkeypatch.setattr(dashboard_watch, "MATCH_SAMPLE", 4)
+    scan(config, *(Asset(f"a{i}", "Acme", f"Part {i}", "1", client=f"Client {i}") for i in range(6)))
+    text = plain(context(client))
+    assert "6 affected" in text and "more assets not listed here" in text
+    assert re.search(r"Acme Part 0 1; Acme Part 1 1; Acme Part 2 1; 1 more product\b", text)
+    assert "Client 0, Client 1, Client 2 and 3 more" in text
+
+
+def test_inventory_and_reason_text_is_escaped(tmp_path):
+    config, _, store, _, client = seeded(tmp_path)
+    login(client, "reader")
+    scan(config, Asset("x", "Acme", "<b>Widget</b>", "1", client="<i>Acme</i>"))
+    with store.transaction() as db:
+        db.execute("UPDATE watch_event SET reasons_json=?", ('["keyword <u>x</u>"]',))
+    for page in (client.get("/watch/events").text, client.get(f"/watch/cve/{CVE}").text):
+        assert "&lt;b&gt;Widget" in page and "&lt;u&gt;x" in page
+        assert not re.search(r"<b>Widget|<i>Acme|<u>x|&amp;lt;", page)
+
+
+@pytest.mark.parametrize(("status", "attempts", "note"), [
+    ("failed", 1, "Watch can try again on a later delivery run."),
+    ("failed", 10, "Automatic retries have stopped."),
+    ("ambiguous", 1, "Receipt is uncertain."),
+    ("pending", 0, None), ("sending", 1, None), ("sent", 1, None),
+])
+def test_delivery_note_only_appears_when_someone_must_act(scanned, status, attempts, note):
+    _, store, client = scanned
+    with store.transaction() as db:
+        db.execute("UPDATE watch_delivery SET status=?, attempts=?", (status, attempts))
+    text = plain(context(client))
+    assert (note in text) if note else ("Delivery:" not in text)
+
+
+@pytest.mark.parametrize(("raw", "text"), [
+    ("cvss 9.8 v3.1 (nvd)", "CVSS 9.8 (v3.1, nvd)"),
+    ("epss 0.7", "EPSS 0.7"),
+    ("kev cisa", "Listed in CISA KEV"),
+    ("kev eu false -> true", "Listed in EU KEV"),
+    ("exploitation poc -> active (SSVC)", "Active exploitation reported (SSVC)"),
+    ("exploitation poc (SSVC)", "Proof of concept reported (SSVC)"),
+    ("severity high -> critical", "Severity rose from high to critical"),
+    ("epss <0.1 -> 0.5", "EPSS rose from <0.1 to 0.5"),
+    ("status published -> rejected", "CVE status changed from published to rejected"),
+    ("status published", "CVE status is published"),
+    ("NOT (kev any)", "NOT (kev any)"),
+    ("something new", "something new"),
+])
+def test_reasons_are_plain_and_unknown_ones_stay_as_recorded(raw, text):
+    assert _alert_reason(raw) == text
+
+
+def test_cve_page_keeps_the_recorded_reason(scanned):
+    _, store, client = scanned
+    with store.transaction() as db:
+        db.execute("UPDATE watch_event SET reasons_json=?", ('["severity high -> critical"]',))
+    assert "Why: Severity rose from high to critical" in plain(context(client))
+    events = block(client, f"/watch/cve/{CVE}", "events")
+    assert 'Severity rose from high to critical <span class="muted">(severity high -&gt; critical)</span>' in events
+
+
+def test_cve_page_starts_with_the_work_and_keeps_every_section(scanned):
+    _, _, client = scanned
+    page = client.get(f"/watch/cve/{CVE}").text
+    assert '<p class="lead">In your inventory: Acme Widget 1, 2</p>' in page
+    todo = plain(block(client, f"/watch/cve/{CVE}", "next"))
+    assert "Fix or mitigate 1 affected asset" in todo and "Confirm 1 asset that needs review" in todo
+    names = ["next", "clients", "findings", "evidence", "events", "history", "rules", "sources", "scores",
+             "exploitation", "references", "records"]
+    places = [page.index(f'id="{name}"') for name in names]
+    assert places == sorted(places) and all(page.count(f'id="{name}"') == 1 for name in names)
+    clients = plain(block(client, f"/watch/cve/{CVE}", "clients"))
+    assert re.search(r"Acme · 1 matching asset .*? Affected Globex", clients)
+
+
+def test_cve_page_scope_follows_the_selected_clients(scanned):
+    _, _, client = scanned
+    todo = block(client, f"/watch/cve/{CVE}?client=Globex", "next")
+    assert "Selected clients only: Globex." in todo and "may also be affected" in todo
+    assert "Confirm 1 asset" in todo and "affected asset<" not in todo and "scan_client=Globex" in todo
+    both = block(client, f"/watch/cve/{CVE}?client=Globex&client=Acme", "next")
+    assert "Open findings for all clients" in both and "scan_client" not in both
+
+
+def test_report_step_follows_the_permission_and_the_mark(tmp_path):
+    _, _, store, app, reader = with_scan(tmp_path)
+    cve = "CVE-2026-0002"
+    path = f"/watch/cve/{cve}"
+    assert cve not in store.reported_marks({cve})
+    login(reader, "reader")
+    todo = block(reader, path, "next")
+    assert "Tell the affected clients" in todo and "#report" not in todo
+    ops = app.test_client()
+    login(ops, "ops")
+    assert "#report" in block(ops, path, "next")
+    assert ops.post(f"{path}/report", data={
+        "csrf": csrf(ops, path), "note": "", "confirm": cve}).status_code == 303
+    todo = block(ops, path, "next")
+    assert "Tell the affected clients" not in todo and "Reported to clients" in todo
+    assert "Fix or mitigate 1 affected asset" in todo
+
+
+def test_rejected_cve_supersedes_remediation_and_reporting(tmp_path):
+    _, _, store, _, client = with_scan(tmp_path)
+    login(client, "reader")
+    store.upsert_nvd([record(CVE, status="rejected", last_modified="2026-11-04T00:00:00.000")],
+                     catalogs=("nvd", "euvd", "epss"))
+    assert "Next: Check why this CVE was rejected." in plain(context(client))
+    todo = block(client, f"/watch/cve/{CVE}", "next")
+    assert "Check why this CVE was rejected" in todo
+    assert "Fix or mitigate" not in todo and "Tell the affected clients" not in todo
+    assert "CISA required action" not in todo and "CISA due date" not in todo
+
+
+def test_exact_commits_and_distinct_package_identities_are_preserved():
+    commits = [_match_asset('{"repository":"org/widgets.git","commit":"' + char * 40 + '"}', char)
+               for char in "ab"]
+    assert _software(commits) == [
+        {"name": "widgets · commit " + char * 12, "versions": [], "unknown": False} for char in "ab"]
+    packages = [_match_asset('{"product":"Tools","ecosystem":"' + name + '","version":"2"}', name)
+                for name in ("npm", "PyPI")]
+    assert [group["name"] for group in _software(packages)] == ["Tools (npm)", "Tools (PyPI)"]
+
+
+def test_damaged_asset_rows_fall_back_to_the_asset_id():
+    for payload in (None, "{", "[]", '{"product": 5}'):
+        assert _software([_match_asset(payload, "a1")]) == [{"name": "a1", "versions": [], "unknown": True}]
+
+
+@pytest.mark.parametrize("sources", [
+    ("nvd",), ("nvd", "euvd"), ("nvd", "cve_list", "euvd", "cisa_kev", "eu_kev", "epss")])
+def test_alert_facts_agree_with_the_stored_view(tmp_path, sources):
+    """Alerts read only what they show. The result must match the full CVE view."""
+    _, _, store, _, _ = seeded(tmp_path, sources=sources)
+    ids = {name: f"CVE-2026-100{number}" for number, name in enumerate(
+        ("rejected", "sparse", "listed", "nvd_listed", "exploited", "official_only"))}
+    empty = {"description": None, "products": (), "ssvc_exploitation": None}
+    store.upsert_nvd([
+        record(ids["rejected"], status="rejected"), record(ids["sparse"], **empty),
+        record(ids["listed"], ssvc_exploitation="poc"),
+        record(ids["nvd_listed"], cisa_kev_added="2026-11-01", ssvc_exploitation="none"),
+        record(ids["exploited"], **empty),
+    ], catalogs=sources)
+    store.upsert_cve_list([official(ids["sparse"]), official(ids["official_only"])], catalogs=sources)
+    store.replace_kev("eu", {ids["listed"]: KEVFields("2026-11-01"), ids["sparse"]: KEVFields(None)}, catalogs=sources)
+    store.upsert_euvd_cve(ids["exploited"], [EUVDUpdate((ids["exploited"],), "EUVD-2026-1", "2026-11-01")],
+                          catalogs=sources)
+    with store.read() as db:
+        facts = dashboard_watch._record_facts(db, ids.values(), sources)
+        for name, identifier in ids.items():
+            view = store.view(identifier, catalogs=sources, db=db)
+            assert facts[identifier] == {
+                "status": view.status, "description": view.description, "vendors": view.vendors,
+                "products": view.products, "kev": view.cisa_listed or view.eu_listed,
+                "active": view.exploitation[0] == "active"}, name
+    assert facts[ids["rejected"]]["status"] == "rejected"
+    assert facts[ids["exploited"]]["active"] is ("euvd" in sources)
+    assert facts[ids["listed"]]["kev"] is ("eu_kev" in sources)

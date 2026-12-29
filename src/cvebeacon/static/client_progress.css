@@ -9,6 +9,15 @@
 .progress-times strong { display: inline-block; margin-inline-start: var(--space-1); color: var(--text); }
 .progress-heading { justify-content: space-between; margin-bottom: var(--space-3); }
 .progress-heading h2 { margin: 0; }
+.progress-priorities {
+  margin-block: var(--space-4); padding: var(--space-4); border: 1px solid var(--border);
+  background: var(--surface); border-radius: var(--radius); overflow-wrap: anywhere;
+}
+.progress-priorities h2 { margin-top: 0; }
+.progress-priorities ol { padding-inline-start: var(--space-5); margin-bottom: 0; }
+.progress-priorities li + li { margin-top: var(--space-3); }
+.progress-priorities li > a { font-weight: 650; }
+.progress-priorities li p { margin-block: var(--space-1); }
 .progress-table .muted { font-size: .85rem; font-weight: 400; }
 .progress-total { background: var(--surface-2); font-weight: 700; border-top: 2px solid var(--border-strong); }
 .progress-table td:first-child { font-weight: 600; }

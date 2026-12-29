@@ -106,6 +106,8 @@ Dismissed findings are included.</p>
 {% if report and report.clients %}{{ link_button('Print this client' if report.single else 'Printable view · all clients', url_for(endpoint, print='yes', client=client or none, **selection)) }}{% endif %}
 {% endcall %}
 {% if month_error or (report is not none and (month or report.latest)) %}
+<details class="disclosure"{% if month_error or not report or report.no_pair or not report.clients %} open{% endif %}>
+<summary>Change comparison dates or report month</summary>
 {% if not month_error %}
 <form class="filters progress-filter" method="get" action="{{ url_for(endpoint) }}">
   {% if client %}<input type="hidden" name="client" value="{{ client }}">{% endif %}
@@ -129,6 +131,7 @@ Dismissed findings are included.</p>
   {{ button('View month') }}
   {{ link_button('Last month', url_for(endpoint, month=last_month, client=client or none), 'secondary') }}
 </form>
+</details>
 {% endif %}
 {% if report and report.latest and not report.no_pair %}{{ times() }}{% endif %}
 {% endif %}
@@ -163,6 +166,24 @@ Dismissed findings are included.</p>
 {{ empty_state('No clients on this page' if report.total else 'No clients in these scans', 'Choose another page.' if report.total else 'Clients appear when a scanned asset has a client label.') }}
 {% endif %}
 {% elif report.totals %}
+{% if not printable %}
+<section class="progress-priorities progress-screen" aria-labelledby="progress-priority-title">
+<h2 id="progress-priority-title">Clients to check first</h2>
+{% if report.priorities %}
+<p class="muted">Showing {{ report.priorities|length }} of {{ report.priority_total }} clients with known exploitation, new advisories or rising counts.</p>
+<ol>
+{% for item in report.priorities %}
+<li><a href="{{ url_for(endpoint, client=item.name, **selection) }}">{{ item.name }}</a>
+<p>{{ item.reasons|join(' · ') }}</p>
+{% if item.notes %}<p class="muted">{{ item.notes|join(' ') }}</p>{% endif %}
+</li>
+{% endfor %}
+</ol>
+{% else %}
+<p>No known exploitation, new advisories or increases recorded. Unknown or incomplete checks can hide findings.</p>
+{% endif %}
+</section>
+{% endif %}
 <div class="progress-overview">
 <header class="progress-running">
 <div{% if not printable %} class="progress-paper"{% endif %}><h2 class="progress-paper">Client progress · All clients</h2>{{ times() }}</div>

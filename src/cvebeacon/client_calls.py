@@ -10,7 +10,7 @@ from .client_archive import archive_versions
 from .errors import ConfigurationError, StateError
 from .finding_decisions import decision_identity
 from .sources.common import cve_id
-from .state import _SUMMARY_FLAGS, StateStore
+from .state import StateStore
 from .watch.chain import chain_hash, decode_text
 from .watch.records import canonical_json
 from .watch.store import WatchStore
@@ -20,6 +20,10 @@ from .web_assets import client_key
 UNAVAILABLE = "Could not check client contacts. Ask your team before contacting the client."
 CHECK_SCAN = "Check the latest scan before recording a contact."
 EARLIER = "An earlier entry for this client and CVE cannot be matched to the latest scan. Ask your team before contacting the client."
+
+# These ordered fields are part of the stored contact:v1 proof. Dashboard
+# ranking can use additional fields without reopening an existing contact.
+_CONTACT_FLAGS = ("cisa_kev", "eu_kev", "vulncheck_kev")
 
 _compared = {}  # The newest scan already compared for each entry. Saved scans never change.
 
@@ -94,7 +98,7 @@ def scopes(scan, data, pairs, config):
         archive = archives.get(client_key(label), "") if archives else ""
         # Watch checks its own lists and scores. Add what only the scan knows.
         vuln = row["finding"]["vulnerability"]
-        listed = [name for name in (("vulncheck_kev",) if config.watch.enabled else _SUMMARY_FLAGS) if vuln.get(name)]
+        listed = [name for name in (("vulncheck_kev",) if config.watch.enabled else _CONTACT_FLAGS) if vuln.get(name)]
         risk = canonical_json([listed, None if config.watch.enabled else vuln.get("cvss_score")])
         members[target][asset] = advisory, status, continuity, archive, risk
     return {p: m for p, m in members.items() if p not in blocked and m.keys() == expected[p]}

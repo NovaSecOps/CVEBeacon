@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% from 'watch_macros.html' import cvss_scores, exploitation, day %}
-{% from 'ui.html' import page_header, card, field, button, link_button, term, table_wrap, kev_badge, empty_state, pagination %}
+{% from 'ui.html' import page_header, card, callout, field, button, link_button, term, table_wrap, kev_badge, empty_state, pagination %}
 {% block title %}CVE explorer · CVEBeacon{% endblock %}
 
 {% macro option_label(name, value) -%}
@@ -41,6 +41,7 @@
 {% endmacro %}
 
 {% block content %}
+{% if client_filter_warning %}{% call callout('warning', 'Results incomplete') %}Some scan details could not be read. Verify the selected clients’ findings before acting.{% endcall %}{% endif %}
 {{ page_header('CVE explorer', 'Search the stored security flaws. Add filters to narrow the list, then open a CVE for its full record.') }}
 
 {% if missing %}
@@ -145,7 +146,7 @@
 {% endfor %}
 </tbody>
 {% endcall %}
-{% elif not missing %}
+{% elif not missing and not client_filter_warning %}
 {{ empty_state('No CVEs match these filters.', 'Change or clear the filters to see other stored CVEs.') }}
 {% endif %}
 {% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'CVEs') }}{% endif %}

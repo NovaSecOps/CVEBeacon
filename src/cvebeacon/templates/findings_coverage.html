@@ -13,7 +13,7 @@
 {% call table_wrap('Coverage by asset', 'compact-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Asset</th><th scope="col" role="columnheader">Version</th><th scope="col" role="columnheader">Coverage</th><th scope="col" role="columnheader">Reason</th></tr></thead>
 <tbody role="rowgroup">{% for row in rows %}<tr role="row">
-<td role="cell" data-label="Asset"><a href="{{ url_for('asset', asset_id=row.asset.asset_id) }}">{{ row.asset.asset_id }}</a>{% if row.asset.vendor or row.asset.product %}<br><span class="muted">{{ row.asset.vendor }}{% if row.asset.vendor and row.asset.product %} · {% endif %}{{ row.asset.product }}</span>{% endif %}</td>
+<td role="cell" data-label="Asset"><a href="{{ url_for('asset', asset_id=row.asset.asset_id) }}">{{ asset_name(row.asset) }}</a><span class="asset-context">{{ row.asset.client or 'No client' }}{% if row.asset.system_id %} · {{ system_name(row.asset) }}{% endif %}</span><span class="asset-ref">ID · {{ row.asset.asset_id }}</span></td>
 <td role="cell" data-label="Version">{% if row.asset.version %}Version {{ row.asset.version }}{% elif is_commit_only(row.asset) %}Version unknown{% else %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}</td>
 <td role="cell" data-label="Coverage" class="wide-cell">{{ applicability_badge(row.coverage) }}</td>
 <td role="cell" data-label="Reason" class="wide-cell">{{ row.reason or 'Unresolved coverage' }}</td>
