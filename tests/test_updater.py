@@ -364,6 +364,34 @@ def test_apply_verifies_backs_up_migrates_switches_and_health_checks(transaction
     assert len((updater.policy.prefix / "update-audit.jsonl").read_text().splitlines()) == len(updater.events)
 
 
+@pytest.mark.parametrize("rollback", [False, True])
+def test_status_follows_checkpoints_until_archival(transaction, monkeypatch, rollback):
+    from cvebeacon import update_transaction
+
+    updater, native, _ = transaction
+    monkeypatch.setattr(update_transaction, "installation_prefix", lambda: updater.policy.prefix)
+    monkeypatch.setattr(u, "unsupported_reason", lambda: None)
+    checkpoint = updater._checkpoint
+    observed = []
+
+    def observe(*args, **kwargs):
+        checkpoint(*args, **kwargs)
+        observed.append(u.transaction_status())
+
+    monkeypatch.setattr(updater, "_checkpoint", observe)
+    if rollback:
+        native.failure = "migrate"
+        with pytest.raises(u.UpdateError, match="previous release and state restored"):
+            updater.apply("0.1.1")
+    else:
+        updater.apply("0.1.1")
+    # A failed migration records its failure reason at the same step before rollback.
+    ending = ["migrating", "restoring", "rollback-health"] if rollback else ["switching", "health"]
+    assert [s["phase"] for s in observed] == ["quiescing", "snapshot", "installing", "migrating", *ending, "complete"]
+    assert observed[-1]["result"] == ("rolled-back" if rollback else "updated")
+    assert u.transaction_status()["phase"] is None
+
+
 def test_update_failures_record_fixed_reason_in_status_and_audit(transaction):
     updater, native, config = transaction
     native.preflight = lambda venv: (_ for _ in ()).throw(

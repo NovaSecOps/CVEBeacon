@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% set nav_active = 'client_inventory.index' %}
-{% from 'ui.html' import button, callout, empty_state, link_button, page_header, table_wrap %}
+{% from 'ui.html' import button, callout, empty_state, inventory_scan, link_button, page_header, table_wrap %}
 {% block title %}{{ 'Add inventory' if add_page|default(false) else 'Inventory' }} · CVEBeacon{% endblock %}
 {% block content %}
 {% if save_notice %}
@@ -57,7 +57,10 @@
 {{ link_button('Browse assets', url_for('assets'), kind='secondary') }}
 {% if can_manage %}{{ link_button('Add inventory', url_for('client_inventory.inventory_add')) }}{% endif %}
 {% endcall %}
-{% if session.pop('inventory_saved', false) %}{% call callout('success', 'Inventory saved.') %}Review the updated lists below.{% endcall %}{% endif %}
+{% if import_receipt %}
+{% call callout('success', 'Inventory saved.') %}Review the updated lists below.{% endcall %}
+{% if can_manage and 'run' in permissions %}{{ inventory_scan(csrf, receipt=import_receipt) }}{% endif %}
+{% endif %}
 {% if session.pop('review_import', false) %}{% call callout('warning') %}Your session ended before we could process that request. Check the saved lists below.{% endcall %}{% endif %}
 {% if storage_warning %}{% call callout('warning', 'Inventory storage could not be read') %}<p>Check inventory storage and try again.</p>{% endcall %}{% endif %}
 {% if web_warnings %}

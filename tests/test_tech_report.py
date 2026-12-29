@@ -2339,6 +2339,17 @@ def test_by_technology_pages_keep_cve_details_filters_and_totals(seeded, monkeyp
         text = seeded[1].get(url).text
         assert ">Previous</a>" in text
     assert len(totals) > 1 and set(totals) == {len(totals)}
+    for value in ("1000000", "9" * 5000):
+        assert f"Page {len(totals)} of {len(totals)}" in page(seeded, **query, page=value).text
+    for value in ("-2", "1e9", "２", "0000001"):
+        assert f"Page 1 of {len(totals)}" in page(seeded, **query, page=value).text
+    last = re.search(r'href="([^"]+)">Last</a>', page(seeded, **query).text)
+    assert last and len(totals) > 2
+    end = seeded[1].get(unescape(last[1])).text
+    assert f"Page {len(totals)} of {len(totals)}" in end
+    first = re.search(r'href="([^"]+)">First</a>', end)
+    assert first and f"Page 1 of {len(totals)}" in seeded[1].get(unescape(first[1])).text
+    assert parse_qs(urlsplit(unescape(last[1])).query) == values
     exported = export(seeded, **query).json["technologies"]
     assert [unescape(row) for row in rows] == [item["technology"] for item in exported]
     assert page(seeded, **query, print="1").text.count('class="report-tech-card"') == len(rows)

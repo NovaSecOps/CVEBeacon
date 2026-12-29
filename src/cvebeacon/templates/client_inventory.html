@@ -10,7 +10,7 @@
 <div class="client-detail">
 {% call page_header(profile.name, 'Review this inventory and its saved rows. No client is assigned.' if is_unassigned else none) %}
 {% if can_scan %}
-{{ inventory_scan(csrf, none if is_unassigned else profile.name) }}
+{{ inventory_scan(csrf, none if is_unassigned else profile.name, import_receipt) }}
 {% endif %}
 {% if can_manage and is_unassigned %}
 {{ link_button('Add inventory', upload_href) }}

@@ -11,7 +11,7 @@ from flask import Blueprint, abort, g, render_template, request, send_file, url_
 
 from . import clients, managed_inventory, web_assets
 from .dashboard import requires
-from .dashboard_web import _managed_client, _sync_page_number, _technology_pages
+from .dashboard_web import _managed_client, _technology_pages
 from .errors import CVEBeaconError
 from .managed_inventory import client_key as inventory_client_key
 from .reporting import write_xlsx_tables
@@ -386,11 +386,19 @@ def create_blueprint(config):
         view = view if view in REPORT_VIEWS else "site"
         flat_rows = result["technologies"]
         page = page_count = 1
-        previous_url = next_url = None
+        first_url = previous_url = next_url = last_url = None
         if view == "tech" and not printable:
             pages = _technology_pages(flat_rows, "cves")
             page_count = len(pages)
-            page = min(_sync_page_number(request.args, "page"), page_count)
+            raw_page = request.args.get("page", "")
+            # Clamp long decimal input without converting an unbounded integer.
+            if raw_page.isascii() and raw_page.isdecimal():
+                digits = raw_page.lstrip("0") or "1"
+                page = page_count if len(digits) > len(str(page_count)) else min(int(digits), page_count)
+            if page > 2:
+                first_url = _report_url(args, view=view, page=1)
+            if page < page_count - 1:
+                last_url = _report_url(args, view=view, page=page_count)
             flat_rows = pages[page - 1]
             if page > 1:
                 previous_url = _report_url(args, view=view, page=page - 1)
@@ -425,7 +433,7 @@ def create_blueprint(config):
             coverage_label=coverage_label,
             page_rows=PAGE_ROWS, page_cves=PAGE_CVES_PER_ROW,
             flat_rows=flat_rows, page=page, page_count=page_count,
-            previous_url=previous_url, next_url=next_url,
+            first_url=first_url, previous_url=previous_url, next_url=next_url, last_url=last_url,
             view=view, view_urls=view_urls, site_groups=site_groups, filter_chips=chips,
             tab_counts=result.get("tab_counts", {}),
             active_filter_count=active_filters, reset_url=reset_url,

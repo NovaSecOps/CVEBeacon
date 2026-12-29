@@ -1092,6 +1092,8 @@ view** as secondary links. An account without `manage_web_assets` gets
 sites counts as four detections and one technology. In **By technology**,
 the page number includes the total pages and the number of detections on
 this page. Each detection stays with its CVEs, so page lengths can vary.
+Use **First** or **Last** to skip intermediate pages without losing your filters.
+A page number beyond the end opens the last page.
 
 **Awaiting scan** means the latest scan has no result for the matching inventory
 entry. After updating the inventory, run a scan that includes the new entry.
@@ -1223,8 +1225,9 @@ the last check. When an administrator checks for updates, the page says
 `Version <version> is available.` or `Checked just now. You have the latest
 release (<version>).` A failed check says `The release check failed. Try again
 later.` To queue the advertised version, choose **Request update**, review the
-version and select **Confirm update request** in the same session. If the
-request stays on the page, check `cvebeacon-update.path` on the server.
+version and select **Confirm update request** in the same session.
+While the dashboard is offline, use [update status](UPGRADING.md#follow-an-update-while-the-dashboard-is-offline)
+on the server to see the last recorded step. If the request stays on the page, check `cvebeacon-update.path` on the server.
 Leave an unreadable `update-request.json` in place and check the updater log.
 Starting the service or watcher can install a pending update. See the
 [upgrade guide](UPGRADING.md#enable-checking-and-applying).
@@ -1585,6 +1588,17 @@ removing inventories requires an authenticated account with both `view` and
 `manage_inventory`. Administrators have these capabilities. To delegate the
 workflow, grant those two permissions to a role. Add `run` if that person
 should also be able to choose **Run a scan now for all clients**.
+
+After saving an import, choose **Run a scan now for all clients** on the
+confirmation page. If you split a file across clients, you can refresh
+that page or repeat the same save in another tab to return to the same
+confirmation while the session and import link remain valid and the saved
+lists are unchanged. The full inventory is scanned. On the finished job,
+**Findings for imported rows** limits the findings and coverage to rows in
+that file, including rows saved to multiple clients or without a client.
+The link belongs to the importing session. It expires after an hour and can
+expire sooner after another scan, changes to those assets, a dashboard
+restart or many imports. Open **View latest findings** for the wider list.
 
 Starting a scan from a named client's inventory page checks the whole
 inventory. The job address includes the client name. Anyone with `view`

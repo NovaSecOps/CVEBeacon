@@ -63,6 +63,20 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    On success [check the release](#check-the-release) before restarting jobs.
    To undo a successful update, [return by hand](#return-to-the-previous-release). The updater refuses downgrades.
 
+### Follow an update while the dashboard is offline
+
+The dashboard stops during installation. In a second terminal on the server,
+run `/opt/cvebeacon/current/.venv/bin/cvebeacon update status` to see the last
+recorded step. Repeat as needed. This reads the local journal without opening
+the application databases, contacting a release service or starting another update.
+If the installed version lacks this command (0.6.0 and earlier), check
+`systemctl status cvebeacon-update.service` for a dashboard request instead.
+
+The step can stay unchanged if the updater stops unexpectedly. A missing journal
+can mean the request is still waiting, release checks are underway or the journal
+has already been archived. A recorded outcome can still have finalization warnings.
+Check **Updates** and the service log for the result before retrying.
+
 ## Manual upgrades
 
 1. [Check the signer](#release-signing-key) before downloading. [Verify the release](#verify-the-release)

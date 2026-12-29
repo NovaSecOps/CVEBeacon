@@ -73,6 +73,152 @@ def result_link(page, label):
     return link[1]
 
 
+def test_imported_results_keep_only_the_saved_rows_for_this_session_and_scan(import_scans):
+    config, browser, reader, store = import_scans
+    detail = add(browser, NAME)
+    submit(browser, detail, upload(browser, detail, rows(NAME).replace("asset-0", "older-device-42").encode()))
+    saved = submit(browser, detail, upload(browser, detail, rows(NAME, NAME).encode()), mode="add")
+    form = scan_form(browser, saved.location)
+    path = start_scan(browser, form)
+    finish_scan(config, store, path, undelivered=True)
+    label = "Findings for imported rows"
+    link = result_link(browser.get(path).text, label)
+    assert "asset-0" not in link and "older-device-42" not in link
+    page = browser.get(link).text
+    assert "asset-0" in page and "asset-1" in page and "older-device-42" not in page
+    assert 'name="import_job"' in page and "Imported rows" in page
+    assert label not in reader.get(path).text and reader.get(link).status_code == 410
+    assert browser.get(link + "&current=yes").status_code == 400
+    assert "older-device-42" in browser.get(result_link(browser.get(path).text, "Results for " + NAME)).text
+    next_job = start_scan(browser, scan_form(browser, detail))
+    finish_scan(config, store, next_job)
+    assert label not in browser.get(path).text
+    assert browser.get(link).status_code == 410
+
+
+def test_imported_results_reject_changed_assets_and_incomplete_scans(import_scans):
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    form = scan_form(browser, saved.location)
+    path = start_scan(browser, form)
+    finish_scan(config, store, path, failed=True)
+    label = "Findings for imported rows"
+    assert label not in browser.get(path).text
+    path = start_scan(browser, form)
+    finish_scan(config, store, path)
+    link = result_link(browser.get(path).text, label)
+    assert "asset-0" in browser.get(link).text
+    changed = rows("").replace("Widget", "Changed").encode()
+    assert general_submit(browser, general_upload(browser, changed), mode="replace").status_code == 303
+    assert browser.get(link).status_code == 410
+
+
+def test_split_import_links_all_saved_clients_and_no_client(import_scans):
+    from test_multi_client_import import split
+
+    config, browser, _, store = import_scans
+    prior = general_submit(browser, general_upload(browser, rows("").replace("asset-0", "prior").encode()))
+    assert prior.status_code == 303
+    preview = general_upload(browser, rows("West", "East", "").encode())
+    saved = split(browser, preview, create_clients="yes")
+    assert saved.status_code == 303
+    receipt = scan_form(browser, saved.location)["import_receipt"]
+    assert scan_form(browser, saved.location)["import_receipt"] == receipt
+    tab = browser.application.test_client()
+    tab.set_cookie(ACCOUNT_COOKIE, browser.get_cookie(ACCOUNT_COOKIE).value)
+    replay = split(tab, preview, create_clients="yes")
+    assert replay.status_code == 303 and replay.location == saved.location
+    form = scan_form(tab, replay.location)
+    assert form["import_receipt"] == receipt
+    path = start_scan(tab, form)
+    finish_scan(config, store, path)
+    page = browser.get(result_link(browser.get(path).text, "Findings for imported rows")).text
+    assert all(f"asset-{n}" in page for n in range(3)) and "prior" not in page
+
+
+def test_split_confirmations_belong_to_one_save_and_session(import_scans, monkeypatch):
+    from cvebeacon import dashboard_imports
+    from test_multi_client_import import split
+
+    config, browser, _, store = import_scans
+    other = browser.application.test_client()
+    login(other)
+    first = split(browser, general_upload(browser, rows("West", "East").encode()), create_clients="yes")
+    second_rows = rows("North", "South").replace("asset-", "other-")
+    second = split(browser, general_upload(browser, second_rows.encode()), create_clients="yes")
+    assert first.location != second.location
+    for response, included, excluded in ((first, "asset-0", "other-0"), (second, "other-0", "asset-0")):
+        path = start_scan(browser, scan_form(browser, response.location))
+        finish_scan(config, store, path)
+        page = browser.get(result_link(browser.get(path).text, "Findings for imported rows")).text
+        assert included in page and excluded not in page
+
+    def no_confirmation(client, url):
+        response = client.get(url)
+        assert response.status_code == 200 and "Inventory saved." not in response.text
+        assert 'id="scan-inventory"' not in response.text
+
+    no_confirmation(browser, "/inventory")
+    no_confirmation(other, first.location)
+    no_confirmation(browser, first.location + "&" + urlsplit(second.location).query)
+    replacement = rows("West").replace("asset-0", "replacement")
+    assert general_submit(browser, general_upload(browser, replacement.encode()), mode="replace").status_code == 303
+    no_confirmation(browser, first.location)
+    assert scan_form(browser, second.location)["import_receipt"]
+    now = dashboard_imports.monotonic()
+    monkeypatch.setattr(dashboard_imports, "monotonic", lambda: now + 3601)
+    no_confirmation(browser, second.location)
+
+
+def test_import_receipts_expire_and_evict_whole_saves(monkeypatch):
+    from cvebeacon import dashboard_imports
+    from cvebeacon.models import Asset
+
+    monkeypatch.setattr(dashboard_imports, "monotonic", lambda: 100)
+    monkeypatch.setattr(dashboard_imports, "MAX_CONTRACT_ROWS", 2)
+    cache = dashboard_imports.ImportResults()
+    token = cache.save("session", "key", "revision", [Asset("first"), Asset("second")])
+    assert cache.receipt("session", "key", "stale") is None
+    cache.attach("other", token, 1)
+    assert cache.rows("other", 1, "run", bind=True) is None
+    cache.attach("session", token, 2)
+    assert not cache.rows("session", 2, "run")
+    assert len(cache.rows("session", 2, "run", bind=True)) == 2
+    assert cache.rows("session", 2, "another", bind=True) is None
+    latest = cache.save("session", "new", "revision", [Asset("third")])
+    assert cache.rows("session", 2, "run") is None
+    cache.attach("session", latest, 3)
+    assert cache.rows("session", 3, "run", bind=True)
+    monkeypatch.setattr(dashboard_imports, "monotonic", lambda: 3700)
+    assert cache.receipt("session", "new", "revision") is None
+    assert cache.rows("session", 3, "run") is None
+
+
+def test_import_filters_coverage_and_paged_findings(import_scans, monkeypatch):
+    config, browser, _, store = import_scans
+    monkeypatch.setattr("cvebeacon.dashboard._FINDINGS_PAGE_SIZE", 1)
+    detail = add(browser, NAME)
+    submit(browser, detail, upload(browser, detail, rows(NAME).replace("asset-0", "outside-42").encode()))
+    saved = submit(browser, detail, upload(browser, detail, rows(NAME, NAME).encode()), mode="add")
+    path = start_scan(browser, scan_form(browser, saved.location))
+    job = int(urlsplit(path).path.rsplit("/", 1)[1])
+    assert store.mark_running(job)
+    results = []
+    for asset in load_inventory(config.effective_inventory):
+        finding = Finding(asset, Vulnerability("CVE-2026-1200"), Applicability.AFFECTED, "high", "Saved")
+        results.append(QueryResult(asset, (finding,), (), coverage=Applicability.NEEDS_REVIEW))
+    StateStore(config.database_path).record_scan(results)
+    store.finish(job, "succeeded", exit_code=0)
+    link = result_link(browser.get(path).text, "Findings for imported rows")
+    for suffix in ("", "&view=coverage"):
+        first = browser.get(link + suffix).text
+        assert "asset-0" in first and "outside-42" not in first
+        next_url = result_link(first, "Next")
+        assert "import_job=" in next_url
+        last = browser.get(next_url).text
+        assert "asset-1" in last and "outside-42" not in last
+
+
 def test_client_scan_address_works_after_import_and_from_client_page(import_scans):
     config, browser, reader, store = import_scans
     first = general_submit(browser, general_upload(browser, rows("", "").encode(), new_client=NAME))
