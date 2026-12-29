@@ -50,6 +50,13 @@ class ImportResults:
                 if saved.available(sid) and saved.target == key and saved.revision == revision:
                     return token
 
+    def split_revisions(self, sid, token):
+        with self.lock:
+            saved = self.saves.get(token)
+            if saved and saved.available(sid) and isinstance(saved.target, tuple):
+                return dict(zip(saved.target, saved.revision, strict=True))
+        return {}
+
     def attach(self, sid, token, job):
         with self.lock:
             saved = self.saves.get(token)

@@ -580,6 +580,13 @@ def create_blueprint(config):
     @bp.get("/inventory")
     @requires("view")
     def index():
+        can_manage = bool(
+            config.managed_inventory and g.accounts and {"view", "manage_inventory"} <= g.permissions
+        )
+        tokens = request.args.getlist("saved")
+        receipt = tokens[0] if len(tokens) == 1 and can_manage else None
+        expected = current_app.extensions["import_results"].split_revisions(g.sid, receipt) if receipt else {}
+        observed = {}
         no_client = None
         clients = []
         configured = None
@@ -602,6 +609,8 @@ def create_blueprint(config):
                         data = _current(path)
                         if data is None:
                             continue
+                        if path.stem in expected:
+                            observed[path.stem] = _revision(data)
                         if path.name == f"{UNASSIGNED_KEY}.json":
                             rows = read_unassigned_inventory(data)
                             label = rows[0].client if rows else ""
@@ -646,11 +655,9 @@ def create_blueprint(config):
             configured["last_saved"] = _saved_at(config.inventory.path)
         web_count, web_saved, web_warnings = web_results()
         has_inventory = bool(no_client or clients or configured or web_count or storage_warning or web_warnings)
-        can_manage = bool(
-            config.managed_inventory and g.accounts and {"view", "manage_inventory"} <= g.permissions
-        )
         return render_template(
             "inventory.html", no_client=no_client,
+            import_receipt=receipt if expected and observed == expected else None,
             clients=sorted(clients, key=lambda item: item["name"].casefold()),
             web_snapshots=config.inventory and config.inventory.web_snapshots,
             configured=configured, web_count=web_count, web_saved=web_saved, has_inventory=has_inventory,
@@ -1363,7 +1370,7 @@ def create_blueprint(config):
                 target, revision = g.saved_inventory
                 receipt = current_app.extensions["import_results"].save(g.sid, target, revision, g.import_rows)
                 if isinstance(target, tuple):
-                    session["inventory_saved"] = receipt
+                    result.location = url_for(".index", saved=receipt)
                 saved = result.location, target, choices, revision
                 with pending_uploads.lock:
                     saved_results[identity] = saved

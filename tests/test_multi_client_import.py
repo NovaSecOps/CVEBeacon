@@ -3,6 +3,7 @@
 from dataclasses import replace
 from io import BytesIO
 import json
+import re
 
 from openpyxl import Workbook
 import pytest
@@ -50,10 +51,14 @@ def test_mapped_workbook_reviews_every_client_once_and_requires_creation(deploym
     assert general_submit(browser, page, review=False, client="4", create_clients="yes").status_code == 400
     assert not audits(users) and not saved(config, "West")
     assert not (config.inventory_directory / f"{client_key('East')}.client").exists()
+    locations = []
     for _ in range(2):
         response = split(browser, page, client="4", create_clients="yes")
-        assert response.status_code == 303 and response.location == "/inventory"
-    assert "Inventory saved." in browser.get(response.location).text
+        assert response.status_code == 303 and re.fullmatch(r"/inventory\?saved=[0-9a-f]{32}", response.location)
+        locations.append(response.location)
+    assert locations[0] == locations[1]
+    confirmation = browser.get(response.location).text
+    assert "Inventory saved." in confirmation and 'id="scan-inventory"' not in confirmation
     assert saved(config, "West") == ["asset-0", "asset-1"]
     assert saved(config, "East") == ["asset-2"] and saved(config, "") == ["asset-3"]
     assert {a.client for a in load_inventory(config.effective_inventory)} == {"West", "East", ""}

@@ -1590,7 +1590,10 @@ workflow, grant those two permissions to a role. Add `run` if that person
 should also be able to choose **Run a scan now for all clients**.
 
 After saving an import, choose **Run a scan now for all clients** on the
-confirmation page. The full inventory is scanned. On the finished job,
+confirmation page. If you split a file across clients, you can refresh
+that page or repeat the same save in another tab to return to the same
+confirmation while the session and import link remain valid and the saved
+lists are unchanged. The full inventory is scanned. On the finished job,
 **Findings for imported rows** limits the findings and coverage to rows in
 that file, including rows saved to multiple clients or without a client.
 The link belongs to the importing session. It expires after an hour and can

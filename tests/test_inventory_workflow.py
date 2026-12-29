@@ -122,10 +122,52 @@ def test_split_import_links_all_saved_clients_and_no_client(import_scans):
     preview = general_upload(browser, rows("West", "East", "").encode())
     saved = split(browser, preview, create_clients="yes")
     assert saved.status_code == 303
-    path = start_scan(browser, scan_form(browser, saved.location))
+    receipt = scan_form(browser, saved.location)["import_receipt"]
+    assert scan_form(browser, saved.location)["import_receipt"] == receipt
+    tab = browser.application.test_client()
+    tab.set_cookie(ACCOUNT_COOKIE, browser.get_cookie(ACCOUNT_COOKIE).value)
+    replay = split(tab, preview, create_clients="yes")
+    assert replay.status_code == 303 and replay.location == saved.location
+    form = scan_form(tab, replay.location)
+    assert form["import_receipt"] == receipt
+    path = start_scan(tab, form)
     finish_scan(config, store, path)
     page = browser.get(result_link(browser.get(path).text, "Findings for imported rows")).text
     assert all(f"asset-{n}" in page for n in range(3)) and "prior" not in page
+
+
+def test_split_confirmations_belong_to_one_save_and_session(import_scans, monkeypatch):
+    from cvebeacon import dashboard_imports
+    from test_multi_client_import import split
+
+    config, browser, _, store = import_scans
+    other = browser.application.test_client()
+    login(other)
+    first = split(browser, general_upload(browser, rows("West", "East").encode()), create_clients="yes")
+    second_rows = rows("North", "South").replace("asset-", "other-")
+    second = split(browser, general_upload(browser, second_rows.encode()), create_clients="yes")
+    assert first.location != second.location
+    for response, included, excluded in ((first, "asset-0", "other-0"), (second, "other-0", "asset-0")):
+        path = start_scan(browser, scan_form(browser, response.location))
+        finish_scan(config, store, path)
+        page = browser.get(result_link(browser.get(path).text, "Findings for imported rows")).text
+        assert included in page and excluded not in page
+
+    def no_confirmation(client, url):
+        response = client.get(url)
+        assert response.status_code == 200 and "Inventory saved." not in response.text
+        assert 'id="scan-inventory"' not in response.text
+
+    no_confirmation(browser, "/inventory")
+    no_confirmation(other, first.location)
+    no_confirmation(browser, first.location + "&" + urlsplit(second.location).query)
+    replacement = rows("West").replace("asset-0", "replacement")
+    assert general_submit(browser, general_upload(browser, replacement.encode()), mode="replace").status_code == 303
+    no_confirmation(browser, first.location)
+    assert scan_form(browser, second.location)["import_receipt"]
+    now = dashboard_imports.monotonic()
+    monkeypatch.setattr(dashboard_imports, "monotonic", lambda: now + 3601)
+    no_confirmation(browser, second.location)
 
 
 def test_import_receipts_expire_and_evict_whole_saves(monkeypatch):
