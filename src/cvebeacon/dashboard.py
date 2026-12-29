@@ -1185,6 +1185,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             advisory, cve = search_ids(tuple(sorted(finding_ids(vuln))))
             fields = {"asset": asset["asset_id"], "client": label or "No client", **{key: asset.get(key, "") for key in asset_keys[1:]},
                       "advisory": advisory, "cve": cve}
+            if fields["system_id"].startswith("web-") and (query or "system_id" in wanted):
+                name = system_name(asset)
+                if name != fields["system_id"]:
+                    fields["system_id"] += " " + name
             return (all(value in str(fields[key]).casefold() for key, value in wanted.items()
                         if vuln or key in asset_keys)
                     and (not vuln and advisory_query
@@ -1506,9 +1510,16 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         query = _text(request.args, "q")
         page = _page_number(request.args)
         client = _text(request.args, "client")
-        rows = [row for row in data["coverage"]
-                if (not client or client.casefold() == row["asset"]["client"].casefold())
-                and (not query or query.casefold() in " ".join(row["asset"].values()).casefold())]
+        needle = query.casefold()
+
+        def matches(asset):
+            if client and client.casefold() != asset["client"].casefold():
+                return False
+            if not needle or needle in " ".join(asset.values()).casefold():
+                return True
+            return asset.get("system_id", "").startswith("web-") and needle in system_name(asset).casefold()
+
+        rows = [row for row in data["coverage"] if matches(row["asset"])]
 
         def assets_url(**changes):
             values = {key: value for key, value in (("q", query), ("client", client)) if value}

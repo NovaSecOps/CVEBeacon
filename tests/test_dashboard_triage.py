@@ -123,6 +123,7 @@ def test_client_priorities_use_the_whole_successful_scan_and_keep_scope(deployme
     page = client.get(link).text
     assert "Version matches" in page and "CVE-2026-8080" not in page
 
+
 def test_web_system_label_uses_only_the_matching_saved_site(tmp_path):
     from cvebeacon import web_assets
     from cvebeacon.web_inventory import web_system_id
@@ -140,6 +141,15 @@ def test_web_system_label_uses_only_the_matching_saved_site(tmp_path):
         text = client.get(url).text
         assert site in text and "unrelated.example" not in text
     assert key in client.get("/asset?asset_id=ref").text
+    for url in ("/assets?q=PORTAL", "/findings?view=coverage&q=PORTAL", "/findings?view=coverage&system_id=portal"):
+        assert "Acme Mail" in client.get(url).text, url
+    asset = Asset("ref", "Acme", "Mail", "4", system_id=key, client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "Version matches")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
+    for url in ("/findings?q=portal.example", "/findings?system_id=PORTAL", f"/findings?system_id={key}"):
+        assert "CVE-2026-1234" in client.get(url).text, url
+    assert "CVE-2026-1234" not in client.get("/findings?q=unrelated.example").text
     web_assets.save_allowlist(path, {"client": "North", "assets": []})
     text = client.get("/assets").text
     assert site not in text and key in text
+    assert "CVE-2026-1234" not in client.get("/findings?q=portal.example").text
