@@ -100,7 +100,17 @@ def test_daily_navigation_and_findings_put_results_before_secondary_detail(tmp_p
     assert "Known exploitation" in page
 
 
-def test_client_priorities_use_the_whole_successful_scan_and_keep_scope(deployment):
+def test_client_priorities_use_the_whole_successful_scan_and_keep_scope(deployment, monkeypatch):
+    from cvebeacon import dashboard_inventory
+
+    reads = []
+    original = dashboard_inventory.client_highlights
+
+    def track(path, scan, name, **options):
+        reads.append((name, scan.run_id))
+        return original(path, scan, name, **options)
+
+    monkeypatch.setattr(dashboard_inventory, "client_highlights", track)
     config, _, _, client = deployment
     detail = add(client, "North")
     asset = Asset("opaque", "Acme", "Mail", "7", client="North")
@@ -122,6 +132,11 @@ def test_client_priorities_use_the_whole_successful_scan_and_keep_scope(deployme
     assert parse_qs(urlsplit(link).query)["scan_client"] == ["North"]
     page = client.get(link).text
     assert "Version matches" in page and "CVE-2026-8080" not in page
+    assert "CVE-2026-9999" in client.get(detail).text and len(reads) == 1
+    StateStore(config.database_path).record_scan([QueryResult(asset, (record(asset, 1234),), ())])
+    refreshed = client.get(detail).text
+    assert "CVE-2026-1234" in refreshed and "CVE-2026-9999" not in refreshed
+    assert len(reads) == 2 and reads[0][1] != reads[1][1]
 
 
 def test_web_system_label_uses_only_the_matching_saved_site(tmp_path):

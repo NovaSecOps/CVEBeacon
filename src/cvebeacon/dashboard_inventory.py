@@ -25,7 +25,7 @@ from .client_archive import (
 )
 from .clients import client_highlights, client_name, client_page
 from .dashboard import _old, _query_form, _report_inventory_stamp, _text, requires
-from .dashboard_home import HomeContextCache
+from .dashboard_home import HomeContextCache, _path_fingerprint
 from .dashboard_ops import require_accounts, schedule_scan_state
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
 from .inventory import SUPPORTED_FORMATS, load_inventory
@@ -310,6 +310,7 @@ def create_blueprint(config):
 
     pending_uploads = PendingPreviews()
     warning_cache = HomeContextCache()
+    highlight_cache = HomeContextCache()
     saving = set()
     saved_results = OrderedDict()
     pending_restores = PendingPreviews()
@@ -452,8 +453,12 @@ def create_blueprint(config):
             scan, summaries, _, status_info, counts = client_results(config, limit=1, name=profile["name"])
         highlights = []
         if scan and summaries and summaries[0].findings:
-            highlights = client_highlights(config.database_path, scan, profile["name"],
-                                           vulncheck=config.vulncheck_active(), cvedb=config.cvedb_active())
+            vulncheck, cvedb = config.vulncheck_active(), config.cvedb_active()
+            highlights = highlight_cache.get(
+                lambda: (scan.run_id, profile["name"], vulncheck, cvedb, _path_fingerprint(config.database_path)),
+                lambda: client_highlights(config.database_path, scan, profile["name"],
+                                          vulncheck=vulncheck, cvedb=cvedb),
+            )
         revision = _revision(data)
         reminders, reminder_count = ([], 0) if unassigned else version_warnings(
             profile["name"], assets, revision, scan)
