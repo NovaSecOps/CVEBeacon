@@ -329,6 +329,23 @@ def test_scan_finds_a_higher_risk_without_watch(team, monkeypatch, worse):
     assert "Contacted · admin" in submit(client, "recorded")
 
 
+def test_contact_keeps_the_original_risk_fields_without_watch(team):
+    config, store, _, _, _ = team
+    enabled = signed_in(replace(config, sources=replace(config.sources, shodan_cvedb_enabled=True)))
+    assert not config.watch.enabled
+    submit(enabled, "recorded")
+    store.record_scan([observation(shodan_cvedb_kev=True)])
+    page = enabled.get("/findings").text
+    assert "Contacted · admin" in page and "The CVE details changed" not in page
+
+
+def test_contact_can_be_recorded_after_disabling_cvedb(team):
+    config, store, _, client, _ = team
+    assert not config.cvedb_active()
+    store.record_scan([observation(shodan_cvedb_kev=True)])
+    assert "Contacted · admin" in submit(client, "recorded")
+
+
 def test_watch_and_scan_do_not_report_one_change_twice(team, monkeypatch):
     config, store, _, _, _ = team
     monkeypatch.setenv("VULNCHECK_API_TOKEN", "test")
