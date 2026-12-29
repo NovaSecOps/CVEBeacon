@@ -2032,8 +2032,48 @@ def _suspend_requests(reason):
     return 0
 
 
+def transaction_status():
+    """Report one journal read, even while the dashboard and ordinary writers are stopped."""
+    from .update_transaction import installation_prefix
+
+    unavailable = "Update status is available only with the native updater."
+    if unsupported_reason():
+        raise UpdateError(unavailable)
+    try:
+        prefix = installation_prefix()
+        record = read_record(prefix) if prefix else None
+    except (CVEBeaconError, OSError, ValueError, TypeError, RuntimeError):
+        raise UpdateError("Cannot read the update journal. Check the updater log before retrying.") from None
+    if record is None:
+        if not prefix or not (prefix / "current").is_symlink():
+            raise UpdateError(unavailable)
+        return {"phase": None, "description": "No update journal is present.",
+                "notice": "A request may still be waiting or under review. Check Updates for the outcome."}
+    descriptions = {
+        "adopting": "Registering the existing installation.",
+        "quiescing": "Stopping services and waiting for exclusive access.",
+        "snapshot": "Saving the pre-update snapshot.",
+        "installing": "Installing the new release.",
+        "migrating": "Migrating stored data.",
+        "switching": "Switching to the new release.",
+        "health": "Starting and checking the new dashboard.",
+        "restoring": "Restoring the previous installation.",
+        "rollback-health": "Starting and checking the previous dashboard.",
+        "complete": "Outcome recorded. Check Updates for finalization warnings.",
+    }
+    phase = record["phase"]
+    status = {"phase": phase, "description": descriptions[phase],
+              "notice": "The last recorded step does not prove the updater is still running."}
+    if phase == "complete":
+        status["result"] = record["result"]
+    return status
+
+
 def _cli(args, config=None):
     action = args.update_command
+    if action == "status":
+        print(json.dumps(transaction_status(), indent=2))
+        return 0
     if action == "versions":
         from .update_versions import inventory
         rows, notice = inventory(args.config)

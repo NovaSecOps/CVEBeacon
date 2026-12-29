@@ -1223,8 +1223,9 @@ the last check. When an administrator checks for updates, the page says
 `Version <version> is available.` or `Checked just now. You have the latest
 release (<version>).` A failed check says `The release check failed. Try again
 later.` To queue the advertised version, choose **Request update**, review the
-version and select **Confirm update request** in the same session. If the
-request stays on the page, check `cvebeacon-update.path` on the server.
+version and select **Confirm update request** in the same session.
+While the dashboard is offline, use [update status](UPGRADING.md#follow-an-update-while-the-dashboard-is-offline)
+on the server to see the last recorded step. If the request stays on the page, check `cvebeacon-update.path` on the server.
 Leave an unreadable `update-request.json` in place and check the updater log.
 Starting the service or watcher can install a pending update. See the
 [upgrade guide](UPGRADING.md#enable-checking-and-applying).
