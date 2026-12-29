@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from html import unescape
 import re
 
 import pytest
 
-from cvebeacon import dashboard_watch
+from cvebeacon import dashboard, dashboard_watch
 from cvebeacon.dashboard_watch import _alert_reason, _match_asset, _software
 from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
 from cvebeacon.state import StateStore
@@ -106,6 +107,52 @@ def test_assets_without_a_client_or_version_stay_visible(tmp_path):
     assert "2 assets without a client" in text and "2 need review" in text
     findings = block(client, f"/watch/cve/{CVE}", "findings")
     assert 'data-label="Software">Acme Widget (version unknown)</td>' in findings
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_alerts_and_cve_follow_visible_scan_sources(tmp_path, enabled):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config, _, _, _, _ = seeded(tmp_path)
+    config = replace(config, sources=replace(config.sources, shodan_cvedb_enabled=enabled))
+    browser = dashboard.create_app(config).test_client()
+    login(browser, "reader")
+
+    def observation(key, client, reason):
+        asset = Asset(key, "Acme", key, "1", client=client)
+        finding = Finding(asset, Vulnerability(CVE), Applicability.NEEDS_REVIEW, "limited", reason)
+        return QueryResult(asset, (finding,), ())
+
+    hidden = observation("Optional", "North", CVEDB_ONLY_REASON)
+    unassigned = observation("UnknownOwner", "", CVEDB_ONLY_REASON)
+    store = StateStore(config.database_path)
+    store.record_scan([hidden, unassigned])
+    path = f"/watch/cve/{CVE}"
+    for text in (plain(context(browser)), plain(block(browser, path, "next"))):
+        assert ("Confirm 2 assets" in text) is enabled
+        assert ("No match in the last successful scan" in text) is not enabled
+    filtered = browser.get("/watch/events", query_string={"client": "North", "cve": CVE})
+    assert filtered.status_code == 200 and ('class="alert-context"' in filtered.text) is enabled
+
+    store.record_scan([hidden, unassigned, observation("Visible", "South", "Version needed")])
+    text = plain(context(browser))
+    assert "South" in text and "Acme Visible" in text
+    assert ("North" in text and "1 asset without a client" in text) is enabled
+    assert ("Confirm 3 assets" if enabled else "Confirm 1 asset") in text
+    assert ("North" in block(browser, path, "clients")) is enabled
+    for name in ("findings", "evidence"):
+        section = block(browser, path, name)
+        assert "Visible" in section
+        assert ("Optional" in section) is enabled and ("UnknownOwner" in section) is enabled
+
+
+def test_unreadable_client_filter_does_not_claim_no_alerts(scanned):
+    config, _, browser = scanned
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_finding_details SET payload_json='{' WHERE asset_id='g1'")
+    response = browser.get("/watch/events?client=Globex")
+    assert response.status_code == 200 and "Could not verify this client" in response.text
+    assert "No matching events" not in response.text
 
 
 def test_find_the_owner_before_reporting_an_unassigned_asset(tmp_path):

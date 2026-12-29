@@ -32,9 +32,10 @@
 </details>
 
 {% if clients_incomplete %}{% call callout('info') %}<p>Client choices are incomplete. Use the <a href="{{ url_for('watch.clients') }}">Clients page</a> to select other clients.</p>{% endcall %}{% endif %}
-{% if results_incomplete %}{% call callout('warning', 'Results incomplete') %}<p>This client's CVE list exceeds the filter limit. Filter by an exact CVE to check its membership directly.</p>{% endcall %}{% endif %}
+{% if client_filter_unavailable %}{% call callout('warning', 'Results incomplete') %}<p>Could not verify this client’s findings. Check the latest scan or <a href="{{ remove_urls.client }}">clear the client filter</a> to see alerts for all clients.</p>{% endcall %}
+{% elif results_incomplete %}{% call callout('warning', 'Results incomplete') %}<p>This client's CVE list exceeds the filter limit. Filter by an exact CVE to check its membership directly.</p>{% endcall %}{% endif %}
 
-{% if not error %}
+{% if not error and not client_filter_unavailable %}
 {% if remove_urls %}
 <ul class="filter-chips" aria-label="Active filters">
 {% for key, url in remove_urls.items() %}

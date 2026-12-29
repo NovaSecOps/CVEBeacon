@@ -39,6 +39,7 @@ from .clients import (
     MAX_IMPACT_CLIENTS,
     _affected_from_run,
     _read,
+    _scan_source,
     _unassigned_from_run,
     affected_clients_and_unassigned,
     cve_scan,
@@ -358,7 +359,7 @@ def _scan_assets(path, run_id, asset_ids):
     return _read(path, read, {})
 
 
-def _scan_matches(path, run_id, identifiers, *, clients=(), unassigned=False, owners=False):
+def _scan_matches(path, run_id, identifiers, *, include_cvedb_only, clients=(), unassigned=False, owners=False):
     """Describe the software behind each CVE in one successful scan.
 
     Counts and software follow the selected clients. ``owners`` also lists every
@@ -370,6 +371,7 @@ def _scan_matches(path, run_id, identifiers, *, clients=(), unassigned=False, ow
     scope = ("AND trim(coalesce(sac.client_key,'')) IN (" + ",".join("?" for _ in keys) + ") ") if keys else ""
 
     def read(db):
+        source = _scan_source(db, include_cvedb_only)
         matches = {key: {"affected": 0, "needs_review": 0, "assets": []} for key in names}
         for row in db.execute(
             "SELECT m.*,CASE WHEN json_valid(a.payload_json) THEN json_extract(a.payload_json,'$.asset') END AS asset "
@@ -379,20 +381,20 @@ def _scan_matches(path, run_id, identifiers, *, clients=(), unassigned=False, ow
             "SUM(sf.applicability='affected' AND trim(coalesce(sac.client_key,''))='') "
             "OVER (PARTITION BY sf.identifier) AS owner_missing,"
             "ROW_NUMBER() OVER (PARTITION BY sf.identifier ORDER BY sf.applicability,sf.asset_id) AS position "
-            "FROM scan_findings sf LEFT JOIN scan_asset_clients sac "
+            f"FROM {source.table} sf LEFT JOIN scan_asset_clients sac "
             "ON sac.run_id=sf.run_id AND sac.asset_id=sf.asset_id "
             "WHERE sf.run_id=? AND sf.identifier IN (SELECT value FROM json_each(?)) "
             "AND sf.applicability IN ('affected','needs_review') " + scope +
             ") m LEFT JOIN scan_assets a ON a.run_id=? AND a.asset_id=m.asset_id "
             "WHERE m.position<=? ORDER BY m.identifier,m.position",
-            (run_id, json.dumps(list(names)), *keys, run_id, MATCH_SAMPLE),
+            (*source.parameters, run_id, json.dumps(list(names)), *keys, run_id, MATCH_SAMPLE),
         ):
             match = matches[row["identifier"]]
             match.update(affected=row["affected"], needs_review=row["needs_review"],
                          owner_missing=row["owner_missing"])
             match["assets"].append(_match_asset(row["asset"], row["asset_id"]))
-        impacts = _affected_from_run(db, run_id, names) if owners else {}
-        unowned = _unassigned_from_run(db, run_id, names) if owners else {}
+        impacts = _affected_from_run(db, run_id, names, source=source) if owners else {}
+        unowned = _unassigned_from_run(db, run_id, names, source=source) if owners else {}
         for key, match in matches.items():
             found = impacts.get(key, ())
             assets = match.pop("assets")
@@ -600,11 +602,12 @@ def _cve_context(
     client_offset = (clients_page - 1) * MAX_IMPACT_CLIENTS
     scan, attempt, impacts, findings, ticket_assets = cve_scan(
         config.database_path, identifier, clients=clients, unassigned=bool(unassigned),
-        client_offset=client_offset)
+        client_offset=client_offset, include_cvedb_only=config.cvedb_active())
     if client_offset and not impacts:
         abort(404)
     matches = _scan_matches(config.database_path, scan.run_id, (identifier,),
-                            clients=clients, unassigned=bool(unassigned)) if scan else None
+                            include_cvedb_only=config.cvedb_active(), clients=clients,
+                            unassigned=bool(unassigned)) if scan else None
     match = matches[identifier] if matches else None
     banner_key = _text(request.args, "mark")
     banner = MARKS.get(banner_key)
@@ -818,7 +821,7 @@ def events():
         if chosen not in available_clients:
             available_clients = (*available_clients, chosen)
         client_cves_filter, results_incomplete = client_cve_filter(
-            config.database_path, chosen, cve_id=cve
+            config.database_path, chosen, cve_id=cve, include_cvedb_only=config.cvedb_active()
         )
     pending = (
         None
@@ -864,7 +867,7 @@ def events():
     scan = latest_successful_scan(config.database_path)
     selected = (filters["client"],) if filters["client"] else ()
     matches = _scan_matches(config.database_path, scan.run_id, cves, clients=selected,
-                            owners=not selected) if scan and cves else None
+                            include_cvedb_only=config.cvedb_active(), owners=not selected) if scan and cves else None
     active = {key: value for key, value in filters.items() if value}
     return render_template(
         "watch_events.html",
@@ -886,6 +889,7 @@ def events():
         **options,
         client_names=available_clients,
         results_incomplete=results_incomplete,
+        client_filter_unavailable=results_incomplete and not client_cves_filter,
         page=page,
         has_previous=page > 1,
         has_next=has_next,
