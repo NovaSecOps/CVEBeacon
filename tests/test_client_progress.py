@@ -603,6 +603,8 @@ def test_print_and_mobile_keep_labels_whole(page):
     assert re.search(r"\.progress-table td\.num\s*\{[^}]*overflow-wrap: normal", css)
     assert ".progress-overview + .progress-client" in paper
     assert "line-height: 1.25" in paper
+    assert ".progress-list li:nth-last-child(2) { break-after: avoid; }" in paper
+    assert "nth-last-child(2)" not in screen
 
 
 def test_event_order_first_seen_later_changes_and_exact_detail_precedence(page):

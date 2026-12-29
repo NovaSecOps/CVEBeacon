@@ -96,8 +96,12 @@
 {% endmacro %}
 
 {#- Previous / next links for paged lists. Pass None for a missing direction. -#}
-{% macro pagination(page, previous_url=none, next_url=none, noun='results') %}
-<div class="pagination" role="group" aria-label="Pages of {{ noun }}">{% if previous_url %}<a class="btn btn-secondary btn-small" href="{{ previous_url }}">Previous</a>{% endif %}<span>Page {{ page }}</span>{% if next_url %}<a class="btn btn-secondary btn-small" href="{{ next_url }}">Next</a>{% endif %}</div>
+{% macro pagination(page, previous_url=none, next_url=none, noun='results', first_url=none, last_url=none) %}
+<div class="pagination" role="group" aria-label="Pages of {{ noun }}">
+{% if first_url %}<a class="btn btn-secondary btn-small" href="{{ first_url }}">First</a>{% endif %}
+{% if previous_url %}<a class="btn btn-secondary btn-small" href="{{ previous_url }}">Previous</a>{% endif %}<span>Page {{ page }}</span>{% if next_url %}<a class="btn btn-secondary btn-small" href="{{ next_url }}">Next</a>{% endif %}
+{% if last_url %}<a class="btn btn-secondary btn-small" href="{{ last_url }}">Last</a>{% endif %}
+</div>
 {% endmacro %}
 
 {#- Getting-started list. items: list of dicts {id,title,state,detail,action_url,action_label,hint}.

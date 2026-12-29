@@ -85,6 +85,7 @@
   .progress-client h3 { margin: 8pt 0 3pt; }
   .progress-numbers { grid-template-columns: repeat(4, 1fr); gap: 5pt; margin-block: 8pt; }
   .progress-list li, .progress-numbers, .progress-terms { break-inside: avoid; }
+  .progress-list li:nth-last-child(2) { break-after: avoid; }
   .progress-list li { font-size: 9pt; padding-block: 3pt; }
   .progress-terms, .progress-numbers dt { font-size: 9pt; }
   .progress-terms::details-content { content-visibility: visible; }

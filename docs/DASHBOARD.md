@@ -1092,6 +1092,8 @@ view** as secondary links. An account without `manage_web_assets` gets
 sites counts as four detections and one technology. In **By technology**,
 the page number includes the total pages and the number of detections on
 this page. Each detection stays with its CVEs, so page lengths can vary.
+Use **First** or **Last** to skip intermediate pages without losing your filters.
+A page number beyond the end opens the last page.
 
 **Awaiting scan** means the latest scan has no result for the matching inventory
 entry. After updating the inventory, run a scan that includes the new entry.

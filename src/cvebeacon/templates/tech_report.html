@@ -332,7 +332,7 @@ Unavailable
 {% if view == 'tech' and not printable %}
 {% if page_count > 1 %}
 {% set visible = flat_rows|length %}
-{{ pagination(page ~ ' of ' ~ page_count ~ ' · ' ~ visible ~ (' detection' if visible == 1 else ' detections') ~ ' on this page', previous_url, next_url, 'detections') }}
+{{ pagination(page ~ ' of ' ~ page_count ~ ' · ' ~ visible ~ (' detection' if visible == 1 else ' detections') ~ ' on this page', previous_url, next_url, 'detections', first_url, last_url) }}
 {% endif %}
 {{ flat_table() }}
 {% else %}
