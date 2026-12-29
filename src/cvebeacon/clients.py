@@ -197,13 +197,21 @@ def _scan_source(db, include_cvedb_only):
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'"
     ).fetchone():
         return _ALL_SCAN_ROWS
-    # Match the saved advisory, including package advisories with CVE aliases.
-    # Older snapshots can lack details. Only omit a confirmed single-source row.
+    # Use the full primary key for canonical IDs. Only fall back to a
+    # normalized lookup when the stored spelling differs or details are absent.
+    def reason(key):
+        return (
+            "(SELECT CASE WHEN json_valid(d.payload_json) "
+            "THEN coalesce(json_extract(d.payload_json,'$.reason'),'') ELSE '' END "
+            "FROM scan_finding_details d WHERE d.run_id=f.run_id AND d.asset_id=f.asset_id "
+            f"AND {key}=f.advisory_id)"
+        )
+
+    exact = reason("d.advisory_id")
+    normalized = reason("upper(trim(d.advisory_id))")
     return _ScanSource(
-        "(SELECT f.* FROM scan_findings f WHERE f.applicability <> 'needs_review' OR NOT EXISTS ("
-        "SELECT 1 FROM scan_finding_details d WHERE d.run_id=f.run_id AND d.asset_id=f.asset_id "
-        "AND upper(trim(d.advisory_id))=f.advisory_id "
-        "AND CASE WHEN json_valid(d.payload_json) THEN json_extract(d.payload_json,'$.reason') END=?))",
+        "(SELECT f.* FROM scan_findings f WHERE f.applicability <> 'needs_review' "
+        f"OR coalesce({exact},{normalized},'') <> ?)",
         (CVEDB_ONLY_REASON,),
     )
 
@@ -354,7 +362,7 @@ def affected_clients(
 
 
 def affected_clients_and_unassigned(
-    path: str | Path, cve_ids: Iterable[str]
+    path: str | Path, cve_ids: Iterable[str], *, include_cvedb_only: bool = True
 ) -> tuple[dict[str, ClientImpacts], dict[str, UnassignedAssetImpacts]]:
     """Return client impacts and no-client counts from the same successful run."""
     requested = _requested_names(cve_ids)
@@ -365,9 +373,10 @@ def affected_clients_and_unassigned(
         scan = _latest_successful_scan(db)
         if scan is None:
             return {}, {}
+        source = _scan_source(db, include_cvedb_only)
         return (
-            _affected_from_run(db, scan.run_id, requested),
-            _unassigned_from_run(db, scan.run_id, requested),
+            _affected_from_run(db, scan.run_id, requested, source=source),
+            _unassigned_from_run(db, scan.run_id, requested, source=source),
         )
 
     return _read(path, read, ({}, {}))
@@ -380,30 +389,43 @@ def _client_cves_from_run(
     *,
     cve_id: str | None = None,
     include_cvedb_only: bool = True,
+    filter_status: dict | None = None,
 ) -> tuple[tuple[str, ...], bool]:
-    visibility, parameters = _client_visibility(db, run_id, wanted, include_cvedb_only)
     exact = " AND sf.identifier=?" if cve_id else ""
     limit = 1 if cve_id else MAX_CLIENT_CVES + 1
     placeholders = ",".join("?" for _ in wanted)
-    cursor = db.execute(
-        "SELECT DISTINCT sf.identifier FROM scan_asset_clients sac "
-        "CROSS JOIN scan_findings sf "
-        "ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id "
-        f"WHERE sac.run_id=? AND sac.client_key IN ({placeholders}) "
-        "AND sf.applicability IN ('affected','needs_review') "
-        "AND sf.identifier LIKE 'CVE-%'" + exact + visibility + " ORDER BY sf.identifier LIMIT ?",
-        (run_id, *wanted, *((cve_id.upper(),) if cve_id else ()), *parameters, limit),
-    )
-    rows = cursor.fetchmany(limit)
+
+    def lookup(source, visibility="", parameters=()):
+        cursor = db.execute(
+            "SELECT DISTINCT sf.identifier FROM scan_asset_clients sac "
+            f"CROSS JOIN {source.table} sf "
+            "ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id "
+            f"WHERE sac.run_id=? AND sac.client_key IN ({placeholders}) "
+            "AND sf.applicability IN ('affected','needs_review') "
+            "AND sf.identifier LIKE 'CVE-%'" + exact + visibility + " ORDER BY sf.identifier LIMIT ?",
+            (*source.parameters, run_id, *wanted, *((cve_id.upper(),) if cve_id else ()), *parameters, limit),
+        )
+        return cursor.fetchmany(limit)
+
+    visibility, parameters = _client_visibility(db, run_id, wanted, include_cvedb_only)
+    try:
+        rows = lookup(_ALL_SCAN_ROWS, visibility, parameters)
+    except sqlite3.OperationalError as exc:
+        if not visibility or filter_status is None or "malformed JSON" not in str(exc):
+            raise
+        # The bulk lookup could not read every detail. Keep the indexed
+        # matches, checking each available reason separately, and warn.
+        filter_status["incomplete"] = True
+        rows = lookup(_scan_source(db, include_cvedb_only))
     return (tuple(str(row["identifier"]) for row in rows[:MAX_CLIENT_CVES]),
             not cve_id and len(rows) > MAX_CLIENT_CVES)
 
 
 def _unassigned_cves_from_run(
-    db: sqlite3.Connection, run_id: str
+    db: sqlite3.Connection, run_id: str, *, include_cvedb_only: bool = True
 ) -> tuple[tuple[str, ...], bool]:
     rows = _unassigned_impact_rows(
-        db, run_id, cves_only=True, limit=MAX_CLIENT_CVES
+        db, run_id, cves_only=True, limit=MAX_CLIENT_CVES, source=_scan_source(db, include_cvedb_only)
     )
     identifiers = tuple(str(row["identifier"]) for row in rows[:MAX_CLIENT_CVES])
     return identifiers, len(rows) > MAX_CLIENT_CVES
@@ -686,7 +708,7 @@ def client_name(path: str | Path, name: str) -> str | None:
 
 def client_cve_filter(
     path: str | Path, name: str | tuple[str, ...], *, cve_id: str | None = None,
-    include_cvedb_only: bool = True,
+    include_cvedb_only: bool = True, filter_status: dict | None = None,
 ) -> tuple[tuple[str, ...], bool]:
     """Return matching CVEs and whether the set was truncated or unreadable."""
     names = (name,) if isinstance(name, str) else name
@@ -699,7 +721,7 @@ def client_cve_filter(
         if scan is None:
             return (), False
         return _client_cves_from_run(db, scan.run_id, wanted, cve_id=cve_id,
-                                     include_cvedb_only=include_cvedb_only)
+                                     include_cvedb_only=include_cvedb_only, filter_status=filter_status)
 
     return _read(path, read, ((), True))
 
@@ -709,6 +731,8 @@ def explorer_cve_filter(
     name: str | tuple[str, ...] = (),
     *,
     unassigned: bool = False,
+    include_cvedb_only: bool = True,
+    filter_status: dict | None = None,
 ) -> tuple[tuple[str, ...], bool]:
     """Return the explorer's client and no-client CVEs from one scan snapshot.
 
@@ -727,12 +751,14 @@ def explorer_cve_filter(
             return (), False
         selected: set[str] = set()
         if wanted:
-            identifiers, overflow = _client_cves_from_run(db, scan.run_id, wanted)
+            identifiers, overflow = _client_cves_from_run(
+                db, scan.run_id, wanted, include_cvedb_only=include_cvedb_only, filter_status=filter_status)
             if overflow:
                 return (), True
             selected.update(identifiers)
         if unassigned:
-            identifiers, overflow = _unassigned_cves_from_run(db, scan.run_id)
+            identifiers, overflow = _unassigned_cves_from_run(
+                db, scan.run_id, include_cvedb_only=include_cvedb_only)
             if overflow:
                 return (), True
             selected.update(identifiers)

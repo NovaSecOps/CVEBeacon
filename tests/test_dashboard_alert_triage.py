@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 from html import unescape
+from io import BytesIO
 import re
+import sqlite3
 
 import pytest
 
@@ -146,6 +148,67 @@ def test_alerts_and_cve_follow_visible_scan_sources(tmp_path, enabled):
         assert ("Optional" in section) is enabled and ("UnknownOwner" in section) is enabled
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_explorer_and_statement_share_the_cve_source_setting(tmp_path, enabled):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config, _, _, _, _ = seeded(tmp_path)
+    config = replace(config, sources=replace(config.sources, shodan_cvedb_enabled=enabled))
+    browser = dashboard.create_app(config).test_client()
+    login(browser, "ops")
+
+    def observation(key, client, reason):
+        asset = Asset(key, "Acme", key, "1", client=client)
+        finding = Finding(asset, Vulnerability(CVE), Applicability.NEEDS_REVIEW, "limited", reason)
+        return QueryResult(asset, (finding,), ())
+
+    StateStore(config.database_path).record_scan([
+        observation("only", "North", CVEDB_ONLY_REASON), observation("blank", "", CVEDB_ONLY_REASON),
+        observation("common", "South", "Check version")])
+    path = f"/watch/cve/{CVE}/statement"
+    template = BytesIO(b"Clients [${affected_clients}] Unassigned [${unassigned_assets}]")
+    statement = browser.post(path, data={"csrf": csrf(browser, path), "template": "upload",
+                                         "template_file": (template, "clients.md")})
+    assert statement.status_code == 200 and "South" in statement.text
+    assert ("North" in statement.text) is enabled
+    assert ("Unassigned [1 needs review]" in statement.text) is enabled
+    for selection in ("client=North", "unassigned=yes", "client=North&unassigned=yes", "client=South"):
+        page = browser.get("/watch/cves?" + selection)
+        assert page.status_code == 200 and (CVE in page.text) is (enabled or selection == "client=South")
+
+
+def test_alert_lookup_uses_the_advisory_index_and_preserves_package_aliases(tmp_path, monkeypatch):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    path = tmp_path / "scan.db"
+    StateStore(path).initialize()
+    stamp = "2026-12-01T00:00:00+00:00"
+    keys = [f"CVE-2026-{i:05}" for i in range(3000)]
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO scan_asset_clients VALUES('r','a','North','north')")
+        db.executemany("INSERT INTO scan_findings VALUES ('r','a',?,?,'needs_review')",
+                       ((key, key) for key in keys))
+        db.executemany("INSERT INTO scan_finding_details VALUES ('r','a',?,?,?,?)",
+                       ((key, stamp, stamp, '{}') for key in keys))
+        db.execute("INSERT INTO scan_findings VALUES ('r','a',?,'PKG-ABC','needs_review')", (CVE,))
+        db.execute("INSERT INTO scan_finding_details VALUES ('r','a','Pkg-AbC',?,?,json_object('reason',?))",
+                   (stamp, stamp, CVEDB_ONLY_REASON))
+    work = []
+
+    def read(_, fn, default):
+        with sqlite3.connect(path) as db:
+            db.row_factory = sqlite3.Row
+            db.set_progress_handler(lambda: work.append(1) or len(work) > 1000, 1000)
+            return fn(db)
+
+    monkeypatch.setattr(dashboard_watch, "_read", read)
+    sample = keys[-49:]
+    result = dashboard_watch._scan_matches(path, "r", [CVE, *sample], owners=True, include_cvedb_only=False)
+    assert not result[CVE]["needs_review"] and not result[CVE]["clients"]
+    assert all(result[key]["needs_review"] == 1 for key in sample)
+    assert len(work) < 1000
+
+
 def test_unreadable_client_filter_does_not_claim_no_alerts(scanned):
     config, _, browser = scanned
     with StateStore(config.database_path).transaction() as db:
@@ -153,6 +216,16 @@ def test_unreadable_client_filter_does_not_claim_no_alerts(scanned):
     response = browser.get("/watch/events?client=Globex")
     assert response.status_code == 200 and "Could not verify this client" in response.text
     assert "No matching events" not in response.text
+
+
+def test_one_damaged_detail_preserves_other_client_matches(scanned):
+    config, _, browser = scanned
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_finding_details SET payload_json='{' WHERE asset_id='g1' AND advisory_id=?", (CVE,))
+    for path in ("/watch/events", "/watch/cves"):
+        page = browser.get(path + "?client=Globex")
+        assert page.status_code == 200 and "Results incomplete" in page.text
+        assert 'href="/watch/cve/CVE-2026-0002?client=Globex"' in page.text
 
 
 def test_find_the_owner_before_reporting_an_unassigned_asset(tmp_path):

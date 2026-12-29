@@ -813,6 +813,7 @@ def events():
             return invalid("Enter a CVE ID such as CVE-2026-1234.", "cve")
     client_cves_filter: tuple[str, ...] | None = None
     results_incomplete = False
+    filter_status = {}
     if filters["client"]:
         chosen = client_name(config.database_path, filters["client"])
         if chosen is None:
@@ -821,7 +822,8 @@ def events():
         if chosen not in available_clients:
             available_clients = (*available_clients, chosen)
         client_cves_filter, results_incomplete = client_cve_filter(
-            config.database_path, chosen, cve_id=cve, include_cvedb_only=config.cvedb_active()
+            config.database_path, chosen, cve_id=cve, include_cvedb_only=config.cvedb_active(),
+            filter_status=filter_status,
         )
     pending = (
         None
@@ -889,7 +891,7 @@ def events():
         **options,
         client_names=available_clients,
         results_incomplete=results_incomplete,
-        client_filter_unavailable=results_incomplete and not client_cves_filter,
+        client_filter_warning=filter_status.get("incomplete") or (results_incomplete and not client_cves_filter),
         page=page,
         has_previous=page > 1,
         has_next=has_next,
@@ -1042,11 +1044,13 @@ def explorer():
             abort(400, description=str(exc))
 
     selected = None
+    filter_status = {}
     if filters["client"] or filters["unassigned"]:
         selected, overflow = explorer_cve_filter(
             config.database_path,
             filters["client"],
             unassigned=bool(filters["unassigned"]),
+            include_cvedb_only=config.cvedb_active(), filter_status=filter_status,
         )
         if overflow:
             abort(400, description="Client filter exceeds the local result limit")
@@ -1068,7 +1072,7 @@ def explorer():
         abort(400, description=str(exc))
     links = {key: value for key, value in filters.items() if value}
     return render_template("watch_explorer.html", result=result, filters=filters, page=page,
-                           choices=EXPLORER_CHOICES,
+                           choices=EXPLORER_CHOICES, client_filter_warning=filter_status.get("incomplete"),
                            next_url=url_for("watch.explorer", **links, page=page + 1) if page * 50 < result.total else None,
                            previous_url=url_for("watch.explorer", **links, page=page - 1) if page > 1 else None,
                            missing=missing, presence=store.source_presence(identifier) if missing else ())
@@ -1353,7 +1357,7 @@ def statement(cve_id):
                 )
         output = Path(directory) / f"statement{output_suffix}"
         clients, unassigned = affected_clients_and_unassigned(
-            config.database_path, (identifier,)
+            config.database_path, (identifier,), include_cvedb_only=config.cvedb_active()
         )
         statement_args = {
             "catalogs": config.watch.sources,
