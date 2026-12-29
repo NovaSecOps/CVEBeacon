@@ -503,8 +503,12 @@ def create_blueprint(config):
                     except (OSError, ValueError, InventoryValidationError, StateError):
                         continue
                 history.append(item.name.split(".")[1])
+        receipt = None
+        if g.accounts and request.args.get("result") == "saved" and count:
+            receipt = current_app.extensions["import_results"].receipt(g.sid, key, revision)
         return render_template(
             "client_inventory.html", key=key, profile=profile, scan=scan, scan_status=status_info,
+            import_receipt=receipt,
             current_count=counts[profile["name"].casefold()] if counts is not None else None,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
             last_saved=upload[1] if upload else last_saved, restored=restored or (upload and upload[2]),
@@ -847,7 +851,8 @@ def create_blueprint(config):
             finally:
                 recover(directory, _users().path)
             remember_save(token, tuple(batch), tuple(detail["revision"] for detail, _, _ in batch.values()))
-            session["inventory_saved"] = True
+            g.import_rows = (replace(asset, client=t.name) for t, group in zip(
+                targets, preview.groups.values(), strict=True) for asset in group)
             return redirect(url_for(".index"), code=303)
         finally:
             lock.release()
@@ -1272,6 +1277,7 @@ def create_blueprint(config):
                 return save_destinations(pending, preview, token, mode)
             if pending.destinations and ("create_clients" in request.form or "reuse" in request.form):
                 raise ConfigurationError("Choose Save rows under the clients named in the file to create clients.")
+            g.import_rows = preview.assets
             publisher = publish_unassigned_inventory if unassigned else publish_managed_inventory
             if unassigned:
                 publisher(
@@ -1355,6 +1361,9 @@ def create_blueprint(config):
             result = review_upload(key, token, action)
             if getattr(result, "status_code", None) == 303:
                 target, revision = g.saved_inventory
+                receipt = current_app.extensions["import_results"].save(g.sid, target, revision, g.import_rows)
+                if isinstance(target, tuple):
+                    session["inventory_saved"] = receipt
                 saved = result.location, target, choices, revision
                 with pending_uploads.lock:
                     saved_results[identity] = saved

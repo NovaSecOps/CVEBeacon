@@ -78,11 +78,12 @@
 
 {% macro link_button(label, url, kind='primary') %}<a class="btn{% if kind != 'primary' %} btn-{{ kind }}{% endif %}" href="{{ url }}">{{ label }}</a>{% endmacro %}
 
-{% macro inventory_scan(csrf, client=none) %}
+{% macro inventory_scan(csrf, client=none, receipt=none) %}
 <form method="post" id="scan-inventory" action="{{ url_for('operations.run_job') }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="operation" value="scan">
   {% if client %}<input type="hidden" name="client" value="{{ client }}">{% endif %}
+  {% if receipt %}<input type="hidden" name="import_receipt" value="{{ receipt }}">{% endif %}
   {{ button('Run a scan now for all clients') }}
 </form>
 {% endmacro %}

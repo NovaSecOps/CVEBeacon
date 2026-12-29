@@ -1589,6 +1589,14 @@ removing inventories requires an authenticated account with both `view` and
 workflow, grant those two permissions to a role. Add `run` if that person
 should also be able to choose **Run a scan now for all clients**.
 
+After saving an import, choose **Run a scan now for all clients** on the
+confirmation page. The full inventory is scanned. On the finished job,
+**Findings for imported rows** limits the findings and coverage to rows in
+that file, including rows saved to multiple clients or without a client.
+The link belongs to the importing session. It expires after an hour and can
+expire sooner after another scan, changes to those assets, a dashboard
+restart or many imports. Open **View latest findings** for the wider list.
+
 Starting a scan from a named client's inventory page checks the whole
 inventory. The job address includes the client name. Anyone with `view`
 can open that address. If the latest scan completed during the job and

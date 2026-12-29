@@ -444,6 +444,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         getattr(g, "accounts", False)) and permission in (
             getattr(g, "permissions", None) or ())
     app.extensions["dashboard_auth"] = auth
+    from .dashboard_imports import ImportResults
+    app.extensions["import_results"] = ImportResults()
     app.extensions["account_sessions"] = account_sessions
     app.extensions["dashboard_users"] = users
     app.extensions["account_login_throttle"] = login_throttle
@@ -1046,7 +1048,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return inventory_required("Findings")
         vulncheck_on = config.vulncheck_active()
         filter_keys = [
-            "work", "review_event", "current", "scan_client", "observation", "client", "exact_asset", "exact_advisory", "exact_cve",
+            "work", "review_event", "current", "scan_client", "import_job", "observation", "client", "exact_asset", "exact_advisory", "exact_cve",
             "q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem",
             "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu",
         ]
@@ -1058,6 +1060,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if filters["observation"] and filters["observation"] not in _OBSERVATIONS:
             abort(400)
         if filters["scan_client"] and filters["current"]:
+            abort(400)
+        import_job = filters["import_job"]
+        if import_job and (filters["current"] or filters["scan_client"] or not re.fullmatch(r"[1-9][0-9]{0,18}", import_job)):
             abort(400)
         review_key = None
         if anchor := filters["review_event"]:
@@ -1183,6 +1188,24 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     name = scan_client_name(db, data["successful"]["run_id"], filters["scan_client"])
                     filters["scan_client"] = name or filters["scan_client"]
                 source = store.client_scan_findings(db, data, filters["scan_client"])
+            imported = None
+            if import_job:
+                from .dashboard_imports import fingerprint
+                run = data["latest"]
+                saved = run and app.extensions["import_results"].rows(g.sid, int(import_job), run["run_id"])
+                if not saved:
+                    abort(410)
+                imported = set()
+                for check in data["assets"]:
+                    asset = check["asset"]
+                    current = data["inventory"].get(asset["asset_id"])
+                    if current and current.to_dict() == asset and fingerprint(asset) in saved:
+                        imported.add(asset["asset_id"])
+                if len(imported) != len(saved):
+                    abort(410)
+                source = [row for row in source if row["key"][0] in imported]
+                _mark_observations(source, data, db)
+                source = [row for row in source if row["observation"] != "retained"]
             exposure = list(filter(matches, source))
             if filters["observation"]:
                 _mark_observations(exposure, data, db)
@@ -1224,6 +1247,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if view == "coverage" and not scope and filters["applicability"] in {"coverage_unknown", "needs_review"}:
             scope = filters["applicability"]
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
+            (imported is None or row["asset"]["asset_id"] in imported) and
             (not filters["scan_client"] or row["asset"]["client"].casefold() == filters["scan_client"].casefold()) and
             (review_key is None or version_product(row["asset"]) == review_key) and
             scope in {"", "all", row["coverage"]} and
@@ -1273,7 +1297,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         ]
 
         filter_labels = {
-            "scan_client": "Last successful scan", "observation": "Observation",
+            "scan_client": "Last successful scan", "observation": "Observation", "import_job": "Imported rows from job",
             "work": "Work list",
             "client": "Client", "exact_asset": "Exact asset", "exact_advisory": "Exact advisory",
             "exact_cve": "Exact CVE", "review_event": "No version", "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
@@ -1294,7 +1318,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         }
         filter_chips = []
         if view == "coverage":
-            filter_keys = ["client", "scan_client", "review_event", "exact_asset", *([] if advisory_query else ["q"]), *asset_keys]
+            filter_keys = ["client", "scan_client", "import_job", "review_event", "exact_asset", *([] if advisory_query else ["q"]), *asset_keys]
             filter_labels["scan_client"] = "Client"
             if scope in {"coverage_unknown", "needs_review"}:
                 filter_chips.append({"label": "Coverage: Unknown" if scope == "coverage_unknown" else "Coverage: Needs review",
