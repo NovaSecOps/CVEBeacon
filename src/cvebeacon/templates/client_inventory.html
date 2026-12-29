@@ -2,7 +2,7 @@
 {% set nav_active = 'client_inventory.index' if is_unassigned else 'watch.clients' %}
 {% from 'watch_macros.html' import stamp %}
 {% from 'macros.html' import client_warning, current_assets, review_assets, inconclusive_assets %}
-{% from 'ui.html' import button, card, callout, empty_state, inventory_scan, link_button, page_header, pagination, steps, table_wrap %}
+{% from 'ui.html' import applicability_badge, badge, button, card, callout, empty_state, inventory_scan, link_button, page_header, pagination, steps, table_wrap %}
 {% block title %}{{ profile.name }} · CVEBeacon{% endblock %}
 {% block content %}
 {% set can_manage = enabled and accounts and 'manage_inventory' in permissions and not read_only %}
@@ -83,6 +83,20 @@
 {% if not is_unassigned and count is not none and current_count %}<p>{{ current_assets(profile.name, current_count) }}</p>{% endif %}
 {% if summary %}
 {% call card('Latest findings for ' ~ profile.name, id='client-findings') %}
+{% if highlights %}
+<p class="muted">Highest priority in the last successful scan · includes dismissed findings</p>
+<ol class="attention-list" id="scan-highlights">
+{% for item in highlights %}
+<li><a class="attention-item" href="{{ url_for('findings', scan_client=profile.name, exact_asset=item.asset.asset_id, exact_advisory=item.advisory) }}">
+<span class="attention-target"><strong>{{ asset_name(item.asset) }}{% if item.asset.version %} · {{ item.asset.version }}{% endif %}</strong>
+<span>{{ system_name(item.asset) or item.asset.asset_id }}</span></span>
+<span class="attention-risk"><span>{{ applicability_badge(item.status) }}{% if item.exploited %} {{ badge('Known exploitation', 'exploited') }}{% endif %}</span>
+<span>{{ item.advisory }}{% if item.score >= 0 %} · CVSS {{ item.score }}{% endif %}</span></span>
+<span class="attention-action">Review finding <span aria-hidden="true">→</span></span>
+</a></li>
+{% endfor %}
+</ol>
+{% endif %}
 {% for status, label, anchor, count_for_status in [('affected', 'Affected advisories', 'affected', summary.affected), ('needs_review', 'Advisories needing review', 'needs-review', summary.needs_review)] %}
   <h3 id="{{ anchor }}">{{ label }}</h3>
   {% set items = summary.findings|selectattr('status', 'equalto', status)|list %}
@@ -117,9 +131,9 @@
 <summary>Show assets · rows {{ row_start }}–{{ row_end }} of {{ count }}</summary>
 <div>
 {% call table_wrap('Saved assets', 'table-dense review-table', stacked=true) %}
-  <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset ID</th><th role="columnheader" scope="col">Vendor</th><th role="columnheader" scope="col">Product</th><th role="columnheader" scope="col">Version</th><th role="columnheader" scope="col">Client</th></tr></thead>
+  <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Software</th><th role="columnheader" scope="col">Version</th><th role="columnheader" scope="col">System</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">Asset ID</th></tr></thead>
   <tbody role="rowgroup">{% for asset in assets %}
-  <tr role="row"><th role="rowheader" data-label="Asset ID" scope="row" class="break">{{ asset.asset_id }}</th><td role="cell" data-label="Vendor">{{ asset.vendor }}</td><td role="cell" data-label="Product">{{ asset.product }}</td><td role="cell" data-label="Version">{{ asset.version }}</td><td role="cell" data-label="Client">{{ asset.client or 'No client' }}</td></tr>
+  <tr role="row"><th role="rowheader" data-label="Software" scope="row" class="break"><a href="{{ url_for('asset', asset_id=asset.asset_id) }}">{{ asset_name(asset) }}</a></th><td role="cell" data-label="Version">{{ asset.version or 'Unknown' }}</td><td role="cell" data-label="System">{{ system_name(asset) or '—' }}</td><td role="cell" data-label="Client">{{ asset.client or 'No client' }}</td><td role="cell" data-label="Asset ID" class="muted break">{{ asset.asset_id }}</td></tr>
   {% else %}<tr role="row"><td role="cell" colspan="5">No rows are saved in this inventory.</td></tr>{% endfor %}</tbody>
 {% endcall %}
 {% if row_pages > 1 %}{{ pagination(row_page, row_previous ~ '#saved-inventory' if row_previous else none, row_next ~ '#saved-inventory' if row_next else none, noun='saved assets') }}{% endif %}

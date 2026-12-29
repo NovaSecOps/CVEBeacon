@@ -10,6 +10,7 @@ import stat
 from threading import RLock
 import time
 
+from .alert_groups import risk
 from .errors import CVEBeaconError
 from .notifications import configured_channels
 from .state import coverage_week_keys
@@ -64,6 +65,35 @@ _SEVERITY_BANDS = (
     ("none", "None", "home-chart-bar-none"),
     ("unknown", "Unknown score", "home-chart-bar-unknown"),
 )
+
+
+class Attention:
+    """Keep only three links while the dashboard counts the full inventory."""
+
+    def __init__(self, *, vulncheck, cvedb):
+        self.vulncheck = vulncheck
+        self.cvedb = cvedb
+        self.count = 0
+        self.affected = 0
+        self.items = []
+
+    def add(self, row, observation):
+        self.count += 1
+        finding = row["finding"]
+        vuln = finding["vulnerability"]
+        exploited, score = risk(vuln, vulncheck=self.vulncheck, cvedb=self.cvedb)
+        affected = finding["applicability"] == "affected"
+        self.affected += affected
+        rank = affected, exploited, score, observation == "latest"
+        if len(self.items) == 3 and rank <= self.items[-1]["rank"]:
+            return
+        self.items.append({
+            "rank": rank, "asset": finding["asset"], "status": finding["applicability"],
+            "advisory": vuln.get("advisory_id") or vuln["cve_id"], "score": score,
+            "exploited": exploited, "observation": observation,
+        })
+        self.items.sort(key=lambda item: item["rank"], reverse=True)
+        self.items = self.items[:3]
 
 
 class HomeContextCache:

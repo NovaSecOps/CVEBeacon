@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% from 'macros.html' import health_summary_table, inventory_notice, scan_warning, inconclusive_assets %}
-{% from 'ui.html' import page_header, card, stat, stat_grid, callout, table_wrap, setup_checklist, kev_badge %}
+{% from 'ui.html' import page_header, card, stat, stat_grid, callout, table_wrap, setup_checklist, kev_badge, applicability_badge, badge %}
 {% from 'home_charts.html' import horizontal_count_bars, weekly_coverage_line %}
 {% block title %}Home · CVEBeacon{% endblock %}
 {% set run_labels = {'completed':'Finished', 'running':'Running', 'failed':'Failed'} %}
@@ -78,6 +78,41 @@
 {% endcall %}
 {% endif %}
 {% if data.findings_incomplete %}{% call callout('warning', 'Totals are incomplete') %}<p>Some stored findings could not be read. <a href="{{ url_for('findings') }}">View readable findings</a>.</p>{% endcall %}{% endif %}
+{% set queue = data.attention %}
+{% set watch_card = home.cards|last %}
+{% set alerts = watch_card.value if watch_card and watch_card.value is number else 0 %}
+{% set gaps = data.counts.get('Coverage unknown assets', 0) + data.counts.get('Assets needing coverage review', 0) %}
+{% if alerts or (inventory_configured and data.latest and not home.scan_error) %}
+<section class="attention" id="attention" aria-labelledby="attention-title">
+<header class="attention-head">
+<h2 id="attention-title">Needs attention</h2>
+{% if queue and queue.count %}
+<div class="attention-counts">{{ queue.count }} open{% if data.findings_incomplete or data.inventory_incomplete %} in readable results{% endif %}
+{% for status, label, count in [('affected', 'affected', queue.affected), ('needs_review', 'to review', queue.count - queue.affected)] if count %}
+ · <a href="{{ url_for('findings', current='yes', work='open' if accounts else none, applicability=status) }}">{{ count }} {{ label }}</a>
+{% endfor %}</div>
+{% endif %}
+</header>
+{% if alerts %}<a class="attention-notice" href="{{ watch_card.href }}">{{ alerts }} Watch deliver{{ 'y' if alerts == 1 else 'ies' }} awaiting confirmation or action · Check alerts</a>{% endif %}
+{% if queue and queue.count %}
+<ol class="attention-list">
+{% for item in queue.items %}
+{% set a = item.asset %}
+<li><a class="attention-item" href="{{ url_for('findings', exact_asset=a.asset_id, exact_advisory=item.advisory, current='yes') }}">
+<span class="attention-target"><strong>{{ asset_name(a) }}{% if a.version %} · {{ a.version }}{% endif %}</strong>
+<span>{{ a.client or 'No client' }}{% if a.system_id %} · {{ system_name(a) }}{% elif a.asset_id != asset_name(a) %} · ID {{ a.asset_id }}{% endif %}</span></span>
+<span class="attention-risk"><span>{{ applicability_badge(item.status) }}{% if item.exploited %} {{ badge('Known exploitation', 'exploited') }}{% endif %}</span>
+<span>{{ item.advisory }}{% if item.score >= 0 %} · {{ 'Critical' if item.score >= 9 else 'High' if item.score >= 7 else 'Medium' if item.score >= 4 else 'Low' if item.score else 'None' }} ({{ item.score }}){% endif %}</span></span>
+<span class="attention-action">{% if item.observation == 'retained' %}Verify earlier finding{% elif item.observation == 'incomplete' %}Check partial result{% elif data.stale or clock_warning %}Recheck scan date{% elif item.status == 'affected' %}Review impact{% elif not a.version and not is_commit_only(a) %}Confirm version{% else %}Check match{% endif %}<span aria-hidden="true"> →</span></span>
+</a></li>
+{% endfor %}
+</ol>
+{% elif data.latest and inventory_configured %}
+<p class="attention-empty">{% if not queue or data.inventory_incomplete or data.findings_incomplete or data.failed or data.stale or clock_warning %}Current priorities could not be verified. Check scan status and coverage.{% else %}No open affected or review findings for the current inventory.{% endif %}</p>
+{% endif %}
+{% if gaps and data.latest %}<a class="attention-notice" href="{{ url_for('findings', view='coverage') }}">Check coverage · {{ gaps }} asset{{ '' if gaps == 1 else 's' }} without a conclusive result</a>{% endif %}
+</section>
+{% endif %}
 {% if setup and setup.open %}
 {% set next = setup.items|selectattr('state','in',['todo','attention'])|first %}
 <p class="summary-line">Next step · {{ next.title }} · <a href="#getting-started">View setup checklist</a></p>
@@ -85,6 +120,7 @@
 {% if data.dismissed %}<p>Totals include <a href="{{ url_for('findings', work='dismissed', current='yes') }}">{{ data.dismissed }} dismissed finding{{ '' if data.dismissed == 1 else 's' }}</a>. <a href="{{ url_for('findings', work='open', current='yes') }}">Open work</a> hides them.</p>{% endif %}
 {% if data.ended %}<p><a href="{{ url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
 <div class="home-kpis" id="home-kpis">
+<h2 class="section-heading">Exposure and coverage</h2>
 {% if inventory_configured and data.latest %}<p class="summary-line">One finding per asset and advisory. Includes findings from earlier scans.</p>{% endif %}
 {% call stat_grid() %}{% for item in home.cards %}
 {% if item.observations %}
@@ -115,7 +151,7 @@
 {% set event_times = scan_stamps(data.events|unique(attribute='run_id')|map(attribute='occurred_at')) %}
 {% set changes_title %}<a href="{{ url_for('history') }}">Recent changes</a>{% endset %}
 {% macro change(row, grouped=false) -%}
-<a href="{{ url_for('event', event_id=row.event_id) }}">{% if grouped %}{{ row.asset_id }} · {{ row.client or 'No client' }}{% else %}{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}{% endif %}</a>{% if not grouped %} · {{ row.client or 'No client' }}{% endif %}
+<a href="{{ url_for('event', event_id=row.event_id) }}">{% if row.asset %}{{ asset_name(row.asset) }}{% if row.asset.version %} {{ row.asset.version }}{% endif %} · {% endif %}{% if grouped %}{{ row.asset_id }} · {{ row.client or 'No client' }}{% else %}{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}{% endif %}</a>{% if not grouped %} · {{ row.client or 'No client' }}{% endif %}
 {% if row.exploited %} · {{ kev_badge('CISA / EU' ~ (' / VulnCheck' if data.vulncheck_on else '') ~ (' / Shodan CVEDB' if data.cvedb_on else '') ~ ' KEV') }}{% endif %}
 {%- endmacro %}
 {% call card(changes_title, 'Newest scan first, then highest risk. Open a group to see individual changes.') %}
@@ -158,7 +194,7 @@
 <thead role="rowgroup"><tr role="row">{% for label in ['Updated','Asset / advisory','Channel','State','Attempts'] %}<th role="columnheader" scope="col">{{ label }}</th>{% endfor %}</tr></thead>
 <tbody role="rowgroup">{% for row in data.deliveries %}<tr role="row">
 <td role="cell" data-label="Updated">{{ watch_stamp(row.updated_at) }}</td>
-<td role="cell" data-label="Asset / advisory">{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}{{ row.asset_id }} · {{ row.cve_id }}{% endif %}</td>
+<td role="cell" data-label="Asset / advisory">{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}{% if row.asset %}{{ asset_name(row.asset) }} · {{ row.asset.client or 'No client' }}<br>{% endif %}{{ row.asset_id }} · {{ row.cve_id }}{% endif %}</td>
 <td role="cell" data-label="Channel">{{ row.channel }}</td>
 <td role="cell" data-label="State">{{ delivery_label(row.state) }}</td>
 <td role="cell" data-label="Attempts">{{ row.attempts }}</td>

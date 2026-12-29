@@ -14,6 +14,7 @@ from datetime import UTC, date, datetime, timedelta
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
+import re
 import tempfile
 from urllib.parse import quote
 
@@ -32,9 +33,13 @@ from flask import (
     url_for,
 )
 
+from .applicability import known_version
 from .config import AppConfig
 from .clients import (
     MAX_IMPACT_CLIENTS,
+    _affected_from_run,
+    _read,
+    _unassigned_from_run,
     affected_clients_and_unassigned,
     cve_scan,
     client_cve_filter,
@@ -42,17 +47,18 @@ from .clients import (
     client_options,
     explorer_cve_filter,
     impacts_for,
+    latest_successful_scan,
     scanned_client_keys,
     unassigned_impacts_for,
 )
-from .dashboard import _text, requires
+from .dashboard import _asset_name, _commit_only_identity, _text, requires
 from .dashboard_evidence import evidence_date, evidence_rows, finding_ssvc
 from .errors import CVEBeaconError, ConfigurationError, StateError
 from .locking import RunInProgress, RunLock, run_lock_path
 from .watch.explorer import EXPLOITATION_FILTERS, KEV_FILTERS, SEVERITY_BANDS, SOURCES, _name_filter
 from .watch.messages import CVE_URL, EUVD_URL, NVD_URL
 from .watch.jira import ticket_links
-from .watch.records import CVSS_PROVIDERS, CVSS_VERSIONS, euvd_datetime
+from .watch.records import CVSS_PROVIDERS, CVSS_VERSIONS, _names, euvd_datetime
 from .watch.reported import format_timestamp, identity_label, normalize_cve_id
 from .watch.reporting import ReportService
 from .watch.rules import EVENT_KINDS, evaluate_condition
@@ -75,6 +81,10 @@ REPORT_PAGE_SIZE = 100
 TRAIL_PAGE_SIZE = 50
 EXPORT_BATCH = 1000
 MAX_PAGE = 100_000
+# One CVE can match thousands of assets. Name its software from the first ones.
+MATCH_SAMPLE = 100
+_ASSET_FIELDS = ("asset_id", "vendor", "product", "version", "category", "system_id", "ecosystem",
+                 "purl", "cpe", "repository", "commit", "client")
 EXPLORER_CHOICES = {
     "source": SOURCES,
     "kev": KEV_FILTERS,
@@ -174,6 +184,7 @@ def register_watch(app, config: AppConfig) -> None:
     app.jinja_env.globals["scan_stamps"] = _scan_stamps
     app.jinja_env.globals["watch_identity"] = identity_label
     app.jinja_env.globals["delivery_label"] = _delivery_label
+    app.jinja_env.globals["alert_reason"] = _alert_reason
     app.register_blueprint(bp)
 
 
@@ -303,6 +314,252 @@ def _client_selection():
     return tuple(dict.fromkeys(name.strip() for name in names if name.strip())), unassigned[0] if unassigned else ""
 
 
+def _match_asset(payload, asset_id):
+    """Keep only text fields, so a damaged scan row still shows its asset ID."""
+    try:
+        stored = json.loads(payload) if payload else {}
+    except (ValueError, RecursionError):
+        stored = {}
+    stored = stored if isinstance(stored, dict) else {}
+    asset = {name: value.strip() if isinstance(value := stored.get(name), str) else "" for name in _ASSET_FIELDS}
+    return {**asset, "asset_id": asset_id}
+
+
+def _software(assets):
+    """Group versions by software identity within the sampled matches."""
+    groups = {}
+    for asset in assets:
+        name = _asset_name(asset)
+        commit_only = _commit_only_identity(asset)
+        if asset["product"]:
+            key = (asset["vendor"], asset["product"], asset["ecosystem"], asset["commit"])
+            if asset["ecosystem"]:
+                name += f" ({asset['ecosystem']})"
+            if commit_only:
+                name += f" · commit {asset['commit'][:12]}"
+        else:
+            key = (name, asset["repository"], asset["commit"])
+        group = groups.setdefault(key, {"name": name, "versions": [], "unknown": False})
+        if not known_version(asset["version"]):
+            group["unknown"] |= not commit_only
+        elif asset["version"] not in group["versions"]:
+            group["versions"].append(asset["version"])
+    return list(groups.values())
+
+
+def _scan_assets(path, run_id, asset_ids):
+    """Read the software behind the listed findings from the same scan."""
+    def read(db):
+        return {row["asset_id"]: _software([_match_asset(row["asset"], row["asset_id"])]) for row in db.execute(
+            "SELECT asset_id,CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.asset') END AS asset "
+            "FROM scan_assets WHERE run_id=? AND asset_id IN (SELECT value FROM json_each(?))",
+            (run_id, json.dumps(list(asset_ids))))}
+
+    return _read(path, read, {})
+
+
+def _scan_matches(path, run_id, identifiers, *, clients=(), unassigned=False, owners=False):
+    """Describe the software behind each CVE in one successful scan.
+
+    Counts and software follow the selected clients. ``owners`` also lists every
+    matching client. ``None`` means the rows could not be read, which is not the
+    same as finding no match.
+    """
+    names = {value: value for value in identifiers}
+    keys = [*(name.strip().casefold() for name in clients), *([""] if unassigned else ())]
+    scope = ("AND trim(coalesce(sac.client_key,'')) IN (" + ",".join("?" for _ in keys) + ") ") if keys else ""
+
+    def read(db):
+        matches = {key: {"affected": 0, "needs_review": 0, "assets": []} for key in names}
+        for row in db.execute(
+            "SELECT m.*,CASE WHEN json_valid(a.payload_json) THEN json_extract(a.payload_json,'$.asset') END AS asset "
+            "FROM (SELECT sf.identifier,sf.asset_id,"
+            "SUM(sf.applicability='affected') OVER (PARTITION BY sf.identifier) AS affected,"
+            "SUM(sf.applicability='needs_review') OVER (PARTITION BY sf.identifier) AS needs_review,"
+            "SUM(sf.applicability='affected' AND trim(coalesce(sac.client_key,''))='') "
+            "OVER (PARTITION BY sf.identifier) AS owner_missing,"
+            "ROW_NUMBER() OVER (PARTITION BY sf.identifier ORDER BY sf.applicability,sf.asset_id) AS position "
+            "FROM scan_findings sf LEFT JOIN scan_asset_clients sac "
+            "ON sac.run_id=sf.run_id AND sac.asset_id=sf.asset_id "
+            "WHERE sf.run_id=? AND sf.identifier IN (SELECT value FROM json_each(?)) "
+            "AND sf.applicability IN ('affected','needs_review') " + scope +
+            ") m LEFT JOIN scan_assets a ON a.run_id=? AND a.asset_id=m.asset_id "
+            "WHERE m.position<=? ORDER BY m.identifier,m.position",
+            (run_id, json.dumps(list(names)), *keys, run_id, MATCH_SAMPLE),
+        ):
+            match = matches[row["identifier"]]
+            match.update(affected=row["affected"], needs_review=row["needs_review"],
+                         owner_missing=row["owner_missing"])
+            match["assets"].append(_match_asset(row["asset"], row["asset_id"]))
+        impacts = _affected_from_run(db, run_id, names) if owners else {}
+        unowned = _unassigned_from_run(db, run_id, names) if owners else {}
+        for key, match in matches.items():
+            found = impacts.get(key, ())
+            assets = match.pop("assets")
+            match.update(
+                software=_software(assets), partial=match["affected"] + match["needs_review"] > len(assets),
+                clients=sorted(found, key=lambda item: item.status),
+                client_total=len(found) + found.omitted if found else 0,
+                unassigned=unowned.get(key),
+            )
+        return matches
+
+    return _read(path, read, None)
+
+
+def _record_names(value, field):
+    try:
+        items = json.loads(value) if isinstance(value, str) else []
+    except (ValueError, RecursionError):
+        return ()
+    names = (item.get(field) or "" for item in items if isinstance(item, dict)) if isinstance(items, list) else ()
+    return _names(names)
+
+
+def _record_facts(db, identifiers, sources):
+    """Read what an alert row needs to know about its CVE, without full CVE views.
+
+    Source precedence follows the stored views: NVD first, then the CVE List. A
+    CVE that NVD does not hold uses the first configured source that has it.
+    Product names that only EUVD supplies are left to the CVE page.
+    """
+    selected = json.dumps(sorted(identifiers))
+    priority = [name for name in ("cve_list", "euvd", "cisa_kev", "eu_kev") if name in sources]
+    providers = {}
+    for row in db.execute(
+        "SELECT cve_id,source,json_extract(record,'$.status') AS status,"
+        "substr(json_extract(record,'$.description'),1,400) AS description,"
+        "json_extract(record,'$.products_json') AS products,"
+        "json_extract(record,'$.ssvc_exploitation') AS ssvc FROM ("
+        "SELECT cve_id,source,CASE WHEN json_valid(record_json) THEN record_json ELSE '{}' END AS record "
+        "FROM watch_provider WHERE cve_id IN (SELECT value FROM json_each(?)))", (selected,)):
+        if row["source"] in priority:
+            providers.setdefault(row["cve_id"], {})[row["source"]] = row
+    cisa = "k.catalog='cisa'" if "cisa_kev" in sources else "0"
+    eu = "k.catalog='eu'" if "eu_kev" in sources else "0"
+    # A scoped EUVD observation replaces the shared one, as it does in the explorer.
+    exploited = (
+        "EXISTS(SELECT 1 FROM watch_euvd_alias a JOIN watch_euvd_item i USING(euvd_id) WHERE a.cve_id=c.cve_id "
+        "AND NULLIF(i.exploited_since,'') IS NOT NULL "
+        "AND NOT EXISTS(SELECT 1 FROM watch_euvd_override o WHERE o.cve_id=c.cve_id)) "
+        "OR EXISTS(SELECT 1 FROM watch_euvd_override o,json_each(CASE WHEN json_valid(o.items_json) "
+        "THEN o.items_json ELSE '[]' END) j WHERE o.cve_id=c.cve_id "
+        "AND NULLIF(json_extract(j.value,'$.exploited_since'),'') IS NOT NULL)"
+    ) if "euvd" in sources else "0"
+    facts = {}
+    for row in db.execute(
+        "SELECT c.cve_id,c.status,substr(c.description,1,400) AS description,c.products_json AS products,"
+        "c.ssvc_exploitation AS ssvc,c.cisa_kev_added AS nvd_kev,"
+        "EXISTS(SELECT 1 FROM watch_origin o WHERE o.cve_id=c.cve_id) AS provider_only,"
+        f"EXISTS(SELECT 1 FROM watch_kev k WHERE k.cve_id=c.cve_id AND ({cisa} OR {eu})) AS kev,"
+        f"({exploited}) AS exploited FROM watch_cve c WHERE c.cve_id IN (SELECT value FROM json_each(?))",
+        (selected,)):
+        found = providers.get(row["cve_id"], {})
+        if row["provider_only"]:
+            records = [found[name] for name in priority if name in found][:1]
+        else:
+            records = [row, *([found["cve_list"]] if "cve_list" in found else [])]
+        products = next((item["products"] for item in records if _record_names(item["products"], "product")), None)
+        facts[row["cve_id"]] = {
+            "status": records[0]["status"] if records else "reserved",
+            "description": next((item["description"] for item in records if item["description"]), None),
+            "vendors": _record_names(products, "vendor"), "products": _record_names(products, "product"),
+            "kev": bool(row["kev"] or ("cisa_kev" not in sources and not row["provider_only"] and row["nvd_kev"])),
+            "active": bool(row["exploited"] or any(item["ssvc"] == "active" for item in records)),
+        }
+    return facts
+
+
+_REASONS = (
+    (r"cvss (\S+) v(\S+) \((.+)\)", r"CVSS \1 (v\2, \3)"),
+    (r"epss (\S+)", r"EPSS \1"),
+    (r"kev cisa(?: false -> true)?", "Listed in CISA KEV"),
+    (r"kev eu(?: false -> true)?", "Listed in EU KEV"),
+    (r"exploitation (?:\S+ -> )?active(.*)", r"Active exploitation reported\1"),
+    (r"exploitation poc(.*)", r"Proof of concept reported\1"),
+    (r"vendor (.+)", r"Vendor \1"),
+    (r"product (.+)", r"Product \1"),
+    (r"keyword (.+)", r"Description mentions \1"),
+    (r"cwe (.+)", r"Weakness \1"),
+    (r"cna (.+)", r"Published by \1"),
+    (r"nvd score absent -> present", "NVD added its first score"),
+    (r"severity (.+) -> (.+)", r"Severity rose from \1 to \2"),
+    (r"epss (.+) -> (.+)", r"EPSS rose from \1 to \2"),
+    (r"status (.+) -> (.+)", r"CVE status changed from \1 to \2"),
+    (r"status (.+)", r"CVE status is \1"),
+)
+
+
+def _alert_reason(reason):
+    """Put a stored rule reason in plain words. Unknown wording stays as recorded."""
+    for pattern, text in _REASONS:
+        if match := re.fullmatch(pattern, reason):
+            return match.expand(text)
+    return reason
+
+
+def _count(total, noun):
+    return f"{total} {noun}{'' if total == 1 else 's'}"
+
+
+def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned=False):
+    """List the work one CVE still needs, most urgent first.
+
+    A missing scan, an unreadable scan and a scan without a match stay separate.
+    None of them proves that a system is unaffected.
+    """
+    steps = []
+    # Findings can select one client. Say so when a link has to show them all.
+    client = clients[0] if len(clients) == 1 and not unassigned else None
+    findings_label = "Open findings for all clients" if (clients or unassigned) and not client else "Open findings"
+
+    def add(state, title, detail, url=None, label="Open"):
+        steps.append({"state": state, "title": title, "detail": detail, "url": url, "action_label": label})
+
+    def findings(**extra):
+        return url_for("findings", exact_cve=identifier, scan_client=client, **extra)
+
+    if status == "rejected":
+        add("attention", "Check why this CVE was rejected",
+            "Its earlier alerts and reports may need a correction.",
+            url_for("watch.cve", cve_id=identifier, client=clients, unassigned="yes" if unassigned else None,
+                    _anchor="evidence"), "Open evidence")
+    elif scan is None:
+        add("todo", "Check whether you use this software",
+            "No successful inventory scan is available, so exposure is unknown.",
+            url_for("client_inventory.index") if "client_inventory.index" in current_app.view_functions else None,
+            "Open Inventory")
+    elif match is None:
+        add("attention", "Check the stored findings",
+            "The last successful scan could not be read. Exposure is still possible.", findings(), findings_label)
+    elif not match["affected"] and not match["needs_review"]:
+        add("todo", "Check whether you use this software",
+            "No match in the last successful scan. Exposure is still possible.",
+            url_for("findings", exact_cve=identifier, client=client), "Search older findings")
+    else:
+        if match["affected"]:
+            add("todo", f"Fix or mitigate {_count(match['affected'], 'affected asset')}",
+                "Open the findings for the installed versions and the evidence.",
+                findings(applicability="affected"), findings_label)
+        if total := match["needs_review"]:
+            add("attention", f"Confirm {_count(total, 'asset')} that {'needs' if total == 1 else 'need'} review",
+                "Check the installed version. This is not a clean result.",
+                findings(applicability="needs_review"), findings_label)
+        if match["affected"] and match["owner_missing"]:
+            add("attention", "Identify who owns the affected asset" + ("s" if match["owner_missing"] > 1 else ""),
+                f"Without a client in the last successful scan: {match['owner_missing']}.",
+                "#findings", "Review scanned assets")
+        if match["affected"] and match["affected"] > match["owner_missing"] and mark is None:
+            add("todo", "Tell the affected clients, then record the report",
+                "The mark covers this CVE for all clients.",
+                "#report" if _can_report() else None,
+                "Open report")
+    if mark is not None:
+        add("done", "Reported to clients",
+            f"Recorded by {identity_label(mark.by, mark.username)} at {_stamp(mark.at)} for all clients.")
+    return steps
+
+
 def _cve_context(
     identifier: str,
     *,
@@ -346,6 +603,9 @@ def _cve_context(
         client_offset=client_offset)
     if client_offset and not impacts:
         abort(404)
+    matches = _scan_matches(config.database_path, scan.run_id, (identifier,),
+                            clients=clients, unassigned=bool(unassigned)) if scan else None
+    match = matches[identifier] if matches else None
     banner_key = _text(request.args, "mark")
     banner = MARKS.get(banner_key)
     if banner_key in {"reported", "already"} and mark is None:
@@ -362,6 +622,10 @@ def _cve_context(
         presence=presence, checked={row["source"] for row in presence
                                     if row["source"] in config.watch.sources and row["state"] == "absent"},
         scan_findings=findings,
+        finding_software=_scan_assets(config.database_path, scan.run_id, {row["asset_id"] for row in findings})
+        if findings else {},
+        match=match,
+        steps=_next_steps(identifier, view.status, scan, match, mark, clients=clients, unassigned=bool(unassigned)),
         provider_records=providers,
         evidence=evidence,
         euvd_since=evidence_date(euvd_datetime(view.euvd_exploited_since)),
@@ -459,6 +723,14 @@ _DELIVERY_LABELS = {
 }
 
 
+# Waiting, sending and sent need no action, so they have no note.
+_DELIVERY_NOTES = {
+    "given_up": "Automatic retries have stopped. Fix the channel, then retry from Operations.",
+    "ambiguous": "Receipt is uncertain. Check the destination before a retry, because a message may arrive twice.",
+    "failed": "A delivery failed. Watch can try again on a later delivery run.",
+}
+
+
 def _delivery_label(status: str, attempts: int = 0) -> str:
     if status == "failed" and attempts >= DELIVERY_MAX_ATTEMPTS:
         status = "given_up"
@@ -478,7 +750,8 @@ def _alert_delivery(groups):
             for key, label in _DELIVERY_LABELS.items() if key in counts
         )
     latest = max((row["latest"] for row in groups if row["latest"]), default=None)
-    return dict(summary=summary, latest=latest, details=bool({"failed", "given_up", "pending"} & counts.keys()))
+    return dict(summary=summary, latest=latest, details=bool({"failed", "given_up", "pending"} & counts.keys()),
+                note=next((text for key, text in _DELIVERY_NOTES.items() if key in counts), None))
 
 
 @bp.get("/events")
@@ -585,7 +858,13 @@ def events():
         deliveries = store.delivery_counts(
             db, (row.id for row in rows), state=filters["state"], channel=filters["channel"],
         )
-        marks = store.reported_marks({row.cve_id for row in rows}, db=db)
+        cves = {row.cve_id for row in rows}
+        marks = store.reported_marks(cves, db=db)
+        records = _record_facts(db, cves, config.watch.sources) if cves else {}
+    scan = latest_successful_scan(config.database_path)
+    selected = (filters["client"],) if filters["client"] else ()
+    matches = _scan_matches(config.database_path, scan.run_id, cves, clients=selected,
+                            owners=not selected) if scan and cves else None
     active = {key: value for key, value in filters.items() if value}
     return render_template(
         "watch_events.html",
@@ -598,6 +877,12 @@ def events():
         },
         rows=rows,
         marks=marks,
+        records=records,
+        inventory_scan=scan,
+        matches=matches or {},
+        next_steps={key: _next_steps(key, records.get(key, {}).get("status"), scan,
+                                     matches[key] if matches else None, marks.get(key),
+                                     clients=selected)[0] for key in cves},
         **options,
         client_names=available_clients,
         results_incomplete=results_incomplete,

@@ -1,13 +1,12 @@
 {% extends 'base.html' %}
-{% from 'watch_macros.html' import day, stamp, cvss_scores, event_kind %}
-{% from 'ui.html' import page_header, field, button, link_button, callout, table_wrap, badge, empty_state, term, pagination %}
+{% from 'watch_macros.html' import day, stamp, cvss_scores, event_kind, software, record_software, reasons %}
+{% from 'ui.html' import page_header, field, button, link_button, callout, table_wrap, badge, severity_badge, kev_badge, exploited_badge, empty_state, term, pagination %}
 {% block title %}Alerts · CVEBeacon{% endblock %}
 {% macro page_url(number) -%}
 {{ url_for('watch.events', page=number, rule=filters.rule, kind=filters.kind, initial=filters.initial, since=filters.since, until=filters.until, cve=filters.cve, pending=filters.pending, client=filters.client, state=filters.state, channel=filters.channel) }}
 {%- endmacro %}
 {% block content %}
 {{ page_header('Alerts', 'Open a CVE for recent channel details and reporting history.') }}
-<p class="help">Alerts exclude report and unreport notices. The first scan finding can predate the Watch record. Open the highest {{ term('CVSS', 'a 0-10 severity score') }} score for all versions and vectors.</p>
 
 {% if error %}{% call callout('danger', 'Check the filters', focus=true) %}<span id="filter-error">{{ error }}</span>{% endcall %}{% endif %}
 <details class="disclosure"{% if error %} open{% endif %}>
@@ -54,6 +53,7 @@
 
 {% if rows %}
 <p class="help">Newest alerts are shown first.{% if filters.state or filters.channel %} Each alert shows only matching deliveries. Several deliveries can share one alert.{% endif %}</p>
+<p class="help">{% if inventory_scan %}Matching software and clients come from the last successful scan · {{ stamp(inventory_scan.completed_at) }}.{% else %}No successful inventory scan is available, so alerts cannot show matching software or clients.{% endif %}</p>
 {% call table_wrap('Matching alerts', 'table-dense review-table alert-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row">
 {% for label in ['CVE', 'Rule', 'Delivery', 'Reported for all clients', 'Time', 'CVSS scores', 'Type of alert', 'From the first check', 'Published', 'First stored in Watch'] %}
@@ -67,10 +67,32 @@
 {% if not loop.first %}</tbody>{% endif %}
 <tbody role="rowgroup"><tr role="row"><th scope="rowgroup" role="rowheader" colspan="10">{{ raised ~ ' UTC' if raised else 'Date unknown' }}</th></tr>
 {% endif %}
+{% set record = records.get(row.cve_id) %}{% set match = matches.get(row.cve_id) %}{% set step = next_steps[row.cve_id] %}{% set outcome = delivery[row.id] %}
+<tr role="row"><th scope="row" role="rowheader" colspan="10" class="alert-context">
+  <div><span class="visually-hidden">{{ row.cve_id }}: </span>
+    {% if match and match.software %}{{ software(match.software, partial=match.partial) }}
+    {% elif record and record.products %}{{ record_software(record) }} <span class="muted">· from the CVE record, not your inventory</span>
+    {% elif record and record.description %}{{ record.description | truncate(160) }} <span class="muted">· from the CVE record, not your inventory</span>
+    {% else %}No software named in the stored CVE record{% endif %}
+    {% if row.cvss_scores %}{{ severity_badge((row.cvss_scores | max(attribute='score')).severity_band) }}{% endif %}
+    {% if record and record.kev %}{{ kev_badge() }}{% endif %}
+    {% if record and record.active %}{{ exploited_badge() }}{% endif %}
+    {% if match and match.affected %}{{ badge(match.affected ~ ' affected', 'danger') }}{% endif %}
+    {% if match and match.needs_review %}{{ badge(match.needs_review ~ (' needs review' if match.needs_review == 1 else ' need review'), 'warning') }}{% endif %}
+  </div>
+  {% if filters.client %}<div>Client: {{ filters.client }}. Other clients may also be affected.</div>
+  {% elif match and (match.clients or match.unassigned) %}<div>Clients:
+    {% for item in match.clients[:3] %}{{ ', ' if not loop.first }}{{ item.name }}{{ ' (needs review)' if item.status == 'needs_review' }}{% endfor %}
+    {%- if match.client_total > 3 %} and {{ match.client_total - 3 }} more{% endif %}
+    {%- if match.unassigned %}{% set total = match.unassigned.affected + match.unassigned.needs_review %}{{ ' · ' if match.clients }}{{ total }} asset{{ '' if total == 1 else 's' }} without a client{% endif %}</div>
+  {% endif %}
+  {% if row.reasons %}<div>Why: {{ reasons(row.reasons) }}</div>{% endif %}
+  {% if outcome.note %}<div>Delivery: {{ outcome.note }}</div>{% endif %}
+  <div>Next: {{ step.title }}. {{ step.detail }}{% if step.url %} <a href="{{ step.url }}">{{ step.action_label }}<span class="visually-hidden"> for {{ row.cve_id }}</span></a>{% endif %}</div>
+</th></tr>
 <tr role="row">
   <td role="cell" data-label="CVE"><a href="{{ url_for('watch.cve', cve_id=row.cve_id, client=filters.client or none) }}">{{ row.cve_id }}</a></td>
   <td role="cell" data-label="Rule">{{ row.rule }}</td>
-  {% set outcome = delivery[row.id] %}
   <td role="cell" data-label="Delivery">{{ outcome.summary }}
     {% for channel, (key, href) in tickets[row.id].items() %}<div>{{ channel }} · <a href="{{ href }}" rel="noreferrer">{{ key }}</a></div>{% endfor %}
     {% if outcome.latest %}<div>Latest recorded failure {{ stamp(outcome.latest) }}</div>{% endif %}
@@ -98,4 +120,5 @@
 {% endif %}
 {{ pagination(page, page_url(page - 1) if has_previous else none, page_url(page + 1) if has_next else none, 'alerts') }}
 {% endif %}
+<p class="help">Alerts exclude report and unreport notices. The first scan finding can predate the Watch record. Open the highest {{ term('CVSS', 'a 0-10 severity score') }} score for all versions and vectors.</p>
 {% endblock %}

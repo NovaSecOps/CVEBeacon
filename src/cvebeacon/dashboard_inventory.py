@@ -23,7 +23,7 @@ from .client_archive import (
     ARCHIVES_PER_PAGE, ArchiveConflict, ArchiveEntry, ArchiveLimit, RestoreWarning,
     archive_detail, archive_page, blocked_client_keys, client_file_names, delete_client, removed_client, restore_client,
 )
-from .clients import client_name, client_page
+from .clients import client_highlights, client_name, client_page
 from .dashboard import _old, _query_form, _report_inventory_stamp, _text, requires
 from .dashboard_home import HomeContextCache
 from .dashboard_ops import require_accounts, schedule_scan_state
@@ -450,6 +450,10 @@ def create_blueprint(config):
             scan, summaries, status_info, counts = None, (), {}, None
         else:
             scan, summaries, _, status_info, counts = client_results(config, limit=1, name=profile["name"])
+        highlights = []
+        if scan and summaries and summaries[0].findings:
+            highlights = client_highlights(config.database_path, scan, profile["name"],
+                                           vulncheck=config.vulncheck_active(), cvedb=config.cvedb_active())
         revision = _revision(data)
         reminders, reminder_count = ([], 0) if unassigned else version_warnings(
             profile["name"], assets, revision, scan)
@@ -508,7 +512,7 @@ def create_blueprint(config):
             receipt = current_app.extensions["import_results"].receipt(g.sid, key, revision)
         return render_template(
             "client_inventory.html", key=key, profile=profile, scan=scan, scan_status=status_info,
-            import_receipt=receipt,
+            import_receipt=receipt, highlights=highlights,
             current_count=counts[profile["name"].casefold()] if counts is not None else None,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
             last_saved=upload[1] if upload else last_saved, restored=restored or (upload and upload[2]),

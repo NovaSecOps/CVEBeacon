@@ -10,9 +10,10 @@
 {% endif %}
 {% if row %}
 {% set asset = row.finding.asset %}
-{% call card(row.key[1], asset.vendor ~ ' ' ~ asset.product) %}
+{% call card(row.key[1], asset_name(asset)) %}
 <dl>
-<dt>Asset</dt><dd class="break">{{ asset.asset_id }}</dd>
+{% if asset.system_id %}<dt>System</dt><dd class="break">{{ system_name(asset) }}</dd>{% endif %}
+<dt>Asset ID</dt><dd class="break">{{ asset.asset_id }}</dd>
 <dt>Client</dt><dd>{{ asset.client or 'No client' }}</dd>
 <dt>Version</dt><dd>{{ asset.version or asset.commit or 'Unknown' }}</dd>
 <dt>Severity</dt><dd>{{ severity_badge(severity) }} {{ row.score if row.score is not none else '' }}</dd>

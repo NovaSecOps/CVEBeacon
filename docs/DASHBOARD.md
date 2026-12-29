@@ -92,6 +92,28 @@ destination.
 
 ## Home
 
+**Needs attention** shows up to three open findings for the current inventory.
+Affected findings come first, followed by possible matches that need review.
+Within each group, known exploitation takes priority, then higher CVSS scores.
+Known exploitation means the vulnerability appears on a monitored list.
+It does not establish that an incident occurred on your system.
+
+Select a row to see the specific asset, assessment, next step and evidence.
+The affected and review counts open their respective lists. Dismissed findings
+still count toward exposure. Check the scan date, any coverage gaps and delivery
+warnings before treating an empty work list as a clear result.
+
+**Home**, **Alerts**, **Findings** and **Assets** are together at the top
+of the menu. Assets show product names, client and system context alongside
+the exact ID. Search by ID to distinguish installations with similar names.
+**Asset history** uses the labels saved at the time of each observation.
+
+On a client inventory page, the first three highlighted findings come from
+the last successful scan, including any subsequently dismissed findings.
+The alphabetical list below stays available. In **Web assets → Products**,
+a collapsed group can show the highest recorded severity and the number of
+product rows with CVEs on this page. Several products can share a CVE.
+
 Home starts with the last successful full scan, its age and the latest attempt.
 When two scans share a minute, their times include seconds in the same view.
 This also applies to Recent changes, History, Job history and Client progress.
@@ -1296,6 +1318,10 @@ change scan or delivery state.
   1,000 with an explicit notice. Select other clients through the Clients page.
   A client filter exceeding 100,000 CVEs shows a results-incomplete notice;
   an exact CVE filter checks membership directly without that cap.
+  Each row explains what triggered the alert and what to check next.
+  Inventory counts refer to the latest successful scan for the selected clients.
+  Software names and versions come from up to 100 matching assets per CVE.
+  Products named only in the CVE record do not confirm a local match.
   Each row shows all available CVSS scores with versions and providers, the
   **Published** and **First stored in Watch** dates, and the current reported mark. Report and unreport notices are excluded;
   they appear in the CVE trail.
@@ -1307,8 +1333,10 @@ change scan or delivery state.
   all findings** to expand every list on the current page. Printing includes
   the identifiers on that page. Advisory identifiers without a CVE have no CVE
   link. Client names stay local.
-- **CVE detail:** use the links at the top to jump to evidence, findings, sources,
-  scores, events or reporting history. In Summary, hover over a date to see
+- **CVE detail:** start with **What to do** for affected assets, versions to
+  verify and client reporting. For a rejected CVE, check whether earlier alerts
+  or reports need a correction. Open **Jump to a section** for evidence,
+  findings, sources, scores, events or reporting history. In Summary, hover over a date to see
   the stored value. Times with a time zone are shown in UTC. If the source
   gives no zone, the time stays as supplied and midnight shows as a date.
   The stored view includes all versioned CVSS scores, EPSS, CISA and EU KEV
@@ -1356,6 +1384,12 @@ record a client report because there is no CVEBeacon account identity.
 ### Client progress
 
 Open **Client progress** from Home or Clients with the `view` permission.
+**Clients to check first** highlights up to five clients across all pages.
+Known exploited advisories affecting a client come first, followed by new
+advisories and increases in affected, review or inconclusive counts. Select a
+client to see the comparison for the same dates. A missing comparison or an
+incomplete check can hide changes.
+
 For a date or a day shortcut, **Latest** is the latest successful scan.
 **Earlier** is the last successful scan on or before the selected UTC day,
 excluding **Latest**. The shortcuts count back 7, 30 (default) or 90 days

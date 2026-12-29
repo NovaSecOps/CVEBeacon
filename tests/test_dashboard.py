@@ -593,7 +593,10 @@ def test_recent_alert_summaries_link_to_exact_version_review_group(setup):
     home = client.get("/").text
     assert home.count("30 possible CVEs, 1 on CISA / EU KEV") == 2
     assert "Totals count individual findings. A recent row can group several findings." in home
-    assert home.count("CVE-2026-1234") == 2 and home.count("CVE-2026-7000") == 2
+    # The independent priority list also links directly to the top finding.
+    recent = home.split("Recent changes", 1)[1]
+    assert recent.count("CVE-2026-1234") == 2 and recent.count("CVE-2026-7000") == 2
+    assert "CVE-2026-1234" in home.split('id="attention"', 1)[1].split("</section>", 1)[0]
     assert "CVE-2026-8000" not in home and "North &amp; South" in home
     assert home.index("CVE-2026-1234") < home.index("30 possible CVEs")
     links = re.findall(r'href="([^"]+)">[^<]*30 possible CVEs', home)

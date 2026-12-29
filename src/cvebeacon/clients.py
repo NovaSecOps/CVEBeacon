@@ -14,6 +14,7 @@ sources.
 
 from __future__ import annotations
 
+import heapq
 import html
 import re
 import sqlite3
@@ -455,6 +456,40 @@ def _client_page_rows(
         (run_id, *names, *visibility_parameters, MAX_CLIENT_FINDINGS),
     )
     return _fetch(cursor, len(names) * MAX_CLIENT_FINDINGS)
+
+
+def client_highlights(path, scan, name, *, vulncheck, cvedb):
+    """Rank the client's successful scan independently of the alphabetical page cap."""
+    from .alert_groups import risk
+    from .state import _SUMMARY_PAYLOAD, _decode, _list_finding, _valid_asset
+
+    def candidates(db):
+        key = name.strip().casefold()
+        for identifier, encoded, summary in db.execute(
+            f"SELECT asset_id, {_SUMMARY_PAYLOAD} FROM scan_asset_clients "
+            "CROSS JOIN scan_finding_details USING (run_id, asset_id) "
+            "WHERE run_id=? AND client_key=? ORDER BY asset_id, advisory_id",
+            (scan.run_id, key),
+        ):
+            asset = _decode(encoded)
+            if (not _valid_asset(asset) or asset["asset_id"] != identifier
+                    or asset.get("client", "").strip().casefold() != key):
+                continue
+            finding = _list_finding(summary, asset)
+            if not finding or finding["applicability"] not in AFFECTED_STATUSES:
+                continue
+            if not cvedb and finding["reason"] == CVEDB_ONLY_REASON and finding["applicability"] == "needs_review":
+                continue
+            vuln = finding["vulnerability"]
+            exploited, score = risk(vuln, vulncheck=vulncheck, cvedb=cvedb)
+            yield dict(asset=asset, status=finding["applicability"], exploited=exploited, score=score,
+                       advisory=vuln.get("advisory_id") or vuln["cve_id"])
+
+    def order(item):
+        return item["status"] == "affected", item["exploited"], item["score"]
+
+    # Older databases have no per-finding details. Keep the existing advisory list.
+    return _read(path, lambda db: heapq.nlargest(3, candidates(db), key=order), [])
 
 
 def client_page(

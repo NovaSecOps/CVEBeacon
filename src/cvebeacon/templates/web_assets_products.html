@@ -22,7 +22,7 @@
 {{ severity_badge(cve.level) }}
 {% set count = cve.count ~ (' CVE' if cve.count == 1 else ' CVEs') %}
 {% if cve.assets | length == 1 %}<a href="{{ url_for('findings', exact_asset=cve.assets[0], current='web') }}">{{ count }}</a>
-{% else %}<details><summary>{{ count }}</summary>{% for asset in cve.assets %}<div><a href="{{ url_for('findings', exact_asset=asset, current='web') }}">{{ asset }}</a></div>{% endfor %}</details>{% endif %}
+{% else %}<details><summary>{{ count }}</summary>{% for asset in cve.assets %}<div><a href="{{ url_for('findings', exact_asset=asset, current='web') }}">{{ cve.asset_labels[asset] }}</a><span class="asset-ref">ID · {{ asset }}</span></div>{% endfor %}</details>{% endif %}
 {% if cve.review %}<span class="muted">Needs review</span>{% endif %}
 {% elif cve.state == 'monitored' %}<span class="muted">No CVEs found yet</span>
 {% elif cve.state == 'unmonitored' %}<span class="muted">Not monitored</span>{% endif %}
@@ -74,7 +74,7 @@
 
 {% macro product_group(group, selectable, can_add, can_report, view) %}
 <details class="product-group"{% if group['open'] %} open{% endif %}>
-<summary><span class="group-title">{{ group['title'] }}</span><span class="group-meta">{{ group['count'] }} product{{ '' if group['count'] == 1 else 's' }}</span>{% if group['items']|length < group['count'] %}<span class="group-meta">{{ group['items']|length }} on this page</span>{% endif %}{% for badge in group['badges'] %}<span class="badge badge-{{ badge['tone'] }}">{{ badge['label'] }}</span>{% endfor %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+<summary><span class="group-title">{{ group['title'] }}</span><span class="group-meta">{{ group['count'] }} product{{ '' if group['count'] == 1 else 's' }}</span>{% if group['items']|length < group['count'] %}<span class="group-meta">{{ group['items']|length }} on this page</span>{% endif %}{% if group.with_cves %}{{ severity_badge(group.top_level) }}<span class="group-meta">{{ group.with_cves }} with CVEs{% if group['items']|length < group['count'] %} on this page{% endif %}</span>{% endif %}{% for badge in group['badges'] %}<span class="badge badge-{{ badge['tone'] }}">{{ badge['label'] }}</span>{% endfor %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <div class="group-body">{{ product_table(group, selectable, can_add, can_report, view) }}</div>
 </details>
 {% endmacro %}
