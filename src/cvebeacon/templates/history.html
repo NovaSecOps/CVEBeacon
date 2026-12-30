@@ -19,7 +19,7 @@
 {% set event_times = scan_stamps(rows|unique(attribute='run_id')|map(attribute='occurred_at')) %}
 <tbody role="rowgroup">{% for row in rows %}<tr role="row">
 <td role="cell" data-label="Recorded">{{ event_times[row.occurred_at] if row.occurred_at else 'Not recorded' }}</td>
-<td role="cell" data-label="Asset">{% if row.asset %}<strong>{{ asset_name(row.asset) }}{% if row.asset.version %} {{ row.asset.version }}{% endif %}</strong><span class="asset-context">{{ row.asset.client or 'No client' }}{% if row.asset.system_id %} · {{ row.asset.system_id }}{% endif %}</span>{% endif %}<span class="asset-ref">ID · {{ row.asset_id }}</span></td>
+<td role="cell" data-label="Asset">{% if row.asset %}<strong>{{ asset_name(row.asset) }}{% if row.asset.version %} {{ row.asset.version }}{% endif %}</strong><span class="asset-context">{{ row.asset.client or 'No client' }}{% if row.asset.system_id %} · {{ system_name(row.asset) }}{% endif %}</span>{% endif %}<span class="asset-ref">ID · {{ row.asset_id }}</span></td>
 <td role="cell" data-label="Advisory">{{ row.cve_id }}</td>
 <td role="cell" data-label="Change">{% set change_label = 'New finding' if row.event_type == 'new' else 'Finding changed' if row.event_type == 'changed' else row.event_type %}<a aria-label="{{ change_label }} · {{ row.asset_id }} · {{ row.cve_id }}" href="{{ url_for('event', event_id=row.event_id) }}">{{ change_label }}</a></td>
 </tr>{% endfor %}</tbody>

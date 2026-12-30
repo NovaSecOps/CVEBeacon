@@ -164,6 +164,9 @@ def test_web_system_label_uses_only_the_matching_saved_site(tmp_path):
     for url in ("/findings?q=portal.example", "/findings?system_id=PORTAL", f"/findings?system_id={key}"):
         assert "CVE-2026-1234" in client.get(url).text, url
     assert "CVE-2026-1234" not in client.get("/findings?q=unrelated.example").text
+    for url in ("/history?asset=ref", "/event/1"):
+        page = client.get(url)
+        assert page.status_code == 200 and site in page.text and "unrelated.example" not in page.text
     web_assets.save_allowlist(path, {"client": "North", "assets": []})
     text = client.get("/assets").text
     assert site not in text and key in text

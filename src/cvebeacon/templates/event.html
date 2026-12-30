@@ -14,7 +14,7 @@
   ('Event type', 'A new finding' if event.event_type == 'new' else 'A changed finding' if event.event_type == 'changed' else event.event_type),
   ('Asset', asset_name(event.finding.asset)),
   ('Client', event.finding.asset.client or 'No client'),
-  ('System', event.finding.asset.system_id or 'Not recorded'),
+  ('System', system_name(event.finding.asset) or 'Not recorded'),
   ('Asset ID', event.finding.asset.asset_id),
   ('CVE', event.finding.vulnerability.cve_id),
   ('Vendor', event.finding.asset.vendor),
@@ -25,6 +25,6 @@
 {% endcall %}
 
 {% call card('Finding at that time', 'The evidence and assessment stored with this event.') %}
-{{ finding_detail(event.finding, vulncheck_on) }}
+{{ finding_detail(event.finding, vulncheck_on, 'shodan_cvedb_kev' in event.finding.vulnerability) }}
 {% endcall %}
 {% endblock %}
