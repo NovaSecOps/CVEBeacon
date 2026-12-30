@@ -3,8 +3,8 @@
 This page covers the one-time repository setup, the per-release procedure, and
 the checks that must pass before a release is published.
 
-The workflow itself enforces three things: publishing jobs run only for a `v*`
-tag push, both reference the `release` environment, and both require the
+The three publishing jobs run only for a `v*` tag push. Each references the
+`release` environment and requires the
 `RELEASE_PUBLISH_ENABLED` value in the merged `vars` context to be exactly
 `true` before checkout, registry login, image push or release creation. GitHub
 creates a referenced environment automatically when it does not exist, without

@@ -67,7 +67,7 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
 ### Follow an update while the dashboard is offline
 
 The dashboard stops during installation. In a second terminal on the server,
-run `/opt/cvebeacon/current/.venv/bin/cvebeacon update status` to see the last
+run `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update status` to see the last
 recorded step. Repeat as needed. This reads the local journal without opening
 the application databases, contacting a release service or starting another update.
 If the installed version lacks this command (0.6.0 and earlier), check
@@ -380,7 +380,8 @@ summary](#going-back-to-050) before stopping jobs.
    Keep every other writer stopped.
 
 For a native updater installation, verify the saved release before switching.
-If you skipped 0.6.0, [install its verified wheels](#install-the-wheels) under
+If you skipped 0.6.0, [verify the 0.6.0 release](#verify-the-release) and
+[install its verified wheels](#install-the-wheels) under
 `/opt/cvebeacon/releases/0.6.0` first. Use `0.6.0` for every package pin.
 This example returns to 0.6.0.
 Substitute the release you are returning to in both commands.
@@ -424,7 +425,9 @@ allow `CVEBeacon/0.7.0`, `CVEBeacon-web-detect/0.7.0` and
   coverage before treating a short list as a complete picture.
 - **Assets** and **Findings** accept saved site names and the original IDs.
   **Alerts**, **CVE explorer** and dashboard statements follow the enabled
-  sources when showing matching clients.
+  sources when showing matching clients. After disabling Shodan CVEDB, run a
+  successful scan before sending reports. Command-line reports, Watch messages
+  and Automation can still list clients matched by the previous scan.
 - Finish any import review before restarting the dashboard. Saved inventory
   remains available, but session links to **Findings for imported rows** expire
   on restart. The scan covers all clients.

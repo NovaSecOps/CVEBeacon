@@ -6,7 +6,7 @@
 {% call card(question) %}
 <p>{{ explanation }}</p>
 {% if request.endpoint == 'updates.queue' %}
-<p>The dashboard goes offline during installation. On the server, run <code>cvebeacon update status</code> to see the last recorded step. Check Updates for the result before trying again.</p>
+<p>The dashboard goes offline during installation. To see the last recorded step, run <code>cvebeacon update status</code> on the server with administrator privileges. Use the full command in the <a href="https://github.com/NovaSecOps/CVEBeacon/blob/main/docs/UPGRADING.md#follow-an-update-while-the-dashboard-is-offline">upgrade guide</a>. Check Updates for the result before trying again.</p>
 {% endif %}
 <form method="post" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}">

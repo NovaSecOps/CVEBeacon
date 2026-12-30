@@ -400,6 +400,7 @@ def test_confirmation_text_remains_copy_pinned(tmp_path, monkeypatch):
     assert "The updater checks the release signature and makes a backup before installation." in confirm.text
     assert "The dashboard goes offline" in confirm.text
     assert "<code>cvebeacon update status</code>" in confirm.text
+    assert "administrator" in confirm.text and "UPGRADING.md#follow-an-update" in confirm.text
     assert "last recorded step" in confirm.text
 
 
