@@ -50,10 +50,12 @@ from .clients import (
     impacts_for,
     inventory_snapshot,
     latest_successful_scan,
+    missing_owners,
+    newer_scan_attempt,
     scanned_client_keys,
     unassigned_impacts_for,
 )
-from .dashboard import _asset_name, _commit_only_identity, _text, requires
+from .dashboard import _asset_name, _commit_only_identity, _old, _text, requires
 from .dashboard_evidence import evidence_date, evidence_rows, finding_ssvc
 from .errors import CVEBeaconError, ConfigurationError, StateError
 from .locking import RunInProgress, RunLock, run_lock_path
@@ -370,17 +372,19 @@ def _scan_matches(path, run_id, identifiers, *, include_cvedb_only, clients=(), 
     """
     names = {value: value for value in identifiers}
     keys = [*(name.strip().casefold() for name in clients), *([""] if unassigned else ())]
-    scope = ("AND trim(coalesce(sac.client_key,'')) IN (" + ",".join("?" for _ in keys) + ") ") if keys else ""
+    scope = ("AND trim(sac.client_key) IN (" + ",".join("?" for _ in keys) + ") ") if keys else ""
 
     def read(db):
         source = _scan_source(db, include_cvedb_only, filter_status, clients=keys)
-        matches = {key: {"affected": 0, "needs_review": 0, "assets": []} for key in names}
+        unknown = missing_owners(db, run_id, names, source)
+        matches = {key: {"affected": 0, "needs_review": 0, "assets": [], "ownership_unknown": key in unknown}
+                   for key in names}
         for row in db.execute(
             "SELECT m.*,CASE WHEN json_valid(a.payload_json) THEN json_extract(a.payload_json,'$.asset') END AS asset "
             "FROM (SELECT sf.identifier,sf.asset_id,"
             "SUM(sf.applicability='affected') OVER (PARTITION BY sf.identifier) AS affected,"
             "SUM(sf.applicability='needs_review') OVER (PARTITION BY sf.identifier) AS needs_review,"
-            "SUM(sf.applicability='affected' AND trim(coalesce(sac.client_key,''))='') "
+            "SUM(sf.applicability='affected' AND trim(sac.client_key)='') "
             "OVER (PARTITION BY sf.identifier) AS owner_missing,"
             "ROW_NUMBER() OVER (PARTITION BY sf.identifier ORDER BY sf.applicability,sf.asset_id) AS position "
             f"FROM {source.table} sf LEFT JOIN scan_asset_clients sac "
@@ -542,6 +546,9 @@ def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned
     elif match is None:
         add("attention", "Check the stored findings",
             "The last successful scan could not be read. Exposure is still possible.", findings(), findings_label)
+    elif match.get("ownership_unknown"):
+        add("attention", "Check the stored findings",
+            "The scan could not verify client ownership. Run a complete scan before reporting this CVE.")
     elif not match["affected"] and not match["needs_review"]:
         add("todo", "Check whether you use this software",
             "No match in the last successful scan. Exposure is still possible.",
@@ -684,6 +691,7 @@ def _cve_context(
         clients_page=clients_page,
         more_clients=impacts.omitted - client_offset if impacts else 0,
         inventory_scan=scan, scan_attempt=attempt,
+        scan_stale=bool(scan and _old(scan.completed_at, datetime.now(UTC))),
         trail_page=trail_page,
         trail_page_size=TRAIL_PAGE_SIZE,
         trail_has_previous=trail_page > 1,
@@ -844,9 +852,12 @@ def _events(config, store, inventory, filter_status):
     client_cves_filter: tuple[str, ...] | None = None
     results_incomplete = False
     if filters["client"]:
-        chosen = client_name(inventory, filters["client"])
+        chosen = client_name(inventory, filters["client"], status=filter_status)
         if chosen is None:
-            return invalid("Choose a client from the list.")
+            if not filter_status.get("unreadable"):
+                return invalid("Choose a client from the list.")
+            chosen = filters["client"]
+            filter_status["incomplete"] = True
         filters["client"] = chosen
         if chosen not in available_clients:
             available_clients = (*available_clients, chosen)
@@ -914,6 +925,8 @@ def _events(config, store, inventory, filter_status):
         marks=marks,
         records=records,
         inventory_scan=scan,
+        scan_stale=bool(scan and _old(scan.completed_at, datetime.now(UTC))),
+        scan_attempt=_read(inventory, lambda db: newer_scan_attempt(db, scan), None) if scan else None,
         scan_unreadable=filter_status.get("unreadable"),
         matches=matches or {},
         next_steps={key: _next_steps(key, records.get(key, {}).get("status"), scan,
@@ -1104,6 +1117,7 @@ def explorer():
     links = {key: value for key, value in filters.items() if value}
     return render_template("watch_explorer.html", result=result, filters=filters, page=page,
                            choices=EXPLORER_CHOICES, client_filter_warning=filter_status.get("incomplete"),
+                           no_scan=filter_status.get("no_scan"),
                            next_url=url_for("watch.explorer", **links, page=page + 1) if page * 50 < result.total else None,
                            previous_url=url_for("watch.explorer", **links, page=page - 1) if page > 1 else None,
                            missing=missing, presence=store.source_presence(identifier) if missing else ())

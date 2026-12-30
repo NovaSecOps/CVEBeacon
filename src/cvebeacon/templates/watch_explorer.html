@@ -43,6 +43,7 @@
 {% block content %}
 {% if client_filter_warning %}{% call callout('warning', 'Results incomplete') %}Some scan details could not be read. Reviews may include a disabled source. Verify the findings before acting.{% endcall %}{% endif %}
 {{ page_header('CVE explorer', 'Search the stored security flaws. Add filters to narrow the list, then open a CVE for its full record.') }}
+{% if no_scan %}{% call callout('info', 'No successful inventory scan is available.') %}Run a scan to match CVEs to clients, or clear the client filters to search all stored CVEs.{% endcall %}{% endif %}
 
 {% if missing %}
 {% set cve_id = missing %}
@@ -123,7 +124,7 @@
 
 {% if missing %}
 {% include 'watch_presence.html' %}
-{% else %}
+{% elif not no_scan %}
 <p class="muted" role="status">{{ result.total }} CVEs · Page {{ page }}</p>
 {% endif %}
 {% if result.records %}
@@ -146,7 +147,7 @@
 {% endfor %}
 </tbody>
 {% endcall %}
-{% elif not missing and not client_filter_warning %}
+{% elif not missing and not client_filter_warning and not no_scan %}
 {{ empty_state('No CVEs match these filters.', 'Change or clear the filters to see other stored CVEs.') }}
 {% endif %}
 {% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'CVEs') }}{% endif %}

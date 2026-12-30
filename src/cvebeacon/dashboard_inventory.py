@@ -511,13 +511,14 @@ def create_blueprint(config):
                         continue
                 history.append(item.name.split(".")[1])
         receipt = None
-        if g.accounts and request.args.get("result") == "saved" and count:
+        confirmation = request.args.get("result") == "saved"
+        if confirmation:
             tokens = request.args.getlist("saved")
-            if len(tokens) == 1:
+            if g.accounts and count and len(tokens) == 1:
                 receipt = current_app.extensions["import_results"].receipt(g.sid, key, revision, tokens[0])
         return render_template(
             "client_inventory.html", key=key, profile=profile, scan=scan, scan_status=status_info,
-            import_receipt=receipt, highlights=highlights,
+            import_receipt=receipt, expired_import=confirmation and not receipt, highlights=highlights,
             current_count=counts[profile["name"].casefold()] if counts is not None else None,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
             last_saved=upload[1] if upload else last_saved, restored=restored or (upload and upload[2]),

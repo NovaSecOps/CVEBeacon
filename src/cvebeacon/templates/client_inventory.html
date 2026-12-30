@@ -6,7 +6,7 @@
 {% block title %}{{ profile.name }} · CVEBeacon{% endblock %}
 {% block content %}
 {% set can_manage = enabled and accounts and 'manage_inventory' in permissions and not read_only %}
-{% set can_scan = count is not none and enabled and accounts and 'run' in permissions %}
+{% set can_scan = not expired_import and count is not none and enabled and accounts and 'run' in permissions %}
 <div class="client-detail">
 {% call page_header(profile.name, 'Review this inventory and its saved rows. No client is assigned.' if is_unassigned else none) %}
 {% if can_scan %}
@@ -31,7 +31,8 @@
 
 {% if error %}{% call callout('danger', 'Inventory action could not be completed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 {% if warning %}{% call callout('warning', 'Inventory needs attention') %}<p>{{ warning }}</p>{% endcall %}{% endif %}
-{% if notice %}{% call callout('success', focus=true) %}<p>{{ notice }}</p>{% endcall %}{% endif %}
+{% if expired_import %}{% call callout('warning', 'Import confirmation expired or changed') %}Check the saved rows below. <a href="{{ detail_href }}">Open the current inventory</a> before scanning.{% endcall %}
+{% elif notice %}{% call callout('success', focus=true) %}<p>{{ notice }}</p>{% endcall %}{% endif %}
 {% if not enabled %}
 {% call callout('warning', 'Uploads are unavailable') %}<p>Ask an administrator to check inventory settings.</p>{% endcall %}
 {% endif %}
@@ -87,7 +88,7 @@
 <p class="muted">Highest priority in the last successful scan · includes dismissed findings</p>
 <ol class="attention-list" id="scan-highlights">
 {% for item in highlights %}
-<li><a class="attention-item" href="{{ url_for('findings', scan_client=profile.name, exact_asset=item.asset.asset_id, exact_advisory=item.advisory) }}">
+<li><a class="attention-item" href="{{ url_for('findings', scan_client=profile.name, scan_run=scan.run_id, exact_asset=item.asset.asset_id, exact_advisory=item.advisory) }}">
 <span class="attention-target"><strong>{{ asset_name(item.asset) }}{% if item.asset.version %} · {{ item.asset.version }}{% endif %}</strong>
 <span>{{ system_name(item.asset) or item.asset.asset_id }}</span></span>
 <span class="attention-risk"><span>{{ applicability_badge(item.status) }}{% if item.exploited %} {{ badge('Known exploitation', 'exploited') }}{% endif %}</span>

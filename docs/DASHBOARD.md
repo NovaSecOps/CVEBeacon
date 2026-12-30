@@ -1634,10 +1634,12 @@ After saving an import, choose **Run a scan now for all clients** on the
 confirmation page. If you split a file across clients, you can refresh
 that page or repeat the same save in another tab to return to the same
 confirmation while the session and import link remain valid and the saved
-lists are unchanged. The full inventory is scanned. On the finished job,
-**Findings for imported rows** limits the findings and coverage to rows in
+lists are unchanged. The full inventory is scanned. Return to the job in
+the importing session. If its scan succeeded, is still the latest scan and
+the import confirmation is still valid, **Findings for imported rows**
+limits the findings and coverage to rows in
 that file, including rows saved to multiple clients or without a client.
-The link belongs to the importing session. It expires after an hour and can
+The link expires an hour after saving the import and can
 expire sooner after another scan, changes to those assets, a dashboard
 restart or many imports. Open **View latest findings** for the wider list.
 

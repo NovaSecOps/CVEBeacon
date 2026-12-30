@@ -13,6 +13,7 @@ from .applicability import identity_text, known_version
 from .config import load_config
 from .dashboard import _cvss_severity, _text, requires
 from .errors import ConfigurationError, StateError
+from .inventory import MAX_CONTRACT_TEXT
 from .locking import OperationLock
 from .models import Asset
 from .finding_decisions import REASONS, UNAVAILABLE, asset_key, decision_identity, end_reason, inactive
@@ -201,7 +202,7 @@ def register(app, config, users, store, snapshot, clock):
         form = request.form if writing else request.args
         if any(len(form.getlist(key)) != 1 for key in form):
             abort(400)
-        key = _text(form, "asset", required=True), _text(form, "advisory", required=True)
+        key = _text(form, "asset", required=True, limit=MAX_CONTRACT_TEXT), _text(form, "advisory", required=True)
         back = _text(form, "back", limit=16384) or url_for("findings")
         if back != url_for("findings") and not back.startswith(url_for("findings") + "?"):
             abort(400)

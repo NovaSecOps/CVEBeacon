@@ -1346,11 +1346,18 @@ class StateStore:
         # The run records known aliases even if the latest source omits one.
         exact = " AND identifier=?" if identifier else ""
         membership = (*args, identifier.upper()) if identifier else args
-        keys = {(r[0], r[1]): r[2] for r in db.execute(f"""
-            SELECT DISTINCT asset_id, advisory_id, applicability FROM scan_asset_clients
-            JOIN scan_findings USING (run_id, asset_id) WHERE run_id=?{scope}{exact}""", membership)}
+        keys = {}
+        # A missing ownership record must not look like a known blank client.
+        selected = " AND (client_key=? OR client_key IS NULL)" if client and identifier else scope
+        for asset, advisory, status, owner in db.execute(f"""
+                SELECT DISTINCT asset_id, advisory_id, applicability, client_key FROM scan_findings
+                LEFT JOIN scan_asset_clients USING (run_id, asset_id) WHERE run_id=?{selected}{exact}""", membership):
+            if owner is None:
+                data["findings_incomplete"] = True
+            else:
+                keys[asset, advisory] = status
         results, later = [], {}
-        for row in data["findings"]:
+        for row in () if pinned else data["findings"]:
             asset, advisory = row["key"]
             key = asset, advisory.strip().upper()
             finding = row["finding"]
@@ -1365,9 +1372,26 @@ class StateStore:
                 later[key] = row
         if keys:
             # A partial scan may have changed the evidence, even on a tied clock.
-            for asset, advisory, stamp, encoded, payload in db.execute(f"""
+            if identifier:
+                # Look up only the selected evidence. Some package keys preserve
+                # their original case while membership uses upper-case aliases.
+                details = db.execute(f"""
+                    SELECT d.asset_id, d.advisory_id, d.last_seen, {_SUMMARY_PAYLOAD}
+                    FROM json_each(?) k CROSS JOIN scan_finding_details d
+                    WHERE d.run_id=? AND d.asset_id=json_extract(k.value,'$[0]')
+                    AND d.advisory_id=coalesce(
+                        (SELECT advisory_id FROM scan_finding_details
+                         WHERE run_id=? AND asset_id=json_extract(k.value,'$[0]')
+                         AND advisory_id=json_extract(k.value,'$[1]')),
+                        (SELECT advisory_id FROM scan_finding_details
+                         WHERE run_id=? AND asset_id=json_extract(k.value,'$[0]')
+                         AND upper(trim(advisory_id))=json_extract(k.value,'$[1]')))""",
+                    (json.dumps(list(keys)), scan["run_id"], scan["run_id"], scan["run_id"]))
+            else:
+                details = db.execute(f"""
                     SELECT asset_id, advisory_id, last_seen, {_SUMMARY_PAYLOAD} FROM scan_asset_clients
-                    JOIN scan_finding_details USING (run_id, asset_id) WHERE run_id=?{scope}""", args):
+                    JOIN scan_finding_details USING (run_id, asset_id) WHERE run_id=?{scope}""", args)
+            for asset, advisory, stamp, encoded, payload in details:
                 key = asset, advisory.strip().upper()
                 if key not in keys:
                     continue
@@ -1383,7 +1407,8 @@ class StateStore:
                     # The same assessment. Show its latest date, evidence and decision.
                     item = current
                 else:
-                    item = dict(key=(asset, advisory), current_inventory=False, superseded=True,
+                    item = dict(key=(asset, advisory), current_inventory=False,
+                                superseded=not pinned or data["latest"]["run_id"] != scan["run_id"],
                                 last_seen=stamp, finding=finding, scan_run=scan["run_id"])
                 item["display_client"] = client or finding["asset"].get("client", "")
                 results.append(item)

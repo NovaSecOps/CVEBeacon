@@ -293,6 +293,8 @@ def test_partial_evidence_does_not_replace_the_successful_observation(scanned):
     page = browser.get(alert_action(browser))
     assert page.status_code == 200 and "Saved observation" in page.text and "Partial evidence" not in page.text
     assert "Check latest finding" in page.text
+    assert "A newer scan is incomplete" in browser.get(f"/watch/cve/{CVE}").text
+    assert "A newer scan is incomplete" in browser.get("/watch/events").text
 
 
 def test_alert_opens_advisory_matched_through_a_saved_alias(scanned):
@@ -307,6 +309,53 @@ def test_alert_opens_advisory_matched_through_a_saved_alias(scanned):
     assert "previously recorded alias" in page.text
 
 
+def test_missing_client_record_is_not_a_blank_client(tmp_path):
+    config, _, _, _, browser = seeded(tmp_path)
+    login(browser, "ops")
+    scan(config, Asset("a", "Acme", "Mail", "1", client="North"))
+    original = alert_action(browser)
+    with sqlite3.connect(config.database_path) as db:
+        db.execute("DELETE FROM scan_asset_clients WHERE asset_id='a'")
+    assert "Totals are incomplete" in browser.get(original).text
+    path = f"/watch/cve/{CVE}/statement"
+    response = browser.post(path, data={"csrf": csrf(browser, path), "template": "builtin"})
+    assert response.status_code == 409 and "Content-Disposition" not in response.headers
+    for route in ("/watch/events", f"/watch/cve/{CVE}"):
+        page = browser.get(route)
+        assert page.status_code == 200 and "could not verify client ownership" in page.text
+        assert "Review scanned assets" not in page.text and "No client matched" not in page.text
+
+
+def test_exact_saved_details_do_not_scan_unrelated_advisories(scanned):
+    config, _, browser = scanned
+    asset = Asset("a", "Acme", "Original", "1", client="North")
+    scan(config, asset)
+    store = StateStore(config.database_path)
+    store.record_scan([QueryResult(asset, (), ())], inventory_incomplete=True)
+    with store.transaction() as db:
+        run, stamp = db.execute("SELECT run_id,completed_at FROM runs WHERE status='completed' ORDER BY rowid DESC").fetchone()
+        db.executemany("INSERT INTO scan_finding_details VALUES (?,?,?,?,?,?)",
+                       ((run, "a", f"other-{i}", stamp, stamp, "{}") for i in range(3000)))
+    with store.reading() as db:
+        data = store.dashboard_snapshot(db=db)
+        data["cvedb_on"] = False
+        work = []
+        db.set_progress_handler(lambda: work.append(1) or 0, 1000)
+        rows = store.client_scan_findings(db, data, "", identifier=CVE, pinned=True)
+        assert len(rows) == 1 and rows[0]["key"] == ("a", CVE)
+        assert len(work) < 10
+
+
+def test_saved_evidence_survives_unreadable_current_payload(scanned):
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "Saved software", "1", client="North"))
+    link = alert_action(browser)
+    with sqlite3.connect(config.database_path) as db:
+        db.execute("UPDATE current_findings SET payload_json='{'")
+    page = browser.get(link)
+    assert page.status_code == 200 and "Saved software" in page.text
+
+
 def test_unreadable_inventory_refuses_statement_and_warns_on_cve(tmp_path, monkeypatch):
     from cvebeacon import clients
 
@@ -318,6 +367,9 @@ def test_unreadable_inventory_refuses_statement_and_warns_on_cve(tmp_path, monke
     monkeypatch.setattr(clients, "_connect", lambda path: None)
     response = browser.post(path, data={"csrf": token, "template": "builtin"})
     assert response.status_code == 409 and "scan details" in response.text
+    filtered = browser.get("/watch/events?client=North")
+    assert filtered.status_code == 200 and "Results incomplete" in filtered.text
+    assert "No matching events" not in filtered.text
     assert "Content-Disposition" not in response.headers
     page = browser.get(f"/watch/cve/{CVE}")
     assert "could not be read" in page.text and "No successful inventory scan" not in page.text
@@ -334,6 +386,25 @@ def test_alert_findings_keep_the_successful_scan_after_a_partial_update(scanned)
     link = unescape(re.search(r'<a href="(/findings[^"]+)">Open findings', markup)[1])
     page = browser.get(link)
     assert page.status_code == 200 and "Original" in page.text and "No findings match" not in page.text
+
+
+def test_explorer_client_filters_distinguish_no_scan_from_no_matches(tmp_path):
+    config, _, _, _, browser = seeded(tmp_path)
+    login(browser, "reader")
+    store = StateStore(config.database_path)
+    for setup in (None, store.initialize):
+        if setup:
+            setup()
+        for selection in ("client=North", "unassigned=yes"):
+            page = browser.get("/watch/cves?" + selection)
+            assert page.status_code == 200 and "No successful inventory scan is available." in page.text
+            assert "No CVEs match" not in page.text and "0 CVEs · Page" not in page.text
+            assert "Results incomplete" not in page.text
+        assert "No successful inventory scan" not in browser.get("/watch/cves").text
+    store.record_scan([QueryResult(Asset("a", "Acme", "Mail", "1", client="North"), (), ())])
+    for selection in ("client=North", "unassigned=yes"):
+        page = browser.get("/watch/cves?" + selection)
+        assert "No CVEs match these filters" in page.text and "No successful inventory scan" not in page.text
 
 
 def test_explorer_does_not_describe_failed_inventory_reads_as_empty(scanned, monkeypatch):

@@ -8,7 +8,7 @@ Released {{DATE}}.
 - **Find software by name.** Assets and Findings show the product, version and system. Search by a saved site hostname or the original ID. History keeps the client and software recorded at the time.
 - **Understand an alert.** See what triggered it, which clients matched in the last successful scan and what to do next. A product named in a CVE record alone does not establish exposure. A rejected CVE points you to earlier reports that may need correction.
 - **Check client progress.** See up to five clients with known exploitation, new advisories or rising counts across all pages. Open a client to keep the comparison dates. Use **First** and **Last** to jump through long technology reports.
-- **Follow an inventory import.** After saving, run a scan for all clients. Use **Findings for imported rows** on the completed job to focus on the rows you added. The link expires after at most an hour.
+- **Follow an inventory import.** After saving, run a scan for all clients. In the same session, use **Findings for imported rows** when that job produced the latest successful scan. The link lasts at most an hour from saving and expires if a newer scan replaces the results.
 - **Follow native updates.** Once 0.7.0 is installed, [`cvebeacon update status`](https://github.com/NovaSecOps/CVEBeacon/blob/main/docs/UPGRADING.md#follow-an-update-while-the-dashboard-is-offline) shows the last recorded step even while the dashboard is offline. Check the service log for the outcome.
 
 ## Upgrading from 0.6.x

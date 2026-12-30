@@ -31,7 +31,7 @@ from .clients import scanned_client_keys
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
-from .inventory import has_control_characters, load_inventory, validate_records
+from .inventory import MAX_CONTRACT_TEXT, has_control_characters, load_inventory, validate_records
 from .managed_inventory import ManagedInventoryCollision, client_key, inventory_files
 from .models import Applicability, Asset, QueryCVE, QueryResult
 from .optional_sources import (
@@ -302,7 +302,7 @@ def _observation_check(data, db, *, bulk):
         asset, advisory = row["key"]
         advisory = advisory.strip().upper()
         observed = (latest and row["last_seen"] == latest["completed_at"] and not row.get("retained")
-                    and not row.get("scan_run") and (advisory in keys.get(asset, ()) if keys is not None else db.execute(
+                    and row.get("scan_run", run) == run and (advisory in keys.get(asset, ()) if keys is not None else db.execute(
                         "SELECT 1 FROM scan_findings WHERE run_id=? AND asset_id=? AND advisory_id=?",
                         (run, asset, advisory)).fetchone()))
         if not observed:
@@ -732,7 +732,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False,
                  parts=SNAPSHOT_PARTS, summarize_findings: bool = False,
                  asset_id: str | None = None, now: datetime | None = None, db=None, prior=None,
-                 reuse_summaries=False):
+                 reuse_summaries=False, pinned=None):
         vulncheck_on = config.vulncheck_active()
         cvedb_on = config.cvedb_active()
         now = now or datetime.now(timezone.utc)
@@ -756,7 +756,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             include_cvedb_only=cvedb_on,
             include_vulncheck=vulncheck_on,
             include_coverage_weeks=home,
-            parts=parts,
+            parts=parts - {"findings"} if pinned else parts,
             review_keys=prior or (),
             summarize_findings=summarize_findings,
             summary_cache=cache,
@@ -765,6 +765,22 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             now=now,
             db=db,
         )
+        if pinned:
+            if not data["successful"] or data["successful"]["run_id"] != pinned["scan_run"]:
+                abort(410)
+            # The current alert baseline can retain newer enrichment from a
+            # different observation. Use the saved answer throughout this view.
+            data["cvedb_on"] = cvedb_on
+            data["findings"] = store.client_scan_findings(
+                db, data, pinned["scan_client"], identifier=pinned["exact_cve"], pinned=True)
+            for row in data["findings"]:
+                if prior and row["key"] in prior:
+                    saved = next(store.finding_payloads(db, [row]))
+                    if saved is not None:
+                        row["stored"] = saved
+                    else:
+                        row["finding"]["invalid_details"] = True
+                        data["findings_incomplete"] = True
         data["health"] = filter_health(
             data["health"], vulncheck=vulncheck_on, cvedb=cvedb_on
         )
@@ -869,7 +885,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     owner = (asset.get("client") or "").strip()
                     if current or (live and live.client != owner and matches_target(live, asset, check_owner=False)):
                         owner = live.client
-            if version_missing and finding["applicability"] == "affected":
+            if not pinned and version_missing and finding["applicability"] == "affected":
                 finding["applicability"] = "needs_review"
                 finding["reason"] = VERSION_UNKNOWN_REASON
             if not home or (prior and row["key"] in prior):
@@ -879,7 +895,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 if not summarize_findings:
                     row["stored"] = finding
                     row["finding"] = filter_payload(finding, vulncheck=vulncheck_on, cvedb=cvedb_on)
-                row["display_client"] = owner
+                if not pinned:
+                    row["display_client"] = owner
             elif current:
                 status = finding["applicability"]
                 if status in data["observations"]:
@@ -1112,7 +1129,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         ]
         if vulncheck_on:
             filter_keys.append("vulncheck")
-        filters = {key: _text(request.args, key) for key in filter_keys}
+        filters = {key: _text(request.args, key, limit=MAX_CONTRACT_TEXT if key == "exact_asset" else 256)
+                   for key in filter_keys}
         if filters["work"] not in {"", "open", "dismissed", "ended"}:
             abort(400)
         if filters["observation"] and filters["observation"] not in _OBSERVATIONS:
@@ -1121,7 +1139,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             abort(400)
         successful = filters["successful"] or filters["scan_client"]
         scan_run = _text(request.args, "scan_run", limit=64)
-        if scan_run and not successful:
+        if scan_run and not (successful or filters["import_job"]):
             abort(400)
         filters["scan_run"] = scan_run
         if successful and filters["current"]:
@@ -1129,6 +1147,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         import_job = filters["import_job"]
         if import_job and (filters["current"] or successful or not re.fullmatch(r"[1-9][0-9]{0,18}", import_job)):
             abort(400)
+        if import_job and not scan_run:
+            abort(410)
         review_key = None
         if anchor := filters["review_event"]:
             if not re.fullmatch(r"[1-9][0-9]{0,18}", anchor) or int(anchor) > 2**63 - 1:
@@ -1230,7 +1250,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         with store.reading() as db:
             prior = decisions.latest(users)
             data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db, prior=prior,
-                            asset_id=web_asset or None, reuse_summaries=not web_asset)
+                            asset_id=web_asset or None, reuse_summaries=not (web_asset or scan_run),
+                            pinned=filters if scan_run else None)
             if web_asset:
                 from .tech_report import _read_findings
 
@@ -1253,22 +1274,20 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 filters["work"] = ""
             dismissed = decisions.assess(config, data, prior, now, data["inventory"], db)
             source = data["findings"]
-            if scan_run and (not data["successful"] or data["successful"]["run_id"] != scan_run):
-                abort(410)
             if filters["scan_client"]:
                 from .clients import scan_client_name
 
                 if data["successful"]:
                     name = scan_client_name(db, data["successful"]["run_id"], filters["scan_client"])
                     filters["scan_client"] = name or filters["scan_client"]
-            if successful:
-                source = store.client_scan_findings(db, data, filters["scan_client"],
-                                                    identifier=filters["exact_cve"], pinned=bool(scan_run))
+            if successful and not scan_run:
+                source = store.client_scan_findings(db, data, filters["scan_client"], identifier=filters["exact_cve"])
             imported = None
             if import_job:
                 from .dashboard_imports import fingerprint
                 run = data["latest"]
-                saved = run and app.extensions["import_results"].rows(g.sid, int(import_job), run["run_id"])
+                saved = (run and run["run_id"] == scan_run and run["status"] == "completed"
+                         and app.extensions["import_results"].rows(g.sid, int(import_job), scan_run))
                 if not saved:
                     abort(410)
                 imported = set()
@@ -1342,7 +1361,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     values[key] = value
                 else:
                     values.pop(key, None)
-            if not (values.get("scan_client") or values.get("successful")):
+            if not (values.get("scan_client") or values.get("successful") or values.get("import_job")):
                 values.pop("scan_run", None)
             return url_for("findings", **values)
 
@@ -1402,6 +1421,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if view == "coverage":
             filter_keys = ["client", "scan_client", "import_job", "review_event", "exact_asset", *([] if advisory_query else ["q"]), *asset_keys]
             filter_labels["scan_client"] = "Client"
+            if filters["successful"] == "unassigned":
+                filter_chips.append({"label": "Client: No client", "url": findings_url(view="coverage", successful="")})
             if scope in {"coverage_unknown", "needs_review"}:
                 filter_chips.append({"label": "Coverage: Unknown" if scope == "coverage_unknown" else "Coverage: Needs review",
                                      "url": findings_url(view="coverage", coverage="all")})
@@ -1499,7 +1520,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     def history():
         if config.effective_inventory is None:
             return inventory_required("Finding history")
-        asset_id, cve_id = _text(request.args, "asset"), _text(request.args, "cve")
+        asset_id, cve_id = _text(request.args, "asset", limit=MAX_CONTRACT_TEXT), _text(request.args, "cve")
         cursor = _text(request.args, "before")
         if cursor and (not cursor.isascii() or not cursor.isdigit() or not 1 <= int(cursor) <= 2**63 - 1):
             abort(400)
@@ -1574,7 +1595,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     def asset():
         if config.effective_inventory is None:
             return inventory_required("Inventory asset")
-        identifier = _text(request.args, "asset_id", required=True)
+        identifier = _text(request.args, "asset_id", required=True, limit=MAX_CONTRACT_TEXT)
         now = datetime.now(timezone.utc)
         prior = decisions.latest(users, asset=identifier)
         with store.reading() as db:

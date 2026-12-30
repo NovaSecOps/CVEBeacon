@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import heapq
 import html
+import json
 import re
 import sqlite3
 from collections import defaultdict
@@ -428,6 +429,17 @@ def affected_clients(
     return _read(path, read, {})
 
 
+def missing_owners(db, run_id, identifiers, source):
+    """Distinguish a missing ownership record from an explicitly unassigned asset."""
+    return {row[0] for row in db.execute(
+        f"SELECT DISTINCT f.identifier FROM {source.table} f "
+        "WHERE f.run_id=? AND f.identifier IN (SELECT value FROM json_each(?)) "
+        "AND f.applicability IN ('affected','needs_review') AND NOT EXISTS ("
+        "SELECT 1 FROM scan_asset_clients c WHERE c.run_id=f.run_id AND c.asset_id=f.asset_id)",
+        (*source.parameters, run_id, json.dumps(list(identifiers))),
+    )}
+
+
 def affected_clients_and_unassigned(
     path: str | Path, cve_ids: Iterable[str], *, include_cvedb_only: bool = True, filter_status=None
 ) -> tuple[dict[str, ClientImpacts], dict[str, UnassignedAssetImpacts]]:
@@ -441,6 +453,8 @@ def affected_clients_and_unassigned(
         if scan is None:
             return {}, {}
         source = _scan_source(db, include_cvedb_only, filter_status)
+        if filter_status is not None and missing_owners(db, scan.run_id, requested, source):
+            filter_status["incomplete"] = True
         return (
             _affected_from_run(db, scan.run_id, requested, source=source),
             _unassigned_from_run(db, scan.run_id, requested, source=source),
@@ -751,7 +765,7 @@ def scan_client_name(db: sqlite3.Connection, run_id: str, name: str) -> str | No
     ).fetchone()[0]
 
 
-def client_name(path: str | Path, name: str) -> str | None:
+def client_name(path: str | Path, name: str, *, status=None) -> str | None:
     """Resolve a selected client by exact indexed membership, beyond the choices."""
     if not name.strip():
         return None
@@ -760,7 +774,7 @@ def client_name(path: str | Path, name: str) -> str | None:
         scan = _latest_successful_scan(db)
         return scan_client_name(db, scan.run_id, name) if scan else None
 
-    return _read(path, read, None)
+    return _read(path, read, None, status=status)
 
 
 def client_cve_filter(
@@ -805,7 +819,7 @@ def explorer_cve_filter(
     def read(db: sqlite3.Connection):
         scan = _latest_successful_scan(db)
         if scan is None:
-            return (), False
+            return None
         selected: set[str] = set()
         if wanted:
             identifiers, overflow = _client_cves_from_run(
@@ -823,10 +837,10 @@ def explorer_cve_filter(
             return (), True
         return tuple(sorted(selected)), False
 
-    result = _read(path, read, None)
+    result = _read(path, read, None, status=filter_status)
     if result is None:
         if filter_status is not None:
-            filter_status["incomplete"] = True
+            filter_status["incomplete" if filter_status.get("unreadable") else "no_scan"] = True
         return (), False
     return result
 
@@ -933,6 +947,15 @@ def unassigned_impacts_for(
     )
 
 
+def newer_scan_attempt(db, scan):
+    """Report a newer attempt even if it did not produce an inventory snapshot."""
+    return db.execute("""
+        SELECT status, stamp FROM (
+            SELECT status, coalesce(completed_at,started_at) AS stamp FROM scan_attempts
+            UNION ALL SELECT status, completed_at FROM runs
+        ) WHERE stamp > ? ORDER BY stamp DESC LIMIT 1""", (scan.completed_at if scan else "",)).fetchone()
+
+
 def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(), unassigned=False,
              client_offset: int = 0, include_cvedb_only: bool = True, filter_status=None):
     """Keep the scan time, newer attempt and all lists on one snapshot."""
@@ -940,18 +963,14 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
 
     def read(db):
         scan = _latest_successful_scan(db)
-        attempt = db.execute("""
-            SELECT status, stamp FROM (
-                SELECT status, coalesce(completed_at,started_at) AS stamp FROM scan_attempts
-                UNION ALL SELECT status, completed_at FROM runs
-            ) WHERE stamp > ? ORDER BY stamp DESC LIMIT 1""", (scan.completed_at if scan else "",)).fetchone()
+        attempt = newer_scan_attempt(db, scan)
         if scan is None:
             return scan, attempt, (), (), ()
         source = _scan_source(db, include_cvedb_only, filter_status)
         impacts = _affected_from_run(db, scan.run_id, {identifier: identifier},
                                      offset=client_offset, source=source).get(identifier, ())
         rows = db.execute(
-            "SELECT sf.asset_id,sf.advisory_id,sf.applicability,coalesce(sac.client,'') AS client "
+            "SELECT sf.asset_id,sf.advisory_id,sf.applicability,sac.client AS client "
             f"FROM {source.table} sf LEFT JOIN scan_asset_clients sac "
             "ON sac.run_id=sf.run_id AND sac.asset_id=sf.asset_id "
             "WHERE sf.run_id=? AND sf.identifier=? ORDER BY sf.asset_id LIMIT ?",
@@ -959,11 +978,11 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
         ).fetchall()
         # Select the clients here. The list above can end before their first asset.
         matching = db.execute(
-            "SELECT sf.asset_id,sf.applicability,coalesce(sac.client,'') AS client,COUNT(*) OVER () AS total "
+            "SELECT sf.asset_id,sf.applicability,sac.client AS client,COUNT(*) OVER () AS total "
             f"FROM {source.table} sf LEFT JOIN scan_asset_clients sac "
             "ON sac.run_id=sf.run_id AND sac.asset_id=sf.asset_id "
             "WHERE sf.run_id=? AND sf.identifier=? AND sf.applicability IN ('affected','needs_review') "
-            + ("AND trim(coalesce(sac.client_key,'')) IN (" + ",".join("?" for _ in keys) + ") " if keys else "")
+            + ("AND trim(sac.client_key) IN (" + ",".join("?" for _ in keys) + ") " if keys else "")
             + "ORDER BY sf.asset_id LIMIT 20", (*source.parameters, scan.run_id, identifier, *keys),
         ).fetchall()
         return scan, attempt, impacts, tuple(map(dict, rows)), tuple(map(dict, matching))

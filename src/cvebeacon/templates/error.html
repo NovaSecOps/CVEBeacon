@@ -7,7 +7,7 @@
 {% call callout('warning', 'Contact entry not saved') %}<p>{{ call_error }}</p><a href="{{ url_for('findings') }}">Reload Findings</a>{% endcall %}
 {% elif restore_blocked %}
 <p>Changes are paused until the restore finishes.</p>
-{% elif code == 410 and request.endpoint == 'findings' and request.args.scan_run %}
+{% elif code == 410 and request.endpoint == 'findings' and request.args.scan_run and not request.args.import_job %}
 {% call callout('info', 'This scan is no longer available') %}<p>A newer scan may have replaced these findings. Return to the alert or job to check the latest results, or <a href="{{ url_for('findings') }}">open all findings</a>.</p>{% endcall %}
 {% elif code == 410 and request.endpoint == 'findings' %}
 {% call callout('info', 'Imported results are no longer available') %}<p>The import link expired or the inventory or scan changed. <a href="{{ url_for('findings') }}">Open all findings</a>.</p>{% endcall %}

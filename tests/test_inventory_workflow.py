@@ -99,6 +99,9 @@ def test_imported_results_keep_only_the_saved_rows_for_this_session_and_scan(imp
     label = "Findings for imported rows"
     link = result_link(browser.get(path).text, label)
     assert "asset-0" not in link and "older-device-42" not in link
+    run = store.get(1).scan_run_id
+    assert parse_qs(urlsplit(link).query)["scan_run"] == [run]
+    assert browser.get(link.replace(run, "different")).status_code == 410
     page = browser.get(link).text
     assert "asset-0" in page and "asset-1" in page and "older-device-42" not in page
     assert 'name="import_job"' in page and "Imported rows" in page
@@ -145,6 +148,38 @@ def test_superseded_job_client_link_never_opens_a_different_scan(import_scans):
     assert response.status_code == 410 and "A newer scan" in response.text
 
 
+def test_import_job_number_cannot_bind_to_another_run_before_first_view(import_scans, monkeypatch):
+    from dataclasses import replace
+
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    finish_scan(config, store, path)
+    original = store.get(1)
+    other = replace(original, created_at="2025-12-01T10:00:00+00:00")
+    assert original.scan_run_id != other.scan_run_id
+    monkeypatch.setattr(store, "get", lambda job_id: other)
+    asset, = load_inventory(config.effective_inventory)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())], run_id=other.scan_run_id)
+    page = browser.get(path)
+    assert page.status_code == 200 and "Findings for imported rows" not in page.text
+    assert browser.get("/findings?import_job=1").status_code == 410
+
+
+@pytest.mark.parametrize("name", [NAME, ""])
+def test_changed_single_import_cannot_confirm_or_offer_a_scan(import_scans, name):
+    _, browser, _, _ = import_scans
+    if name:
+        add(browser, name)
+    saved = general_submit(browser, general_upload(browser, rows(name).encode()))
+    assert "Inventory saved." in browser.get(saved.location).text
+    changed = rows(name).replace("Widget", "Changed").encode()
+    assert general_submit(browser, general_upload(browser, changed), mode="replace").status_code == 303
+    page = browser.get(saved.location).text
+    assert "Import confirmation expired or changed" in page
+    assert "Inventory saved." not in page and 'id="scan-inventory"' not in page
+
+
 def test_import_links_follow_continuing_sessions_only(import_scans):
     from cvebeacon.dashboard import create_app
 
@@ -169,6 +204,8 @@ def test_imported_results_reject_changed_assets_and_incomplete_scans(import_scan
     finish_scan(config, store, path, failed=True)
     label = "Findings for imported rows"
     assert label not in browser.get(path).text
+    failed_run = store.get(1).scan_run_id
+    assert browser.get(f"/findings?import_job=1&scan_run={failed_run}").status_code == 410
     path = start_scan(browser, form)
     finish_scan(config, store, path)
     link = result_link(browser.get(path).text, label)
@@ -261,16 +298,15 @@ def test_import_receipts_expire_and_evict_whole_saves(monkeypatch):
     cache = dashboard_imports.ImportResults()
     token = cache.save("session", "key", "revision", [Asset("first"), Asset("second")])
     assert cache.receipt("session", "key", "stale", token) is None
-    cache.attach("other", token, 1)
-    assert cache.rows("other", 1, "run", bind=True) is None
-    cache.attach("session", token, 2)
-    assert not cache.rows("session", 2, "run")
-    assert len(cache.rows("session", 2, "run", bind=True)) == 2
-    assert cache.rows("session", 2, "another", bind=True) is None
+    cache.attach("other", token, 1, "run")
+    assert cache.rows("other", 1, "run") is None
+    cache.attach("session", token, 2, "run")
+    assert cache.rows("session", 2, "another") is None
+    assert len(cache.rows("session", 2, "run")) == 2
     latest = cache.save("session", "new", "revision", [Asset("third")])
     assert cache.rows("session", 2, "run") is None
-    cache.attach("session", latest, 3)
-    assert cache.rows("session", 3, "run", bind=True)
+    cache.attach("session", latest, 3, "run")
+    assert cache.rows("session", 3, "run")
     monkeypatch.setattr(dashboard_imports, "monotonic", lambda: 3700)
     assert cache.receipt("session", "new", "revision", latest) is None
     assert cache.rows("session", 3, "run") is None

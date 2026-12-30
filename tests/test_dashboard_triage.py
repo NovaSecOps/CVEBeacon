@@ -134,6 +134,8 @@ def test_client_priorities_use_the_whole_successful_scan_and_keep_scope(deployme
     assert "Version matches" in page and "CVE-2026-8080" not in page
     assert "CVE-2026-9999" in client.get(detail).text and len(reads) == 1
     StateStore(config.database_path).record_scan([QueryResult(asset, (record(asset, 1234),), ())])
+    stale = client.get(link)
+    assert stale.status_code == 410 and "A newer scan" in stale.text
     refreshed = client.get(detail).text
     assert "CVE-2026-1234" in refreshed and "CVE-2026-9999" not in refreshed
     assert len(reads) == 2 and reads[0][1] != reads[1][1]

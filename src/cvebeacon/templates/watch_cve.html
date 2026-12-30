@@ -25,6 +25,7 @@
 </div>
 </details>
 {% call card('What to do', id='next') %}
+{% if inventory_scan %}<p class="help">Last successful scan · {{ stamp(inventory_scan.completed_at) }}.{% if scan_stale %} Check the scan date and verify installed versions before acting.{% endif %}{% if scan_attempt and scan_attempt.status in ('running', 'failed') %} A newer scan is {{ 'still running' if scan_attempt.status == 'running' else 'incomplete' }}.{% endif %}</p>{% endif %}
 {% if ticket_filters.client or ticket_filters.unassigned %}<p>Selected clients only: {{ ((ticket_filters.client or ())|list + (['assets without a client'] if ticket_filters.unassigned else [])) | join(', ') }}. Clients outside this selection may also be affected.</p>{% endif %}
 {% if view.status != 'rejected' and (view.cisa_required_action or view.cisa_kev_due) %}<p>{% if view.cisa_required_action %}CISA required action: {{ view.cisa_required_action }}{% endif %}{% if view.cisa_kev_due %} CISA due date: {{ view.cisa_kev_due }}{% endif %}</p>{% endif %}
 {{ task_list(steps) }}
@@ -78,6 +79,7 @@
 </div>
 {% endif %}
 <p class="help">“Needs review” means a person still has to decide whether this CVE applies. It is not a clean result.</p>
+{% elif match and match.ownership_unknown %}<p>Client ownership could not be verified.</p>
 {% elif inventory_scan %}
 <p>No client matched in the last successful scan. Exposure is still possible.</p>
 {% elif scan_unreadable %}
@@ -92,7 +94,7 @@
 {% call table_wrap('Stored scan findings for this CVE', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset</th><th role="columnheader" scope="col">Software</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">Advisory</th><th role="columnheader" scope="col">{{ term('Applicability', 'whether the flaw applies to this asset') }}</th></tr></thead>
 <tbody role="rowgroup">
-{% for item in scan_findings %}<tr role="row"><td role="cell" data-label="Asset">{{ item.asset_id }}</td><td role="cell" data-label="Software">{{ software(finding_software[item.asset_id]) if item.asset_id in finding_software else 'Not recorded' }}</td><td role="cell" data-label="Client">{{ item.client if item.client | trim else 'No client' }}</td><td role="cell" data-label="Advisory">{{ item.advisory_id }}</td><td role="cell" data-label="Applicability">{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="5">{{ 'The inventory scan could not be read.' if scan_unreadable else 'No findings for this CVE in the last successful scan.' if inventory_scan else 'No successful inventory scan is available.' }}</td></tr>{% endfor %}
+{% for item in scan_findings %}<tr role="row"><td role="cell" data-label="Asset">{{ item.asset_id }}</td><td role="cell" data-label="Software">{{ software(finding_software[item.asset_id]) if item.asset_id in finding_software else 'Not recorded' }}</td><td role="cell" data-label="Client">{{ 'Ownership unknown' if item.client is none else item.client | trim or 'No client' }}</td><td role="cell" data-label="Advisory">{{ item.advisory_id }}</td><td role="cell" data-label="Applicability">{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="5">{{ 'The inventory scan could not be read.' if scan_unreadable else 'No findings for this CVE in the last successful scan.' if inventory_scan else 'No successful inventory scan is available.' }}</td></tr>{% endfor %}
 </tbody>
 {% endcall %}
 <p class="help">“Needs review” and “Coverage unknown” are not the same as “not affected”. When a finding is missing, the scan has no stored result for that asset, so treat coverage as unknown.</p>
@@ -123,7 +125,8 @@
 {% else %}All clients and assets without a client
 {% endif %}{% if ticket_filters.client or ticket_filters.unassigned %}Clients outside this selection may also be affected.
 {% endif %}{% if inventory_scan %}Last successful scan · {{ stamp(inventory_scan.completed_at) }}
-{% for item in ticket_assets %}{{ item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
+{% if match and match.ownership_unknown %}Client ownership could not be verified. Run a complete scan before reporting.
+{% endif %}{% for item in ticket_assets %}{{ 'Ownership unknown' if item.client is none else item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
 {% else %}No matching assets. Exposure is still possible.
 {% endfor %}{% if ticket_assets and ticket_assets[0].total > 20 %}and {{ ticket_assets[0].total - 20 }} more
 {% endif %}{% elif scan_unreadable %}The inventory scan could not be read. Exposure is unknown.

@@ -312,7 +312,7 @@ def _scan_since(config: AppConfig, job):
                 if later and completed <= datetime.fromisoformat(job.ended_at):
                     return None
                 imported = (not later and job.operation == "scan" and scan["status"] == "completed"
-                            and current_app.extensions["import_results"].rows(g.sid, job.id, scan["run_id"], bind=True))
+                            and current_app.extensions["import_results"].rows(g.sid, job.id, scan["run_id"]))
                 return dict(scan, later=later, imported=bool(imported))
     except (AttributeError, TypeError, ValueError):
         return None
@@ -713,7 +713,7 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
         client = _scan_client(request.form) if operation == "scan" else None
         receipts = request.form.getlist("import_receipt")
         if operation == "scan" and len(receipts) == 1 and len(receipts[0]) == 32:
-            current_app.extensions["import_results"].attach(g.sid, receipts[0], job.id)
+            current_app.extensions["import_results"].attach(g.sid, receipts[0], job.id, job.scan_run_id)
         return redirect(url_for("operations.job_detail", job_id=job.id, client=client), code=303)
 
     @blueprint.post("/retry")
