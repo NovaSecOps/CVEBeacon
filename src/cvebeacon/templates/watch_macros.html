@@ -36,6 +36,7 @@
 {%- endmacro %}
 
 {% macro scan_notice(scan, attempt) -%}
+{% if scan.coverage_warning %}{{ scan.coverage_warning }} {% endif %}
 {% if attempt and attempt.run_id == scan.run_id %}
   {% if attempt.status == 'failed' %}The scan completed, but a later step failed. Check delivery status and the scan log.{% endif %}
 {% elif attempt and attempt.status in ('running', 'failed') %}

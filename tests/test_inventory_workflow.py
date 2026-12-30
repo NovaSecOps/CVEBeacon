@@ -208,6 +208,20 @@ def test_job_skips_imported_results_when_the_scan_saw_different_rows(import_scan
     assert "Findings for imported rows" not in page.text
 
 
+def test_import_link_expires_on_a_later_save_even_if_the_clock_moves_back(import_scans, monkeypatch):
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    finish_scan(config, store, path)
+    label = "Findings for imported rows"
+    link = result_link(browser.get(path).text, label)
+    assert browser.get(link).status_code == 200
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-02-01T09:59:00+00:00")
+    asset, = load_inventory(config.effective_inventory)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())], inventory_incomplete=True)
+    assert browser.get(link).status_code == 410 and label not in browser.get(path).text
+
+
 def test_imported_results_reject_changed_assets_and_incomplete_scans(import_scans):
     config, browser, _, store = import_scans
     saved = general_submit(browser, general_upload(browser, rows("").encode()))

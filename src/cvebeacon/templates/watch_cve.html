@@ -9,7 +9,7 @@
 {% else %}{% set lead = 'One stored security flaw: its scores, the sources that hold it, and its alert and reporting history.' %}{% endif %}
 {% call page_header(cve_id, lead) %}
   {{ link_button('Back to CVE explorer', url_for('watch.explorer'), kind='secondary') }}
-  {% if can_statement %}{{ link_button('Generate statement', url_for('watch.statement', cve_id=cve_id)) }}{% endif %}
+  {% if can_statement %}{{ link_button('Generate statement for all clients' if ticket_filters.client or ticket_filters.unassigned else 'Generate statement', url_for('watch.statement', cve_id=cve_id)) }}{% endif %}
 {% endcall %}
 {% if client_filter_warning %}{% call callout('warning', 'Results incomplete') %}Some reviews may come from a disabled source. Check the scan before using these counts or reporting to clients.{% endcall %}{% endif %}
 {% if banner %}{% call callout('success') %}{{ banner }}{% endcall %}{% endif %}

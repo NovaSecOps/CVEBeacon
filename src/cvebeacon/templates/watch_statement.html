@@ -15,6 +15,7 @@
 <p><a href="{{ url_for('watch.cve', cve_id=cve_id) }}">{{ cve_id }}</a></p>
 <p>{{ value(view.description) }}</p>
 <p>{{ report_mark(mark_entry) }}</p>
+<p>Statement fields cover all clients and unassigned assets, even when the CVE page was filtered.</p>
 <p class="help">A statement uses stored data only. If a source is missing or a sync failed, say so in your message to clients.</p>
 {% endcall %}
 

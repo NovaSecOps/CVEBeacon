@@ -2433,7 +2433,7 @@ Check the names before sharing the text. The rest of the CVE page covers all cli
 Verify current owners and installed versions before reporting, even if
 the scan is recent. Inventory changes since the scan can affect who needs
 to hear from you. Ticket text and statements identify client names as
-saved scan results. A newer unfinished scan or an old scan adds a warning
+saved scan results. A coverage gap, a newer unfinished scan or an old scan adds a warning
 to the ticket and to dashboard statement fields for clients and unassigned
 assets. If a review source cannot be verified, the ticket says so and the
 dashboard asks for a complete scan before generating a statement.

@@ -105,6 +105,14 @@ class ClientSummary:
 class ScanInfo:
     run_id: str
     completed_at: str
+    coverage_unknown_count: int = 0
+
+    @property
+    def coverage_warning(self) -> str:
+        count = self.coverage_unknown_count
+        if not count:
+            return ""
+        return f"Across all clients, {count} asset{'s' if count != 1 else ''} could not be fully checked."
 
 
 def _connect(path: str | Path) -> sqlite3.Connection | None:
@@ -168,12 +176,12 @@ def _fetch(cursor: sqlite3.Cursor, limit: int) -> list[sqlite3.Row]:
 
 def _latest_successful_scan(db: sqlite3.Connection) -> ScanInfo | None:
     row = db.execute(
-        "SELECT run_id,completed_at FROM runs WHERE status='completed' "
+        "SELECT run_id,completed_at,coverage_unknown_count FROM runs WHERE status='completed' "
         "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
     ).fetchone()
     if row is None:
         return None
-    return ScanInfo(str(row["run_id"]), str(row["completed_at"]))
+    return ScanInfo(str(row["run_id"]), str(row["completed_at"]), row["coverage_unknown_count"])
 
 
 def _display_name(names: Iterable[str]) -> str:
@@ -454,8 +462,11 @@ def affected_clients_and_unassigned(
         if scan is None:
             return {}, {}
         source = _scan_source(db, include_cvedb_only, filter_status)
-        if filter_status is not None and missing_owners(db, scan.run_id, requested, source):
-            filter_status["incomplete"] = True
+        if filter_status is not None:
+            if scan.coverage_warning:
+                filter_status["coverage_warning"] = scan.coverage_warning
+            if missing_owners(db, scan.run_id, requested, source):
+                filter_status["incomplete"] = True
         return (
             _affected_from_run(db, scan.run_id, requested, source=source),
             _unassigned_from_run(db, scan.run_id, requested, source=source),

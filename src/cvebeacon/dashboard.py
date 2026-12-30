@@ -771,13 +771,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             db=db,
         )
         if pinned:
-            if not data["successful"] or data["successful"]["run_id"] != pinned["scan_run"]:
+            if pinned["scan_run"] and (not data["successful"] or data["successful"]["run_id"] != pinned["scan_run"]):
                 abort(410)
             # The current alert baseline can retain newer enrichment from a
             # different observation. Use the saved answer throughout this view.
             data["cvedb_on"] = cvedb_on
             data["findings"] = store.client_scan_findings(
-                db, data, pinned["scan_client"], identifier=pinned["exact_cve"], pinned=True)
+                db, data, pinned["scan_client"], identifier=pinned["exact_cve"])
             for row in data["findings"]:
                 if prior and row["key"] in prior:
                     saved = store.saved_review(db, row)
@@ -1119,29 +1119,33 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             setup=gather(config, viewer=Viewer.from_flask(app)),
         )
 
-    def imported_assets(job_id, run_id, data=None):
+    def imported_assets(job_id, run_id, data=None, db=None):
         """Offer the job link only when Findings can verify every imported row."""
         from .dashboard_imports import fingerprint
 
         saved = app.extensions["import_results"].rows(g.sid, job_id, run_id)
         if not saved:
             return set()
-        if data is None:
-            from .clients import _read
+        from .clients import _read
 
-            data = _read(config.database_path, lambda db: snapshot(parts={"assets"}, db=db), None)
-            if data is None:
+        def matching_assets(connection):
+            # A later save invalidates the receipt even if the system clock moved back.
+            latest = connection.execute("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
+            if not latest or latest[0] != run_id:
                 return set()
-        run = data["latest"]
-        if not run or run["run_id"] != run_id or run["status"] != "completed":
-            return set()
-        imported = set()
-        for check in data["assets"]:
-            asset = check["asset"]
-            current = data["inventory"].get(asset["asset_id"])
-            if current and current.to_dict() == asset and fingerprint(asset) in saved:
-                imported.add(asset["asset_id"])
-        return imported if len(imported) == len(saved) else set()
+            current_scan = data if data is not None else snapshot(parts={"assets"}, db=connection)
+            run = current_scan["latest"]
+            if not run or run["run_id"] != run_id or run["status"] != "completed":
+                return set()
+            imported = set()
+            for check in current_scan["assets"]:
+                asset = check["asset"]
+                current = current_scan["inventory"].get(asset["asset_id"])
+                if current and current.to_dict() == asset and fingerprint(asset) in saved:
+                    imported.add(asset["asset_id"])
+            return imported if len(imported) == len(saved) else set()
+
+        return _read(db if db is not None else config.database_path, matching_assets, set())
 
     @app.get("/findings")
     @requires("view")
@@ -1288,7 +1292,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             prior = decisions.latest(users)
             data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db, prior=prior,
                             asset_id=web_asset or None, reuse_summaries=not (web_asset or scan_run),
-                            pinned=filters if scan_run else None)
+                            pinned=filters if scan_run or successful else None)
             if web_asset:
                 from .tech_report import _read_findings
 
@@ -1311,11 +1315,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 filters["work"] = ""
             dismissed = decisions.assess(config, data, prior, now, data["inventory"], db)
             source = data["findings"]
-            if successful and not scan_run:
-                source = store.client_scan_findings(db, data, filters["scan_client"], identifier=filters["exact_cve"])
             imported = None
             if import_job:
-                imported = imported_assets(int(import_job), scan_run, data)
+                imported = imported_assets(int(import_job), scan_run, data, db)
                 if not imported:
                     abort(410)
                 source = [row for row in source if row["key"][0] in imported]

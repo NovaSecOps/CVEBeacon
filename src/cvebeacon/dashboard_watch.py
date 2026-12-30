@@ -519,13 +519,14 @@ def _report_warning(scan, attempt):
     """Keep the same ownership caveat in actions, tickets and statements."""
     if not scan:
         return ""
+    reasons = []
+    if scan.coverage_warning:
+        reasons.append(scan.coverage_warning)
     if attempt and attempt["run_id"] != scan.run_id and attempt["status"] in {"running", "failed"}:
-        reason = "A newer scan is still running." if attempt["status"] == "running" else "A newer scan is incomplete."
-    elif _old(scan.completed_at, datetime.now(UTC)):
-        reason = "The last successful scan may be out of date."
-    else:
-        return ""
-    return reason + " " + OWNER_CHECK
+        reasons.append("A newer scan is still running." if attempt["status"] == "running" else "A newer scan is incomplete.")
+    if _old(scan.completed_at, datetime.now(UTC)):
+        reasons.append("The last successful scan may be out of date.")
+    return " ".join([*reasons, OWNER_CHECK]) if reasons else ""
 
 
 def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned=False, unreadable=False,
@@ -590,7 +591,7 @@ def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned
                         applicability="affected"), "Review scanned assets")
         if match["affected"] and match["affected"] > match["owner_missing"] and mark is None:
             if report_warning:
-                add("attention", "Check who is affected before reporting", report_warning,
+                add("attention", "Check who is affected before reporting", OWNER_CHECK,
                     url_for("watch.cve", cve_id=identifier, _anchor="clients"), "Review all clients")
             elif clients or unassigned:
                 add("todo", "Review all matching clients before reporting",

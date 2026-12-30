@@ -111,7 +111,7 @@ def test_recovery_keeps_newer_product_epss_and_records_the_scan_answer(tmp_path,
     with store.reading() as db:
         data = store.dashboard_snapshot(db=db)
         data["cvedb_on"] = True
-        pinned = store.client_scan_findings(db, data, "", identifier="CVE-2026-1234", pinned=True)
+        pinned = store.client_scan_findings(db, data, "", identifier="CVE-2026-1234")
         payload, = store.finding_payloads(db, pinned)
         assert payload["vulnerability"]["epss_score"] == .1
     assert not scan(6, .05)[1]

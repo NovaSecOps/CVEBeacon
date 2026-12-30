@@ -342,6 +342,11 @@ def test_partial_evidence_does_not_replace_the_successful_observation(scanned):
     page = browser.get(alert_action(browser))
     assert page.status_code == 200 and "Saved observation" in page.text and "Partial evidence" not in page.text
     assert "Check latest finding" in page.text
+    for selection in ("scan_client=North", "successful=yes"):
+        page = browser.get("/findings?" + selection)
+        assert page.status_code == 200 and "Findings from the last successful scan" in page.text
+        assert "Saved observation" in page.text and "Partial evidence" not in page.text
+        assert "6.1" in page.text and "Check latest finding" in page.text
     assert "A newer scan is incomplete" in browser.get(f"/watch/cve/{CVE}").text
     assert "A newer scan is incomplete" in browser.get("/watch/events").text
 
@@ -409,7 +414,7 @@ def test_exact_saved_details_do_not_scan_unrelated_advisories(scanned):
         data["cvedb_on"] = False
         work = []
         db.set_progress_handler(lambda: work.append(1) or 0, 1000)
-        rows = store.client_scan_findings(db, data, "", identifier=CVE, pinned=True)
+        rows = store.client_scan_findings(db, data, "", identifier=CVE)
         assert len(rows) == 1 and rows[0]["key"] == ("a", CVE)
         assert len(work) < 10
 
@@ -582,6 +587,7 @@ def test_scoped_report_guidance_checks_all_clients_first(tmp_path):
     login(browser, "ops")
     todo = block(browser, "/watch/cve/CVE-2026-0002?client=Globex", "next")
     assert "Review all matching clients" in todo and "#clients" in todo and "#report" not in todo
+    assert "Generate statement for all clients" in browser.get("/watch/cve/CVE-2026-0002?client=Globex").text
 
 
 def test_large_matches_are_bounded_and_say_so(tmp_path, monkeypatch):
@@ -668,6 +674,33 @@ def test_cve_page_scope_follows_the_selected_clients(scanned):
     assert "Confirm 1 asset" in todo and "affected asset<" not in todo and "scan_client=Globex" in todo
     both = block(client, f"/watch/cve/{CVE}?client=Globex&client=Acme", "next")
     assert "Open findings for all clients" in both and "scan_client" not in both
+
+
+@pytest.mark.parametrize("surface", ["action", "ticket", "affected_clients", "unassigned_assets"])
+def test_reporting_preserves_coverage_gaps_in_a_completed_scan(tmp_path, surface):
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    cve = "CVE-2026-0002"
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    gap = Asset("b", "Acme", "Package", "1", client="South")
+    item = Finding(asset, Vulnerability(cve), Applicability.AFFECTED, "high", "Recorded")
+    StateStore(config.database_path).record_scan([
+        QueryResult(asset, (item,), ()), QueryResult(gap, (), (), coverage=Applicability.COVERAGE_UNKNOWN)])
+    path = f"/watch/cve/{cve}"
+    if surface == "action":
+        text = plain(block(browser, path, "next"))
+        assert "tell the affected clients" not in text.casefold() and "Fix or mitigate" in text
+    elif surface == "ticket":
+        text = plain(browser.get(path).text.split("Plain text for a ticket")[1].split("</pre>")[0])
+        assert "North" in text and "South" not in text
+    else:
+        path += "/statement"
+        template = BytesIO(("$" + "{" + surface + "}").encode())
+        statement = browser.post(path, data={"csrf": csrf(browser, path), "template": "upload",
+            "template_file": (template, "clients.md")})
+        assert statement.status_code == 200
+        text = statement.text
+    assert "1 asset could not be fully checked" in text and "Verify current owners" in text
 
 
 def test_recent_scan_still_requires_owner_verification_before_reporting(tmp_path):

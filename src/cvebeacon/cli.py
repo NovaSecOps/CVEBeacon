@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from . import __version__, scheduling
 from .config import AppConfig, ConfigurationError, InventoryConfig, load_config
 from .clients import (
+    OWNER_CHECK,
     affected_clients,
     affected_clients_and_unassigned,
     format_affected_clients,
@@ -781,9 +782,13 @@ def _run_watch(args, config: AppConfig) -> int:
         return 0
     if args.watch_command == "statement":
         # Client impacts and no-client counts come from the same scan run.
+        status = {}
         client_impacts, unassigned = affected_clients_and_unassigned(
-            config.database_path, (args.cve_id,)
+            config.database_path, (args.cve_id,), filter_status=status
         )
+        warning = status.get("coverage_warning", "")
+        if status.get("incomplete") or status.get("unreadable"):
+            warning = "The inventory scan could not be verified."
         print(
             write_statement(
                 store,
@@ -792,6 +797,7 @@ def _run_watch(args, config: AppConfig) -> int:
                 template=args.template,
                 out=args.out,
                 force=args.force,
+                inventory_warning=warning + " " + OWNER_CHECK if warning else "",
                 client_impacts=client_impacts.get(args.cve_id.upper(), ()),
                 unassigned_impacts=unassigned_impacts_for(unassigned, args.cve_id),
             )

@@ -1333,11 +1333,8 @@ class StateStore:
                 ]
             return snapshot
 
-    def client_scan_findings(self, db, data, client, *, identifier="", pinned=False):
-        """Select the successful scan's observations, even after a later partial write."""
-        def identity(item):
-            return binding(Asset(**item["asset"]), item["vulnerability"])
-
+    def client_scan_findings(self, db, data, client, *, identifier=""):
+        """Read only the successful scan's saved evidence, never the mutable alert baseline."""
         scan = data["successful"]
         if not scan:
             return []
@@ -1356,20 +1353,7 @@ class StateStore:
                 data["findings_incomplete"] = True
             else:
                 keys[asset, advisory] = status
-        results, later = [], {}
-        for row in () if pinned else data["findings"]:
-            asset, advisory = row["key"]
-            key = asset, advisory.strip().upper()
-            finding = row["finding"]
-            if keys.get(key) != finding["applicability"] or (
-                    client and finding["asset"].get("client", "").casefold() != args[1]):
-                continue
-            if data["latest"]["run_id"] == scan["run_id"] and row["last_seen"] == scan["completed_at"]:
-                row["display_client"] = client or finding["asset"].get("client", "")
-                results.append(row)
-                del keys[key]
-            else:
-                later[key] = row
+        results = []
         if keys:
             # A partial scan may have changed the evidence, even on a tied clock.
             if identifier:
@@ -1402,14 +1386,9 @@ class StateStore:
                 del keys[key]
                 if not data["cvedb_on"] and is_cvedb_only(finding):
                     continue
-                current = later.get(key)
-                if not pinned and current and identity(current["finding"]) == identity(finding):
-                    # The same assessment. Show its latest date, evidence and decision.
-                    item = current
-                else:
-                    item = dict(key=(asset, advisory), current_inventory=False,
-                                superseded=not pinned or data["latest"]["run_id"] != scan["run_id"],
-                                last_seen=stamp, finding=finding, scan_run=scan["run_id"])
+                item = dict(key=(asset, advisory), current_inventory=False,
+                            superseded=data["latest"]["run_id"] != scan["run_id"],
+                            last_seen=stamp, finding=finding, scan_run=scan["run_id"])
                 item["display_client"] = client or finding["asset"].get("client", "")
                 results.append(item)
             if keys:

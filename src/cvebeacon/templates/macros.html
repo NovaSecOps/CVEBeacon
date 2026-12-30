@@ -34,8 +34,8 @@ path = "inventory.csv"</pre>
 {{ count }} asset{{ '' if count == 1 else 's' }} without a conclusive result
 {%- endmacro %}
 
-{% macro review_assets(client) -%}
-<a aria-label="{{ client.name }} · Assets needing review · {{ client.review_assets }}" href="{{ url_for('findings', scan_client=client.name, applicability='needs_review') }}">{{ client.review_assets }}</a>
+{% macro review_assets(client, scan) -%}
+<a aria-label="{{ client.name }} · Assets needing review · {{ client.review_assets }}" href="{{ url_for('findings', scan_client=client.name, scan_run=scan.run_id, applicability='needs_review') }}">{{ client.review_assets }}</a>
 {%- endmacro %}
 
 {% macro status(data) %}
