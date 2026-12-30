@@ -373,7 +373,9 @@ summary](#going-back-to-050) before stopping jobs.
    in step 3. For [0.2.x](#upgrading-from-02x-to-030) check its extra precautions.
 3. Select the saved matching code and companions, image or Windows folder.
    For Python restore service paths, reload changed units and use the saved executable. For Compose
-   restore the old image references and use the [Docker commands](#docker).
+   restore the old image references on every service. In the [Docker checks](#docker),
+   use the saved image tag and expect the version you are returning to in both
+   the command output and dashboard health response.
    For Windows restore the old task action while disabled. Verify the retained
    release as at the [start of this guide](#upgrading-cvebeacon). Restore
    [0.4.0](#going-back-to-040), [0.3.0](#going-back-to-030) or [0.2.x](#going-back-to-02x) data now if applicable.

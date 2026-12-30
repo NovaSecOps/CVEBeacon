@@ -121,8 +121,8 @@ environment directly.
    image push. Queued publish runs
    execute one at a time, and a newer queued run can replace an older waiting
    run, so publish tags one at a time.
-4. Wait for the `verify`, `python-dist`, `windows-exe`, `container-publish` and
-   `release` jobs. If a job fails, do not assume the run left nothing behind:
+4. Wait for the `verify`, `python-dist`, `windows-exe`, `release-signing`,
+   `container-publish` and `release` jobs. If a job fails, do not assume the run left nothing behind:
    the image push happens before draft creation, and a draft can exist with
    only some of its assets. Inspect the registry tags and any existing draft
    before retrying or cleaning up; see [Recovery from a partial run](#recovery-from-a-partial-run).
