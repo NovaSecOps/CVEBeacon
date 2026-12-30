@@ -1488,8 +1488,10 @@ only by Shodan are hidden on both sides.
 **CISA or EU KEV** counts affected advisories on either list. The label
 names the lists used in the comparison. CISA and EU each count if enabled in either scan. VulnCheck
 counts when currently enabled. With no lists, a dash replaces the count.
-Only the latest successful scan keeps full details. Monthly reports use
-saved events for both scans so the next scan cannot change the comparison.
+The latest successful scan keeps full details. After a clock correction,
+CVEBeacon may also keep the scan that 0.6.0 would select by time. Monthly
+reports use saved events for both scans so the next scan cannot change
+the comparison.
 After a search returns no results, a lower score or a removed KEV listing
 is not saved as a change, so the month can show the earlier value.
 Other views use events when earlier details are missing. The last matching

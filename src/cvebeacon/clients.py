@@ -234,8 +234,10 @@ def latest_recorded_scan(path: str | Path, client: str | None = None, *, job_run
                 "SELECT 1 FROM runs WHERE run_id=?", (job_run,)).fetchone():
             return dict(scan, superseded=True)
         if client and scan["status"] == "completed" and scan_client_name(db, scan["run_id"], client) == client:
-            earlier = db.execute("SELECT 1 FROM runs WHERE status='completed' AND run_id<>? LIMIT 1",
-                                 (scan["run_id"],)).fetchone()
+            earlier = db.execute(
+                "SELECT 1 FROM runs WHERE status='completed' AND run_id<>? AND completed_at<=? LIMIT 1",
+                (scan["run_id"], scan["completed_at"]),
+            ).fetchone()
             return dict(scan, client=client, progress=bool(earlier))
         return dict(scan)
 

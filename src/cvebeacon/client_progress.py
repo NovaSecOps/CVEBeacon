@@ -383,8 +383,8 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=Fal
             warnings.by_asset[asset].add_priority(finding.cve or finding.advisory, exploited is True,
                                                   score if score_or_none(score) is not None else -1)
 
-    # Only the newest successful run keeps its details. Monthly reports use
-    # durable events on both sides, even before the next scan drops those rows.
+    # Full details are temporary. Monthly reports use durable events on
+    # both sides so later scans cannot change the comparison.
     recorded = set()
     details = db.execute(
         """SELECT d.asset_id,advisory_id,first_seen,

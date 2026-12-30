@@ -394,6 +394,36 @@ def test_old_details_are_pruned_but_latest_successful_is_kept(tmp_path):
     assert "old-failed" not in remaining
 
 
+def test_clock_correction_preserves_both_export_snapshots_until_they_agree(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.db")
+
+    def save(hour, client, *, partial=False):
+        stamp = f"2026-10-01T{hour:02d}:00:00+00:00"
+        monkeypatch.setattr("cvebeacon.state._timestamp", lambda: stamp)
+        asset = Asset("a", "Example", "Widget", "1", client=client)
+        item = _finding(asset, cve_id="CVE-2026-1200", state=Applicability.AFFECTED)
+        run, _ = store.record_scan([QueryResult(asset, (item,), ())], inventory_incomplete=partial)
+        return run
+
+    def details():
+        with store.reading() as db:
+            return dict(db.execute(
+                "SELECT run_id,json_extract(payload_json,'$.asset.client') FROM scan_finding_details"
+            ))
+
+    original = save(10, "North")
+    corrected = save(9, "South")
+    assert details() == {original: "North", corrected: "South"}
+    snapshot = read_latest_successful_scan(store.path)
+    assert snapshot.run_id == corrected and snapshot.findings[0].client == "South"
+    latest = save(8, "West")
+    save(11, "East", partial=True)
+    assert details() == {original: "North", latest: "West"}
+    assert read_latest_successful_scan(store.path).run_id == latest
+    aligned = save(10, "Central")
+    assert details() == {aligned: "Central"}
+
+
 def test_new_successful_run_replaces_previous_details(tmp_path):
     store = StateStore(tmp_path / "state.db")
     first = Asset("asset-1", "Example", "Widget", "1.0")

@@ -1059,19 +1059,16 @@ class StateStore:
                 flush_batches()
                 db.execute("INSERT OR REPLACE INTO review_changes VALUES ('','',?,?)",
                            (run_id, _compact_json(retained_at_completion)))
-                # Save order also governs current client lists, reports and jobs.
-                # A corrected clock must not discard the result just written.
-                latest = db.execute(
-                    "SELECT run_id FROM runs WHERE status='completed' "
-                    "ORDER BY rowid DESC LIMIT 1"
-                ).fetchone()
-                # The export only reads the newest successful run. Keep that
-                # snapshot and drop detail rows for every other run so the
-                # table stays bounded to one run's findings.
-                db.execute(
-                    "DELETE FROM scan_finding_details WHERE run_id<>?",
-                    (str(latest[0]) if latest is not None else "",),
-                )
+                # Current views use save order. After a clock correction, 0.6.0
+                # can select a different successful scan on return. Keep both
+                # until their selections agree, including across partial saves.
+                db.execute("""
+                    DELETE FROM scan_finding_details
+                    WHERE run_id IS NOT (SELECT run_id FROM runs WHERE status='completed'
+                                         ORDER BY rowid DESC LIMIT 1)
+                      AND run_id IS NOT (SELECT run_id FROM runs WHERE status='completed'
+                                         ORDER BY completed_at DESC, rowid DESC LIMIT 1)
+                """)
                 if attempt_id:
                     db.execute("UPDATE scan_attempts SET run_id=? WHERE attempt_id=?", (run_id, attempt_id))
                 else:

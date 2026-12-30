@@ -450,8 +450,10 @@ configuration, including contact history and pending deliveries. Reverting
 the dashboard does not undo inventory changes. Review any scripts that now
 call `update status` because 0.6.0 lacks that command. Check the version and
 health before resuming jobs. If the clock moved back, 0.6.0 can select a
-different scan by time. Verify the clock and run a successful scan once
-the recorded times have passed before relying on its results.
+different scan by time. For this case, 0.7.0 keeps the details for both
+scans. Check the client names and scan time before sharing an export.
+Verify the clock and run a successful scan once the recorded times have
+passed before relying on its results.
 
 ## Upgrading from 0.5.x to 0.6.0
 

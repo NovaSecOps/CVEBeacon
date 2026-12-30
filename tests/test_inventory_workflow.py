@@ -236,7 +236,7 @@ def test_job_uses_saved_order_after_clock_correction(import_scans, monkeypatch):
     from datetime import datetime, timedelta, timezone
 
     config, browser, _, store = import_scans
-    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    saved = general_submit(browser, general_upload(browser, rows("").encode(), new_client=NAME))
     path = start_scan(browser, scan_form(browser, saved.location))
     asset, = load_inventory(config.effective_inventory)
     now = datetime.now(timezone.utc) + timedelta(seconds=1)
@@ -246,6 +246,7 @@ def test_job_uses_saved_order_after_clock_correction(import_scans, monkeypatch):
     finish_scan(config, store, path)
     page = browser.get(path).text
     assert "Scan results are ready" in page and "A later scan is available" not in page
+    assert "Results for " + NAME in page and "Client progress" not in page
     assert browser.get(result_link(page, "Findings for imported rows")).status_code == 200
     now -= timedelta(seconds=1)
     StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])

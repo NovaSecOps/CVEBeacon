@@ -206,9 +206,11 @@ before merging them.
 - Applicability evidence, reasons, CVSS, EPSS, and KEV details are not copied into
   this version of the bundle. The state and source names are preserved; inspect
   the normal report or history for the full evidence.
-- Only the newest successful run's finding snapshot is retained. Detail rows for
-  every other run are pruned by later scans, so the table stays bounded to one
-  run's findings; monitoring history and events are not pruned by this policy.
+- The export uses the last successful scan saved. If the clock moves back,
+  CVEBeacon also keeps the successful scan with the latest timestamp so
+  0.6.0 can still export it on return. At most two scans keep full details.
+  Once the same successful scan is latest in both orders, only its details
+  remain. Monitoring history and events are unaffected.
 - A malformed row in the advisory `current_findings` history is skipped and
   counted rather than blocking the export. A malformed row in the selected
   successful run remains a hard error because it is part of the exported
