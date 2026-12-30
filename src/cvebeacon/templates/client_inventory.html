@@ -37,6 +37,12 @@
 {% call callout('warning', 'Uploads are unavailable') %}<p>Ask an administrator to check inventory settings.</p>{% endcall %}
 {% endif %}
 
+{% set counts = finding_counts(client=profile.name, scan_run=scan.run_id) if summary else none %}
+{% if counts and counts.replaced %}
+{% call callout('warning', 'Scan results changed') %}
+<p>A new scan finished while this page was loading. <a href="{{ detail_href }}">Reload client</a> to see the latest results.</p>
+{% endcall %}
+{% else %}
 {{ client_warning(scan_status) }}
 {% if reminders %}
 {% call card('Version unknown · ' ~ reminder_count ~ (' product' if reminder_count == 1 else ' products'), id='version-unknown') %}
@@ -108,7 +114,6 @@
 {% endfor %}
 <p class="muted">The latest successful scan covered {{ summary.assets }} asset{{ '' if summary.assets == 1 else 's' }}. Missing results are not proof that the client is unaffected.</p>
 <div class="form-actions">
-{% set counts = finding_counts(client=profile.name) %}
 {% for title, total, target in [('Last successful scan', counts.latest, url_for('findings', scan_client=profile.name, scan_run=scan.run_id)), ('Include older findings', counts.total, url_for('findings', client=profile.name))] %}
 {{ link_button(title ~ (' · ' ~ total ~ (' finding' if total == 1 else ' findings') if counts else ''), target, kind='secondary') }}
 {% endfor %}
@@ -117,6 +122,7 @@
 {% endcall %}
 {% elif not is_unassigned and not scan_status.incomplete %}
 {{ empty_state('No scan results for ' ~ profile.name, 'Run a successful inventory scan to see findings for this client.') }}
+{% endif %}
 {% endif %}
 
 {% if count is none and not warning and not summary and not scan_status.inventory_error and not scan_status.incomplete %}

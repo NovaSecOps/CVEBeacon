@@ -196,6 +196,30 @@ def test_import_links_follow_continuing_sessions_only(import_scans):
     assert create_app(config).extensions["import_results"] is not prior.extensions["import_results"]
 
 
+def test_import_job_keeps_status_and_log_when_inventory_is_unreadable(import_scans, monkeypatch):
+    from cvebeacon.errors import StateError
+
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    finish_scan(config, store, path)
+    label = "Findings for imported rows"
+    link = result_link(browser.get(path).text, label)
+
+    def unavailable(directory):
+        raise StateError("Private inventory details")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("cvebeacon.inventory_journal.pending_exists", unavailable)
+        patch.setattr(store, "log_tail", lambda job: "Saved scan log")
+        page = browser.get(path)
+        assert page.status_code == 200 and "Succeeded" in page.text and "Saved scan log" in page.text
+        assert result_link(page.text, "View latest findings") == "/findings?current=yes"
+        assert label not in page.text and "Private inventory details" not in page.text
+    assert result_link(browser.get(path).text, label) == link
+    assert browser.get(link).status_code == 200
+
+
 def test_job_skips_imported_results_when_the_scan_saw_different_rows(import_scans):
     config, browser, _, store = import_scans
     saved = general_submit(browser, general_upload(browser, rows("").encode()))

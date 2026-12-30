@@ -970,7 +970,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         return data
 
     @app.template_global()
-    def finding_counts(*, cve=None, client=None):
+    def finding_counts(*, cve=None, client=None, scan_run=None):
         """Use the same visible rows and client assignments as the two Findings links."""
         from .clients import _read
 
@@ -979,6 +979,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                             reuse_summaries=True)
             rows = data["findings"]
             if client:
+                if not data["successful"] or data["successful"]["run_id"] != scan_run:
+                    return dict(replaced=True)
                 total = sum(row["display_client"].casefold() == client.casefold() for row in rows)
                 latest = store.client_scan_findings(db, data, client)
                 return None if data["findings_incomplete"] else dict(latest=len(latest), total=total)
@@ -1118,7 +1120,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if data is None:
             from .clients import _read
 
-            data = _read(config.database_path, lambda db: snapshot(parts={"assets"}, db=db), None)
+            try:
+                data = _read(config.database_path, lambda db: snapshot(parts={"assets"}, db=db), None)
+            except CVEBeaconError:
+                # The job status and log are still available without this optional link.
+                return set()
             if data is None:
                 return set()
         run = data["latest"]
