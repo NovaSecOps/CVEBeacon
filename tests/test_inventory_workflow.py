@@ -111,6 +111,22 @@ def test_imported_results_keep_only_the_saved_rows_for_this_session_and_scan(imp
     assert browser.get(link).status_code == 410
 
 
+def test_import_links_follow_continuing_sessions_only(import_scans):
+    from cvebeacon.dashboard import create_app
+
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    finish_scan(config, store, path)
+    link = result_link(browser.get(path).text, "Findings for imported rows")
+    prior = browser.application
+    reloaded = create_app(config, jobs=prior.extensions["dashboard_jobs"], session_app=prior)
+    tab = reloaded.test_client()
+    tab.set_cookie(ACCOUNT_COOKIE, browser.get_cookie(ACCOUNT_COOKIE).value)
+    assert tab.get(link).status_code == 200
+    assert create_app(config).extensions["import_results"] is not prior.extensions["import_results"]
+
+
 def test_imported_results_reject_changed_assets_and_incomplete_scans(import_scans):
     config, browser, _, store = import_scans
     saved = general_submit(browser, general_upload(browser, rows("").encode()))

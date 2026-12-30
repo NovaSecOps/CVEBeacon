@@ -488,7 +488,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             getattr(g, "permissions", None) or ())
     app.extensions["dashboard_auth"] = auth
     from .dashboard_imports import ImportResults
-    app.extensions["import_results"] = ImportResults()
+    app.extensions["import_results"] = (session_app.extensions["import_results"] if session_app is not None
+                                        else ImportResults())
     app.extensions["account_sessions"] = account_sessions
     app.extensions["dashboard_users"] = users
     app.extensions["account_login_throttle"] = login_throttle

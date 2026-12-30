@@ -1636,9 +1636,9 @@ restart or many imports. Open **View latest findings** for the wider list.
 
 Starting a scan from a named client's inventory page checks the whole
 inventory. The job address includes the client name. Anyone with `view`
-can open that address. If the latest scan completed during the job and
-included that client, **Results for** opens their findings. This link
-still works if the scan succeeded but alert delivery failed.
+can open that address. **Results for** opens the client’s findings when
+this job produced the latest scan and that scan completed successfully
+with the client included. The link still works if alert delivery failed.
 **Client progress** compares the latest two successful scans when both
 exist. **View latest findings** opens results for the whole inventory.
 
