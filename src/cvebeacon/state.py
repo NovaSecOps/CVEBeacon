@@ -1348,7 +1348,7 @@ class StateStore:
         membership = (*args, identifier.upper()) if identifier else args
         keys = {}
         # A missing ownership record must not look like a known blank client.
-        selected = " AND (client_key=? OR client_key IS NULL)" if client and identifier else scope
+        selected = " AND (client_key=? OR client_key IS NULL)" if client else scope
         for asset, advisory, status, owner in db.execute(f"""
                 SELECT DISTINCT asset_id, advisory_id, applicability, client_key FROM scan_findings
                 LEFT JOIN scan_asset_clients USING (run_id, asset_id) WHERE run_id=?{selected}{exact}""", membership):
@@ -1416,35 +1416,24 @@ class StateStore:
                 data["findings_incomplete"] = True
         return results
 
-    def saved_review(self, db, data, row):
-        """Keep saved evidence and use private decision flags only from the same observation."""
+    def saved_review(self, db, row):
+        """Show the saved evidence, but evaluate the decision on the current finding."""
         saved = next(self.finding_payloads(db, [row]))
-        # The saved evidence omits the private marker for a carried negative.
-        # Without a matching baseline we cannot confirm a dismissal.
-        row["unanswered"] = KEV
         if not saved:
-            return saved
-        # A partial scan of other assets leaves this baseline intact. A tied
-        # timestamp alone cannot identify which scan wrote the current answer.
-        row["review_unknown"] = True
-        if row["scan_run"] != next(reversed(data["runs"]), None) and db.execute(
-            """SELECT 1 FROM runs r JOIN scan_assets a ON a.run_id=r.run_id
-               WHERE r.rowid > (SELECT rowid FROM runs WHERE run_id=?)
-               AND r.completed_at=? AND a.asset_id=? LIMIT 1""",
-            (row["scan_run"], row["last_seen"], row["key"][0]),
-        ).fetchone():
-            return saved
+            return None
         current = db.execute(
-            "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=? AND last_seen=?",
-            (*row["key"], row["last_seen"]),
+            """SELECT payload_json, last_seen FROM current_findings f
+               WHERE asset_id=? AND cve_id=? AND NOT EXISTS (
+                   SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id
+                   AND a.alias=f.cve_id AND a.primary_id!=f.cve_id)""", row["key"],
         ).fetchone()
-        review = {}
-        baseline = current and _stored_finding(current[0], review=review)
-        if (baseline and baseline["asset"] == saved["asset"]
-                and binding(Asset(**baseline["asset"]), baseline["vulnerability"])
+        baseline = current and _display_finding(current[0], row)
+        if (baseline and binding(Asset(**baseline["asset"]), baseline["vulnerability"])
                 == binding(Asset(**saved["asset"]), saved["vulnerability"])):
-            row["unanswered"] = review["unanswered"]
-            row["review_unknown"] = False
+            row["decision_finding"] = baseline
+            row["decision_seen"] = current[1]
+        else:
+            row["review_unknown"] = True
         return saved
 
     def finding_payloads(self, db: sqlite3.Connection, rows: Sequence[dict]) -> Iterator[dict | None]:

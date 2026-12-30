@@ -153,6 +153,7 @@ path = "inventory.csv"</pre>
 <td role="cell" headers="{{ table_id }}-advisory" data-label="Advisory">{% if show_row_identity %}<p class="finding-row-identity"><span class="muted">Observed as</span> {% if row.current_inventory %}<a href="{{ url_for('asset', asset_id=f.asset.asset_id) }}">{{ asset_name(f.asset) }}</a>{% else %}<span class="break">{{ asset_name(f.asset) }}</span>{% endif %} · {{ asset_identity(f.asset) }}<span class="asset-ref">ID · {{ f.asset.asset_id }}</span>{% if not row.current_inventory %}<br>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.{% endif %}</p>{% endif %}{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}{% if row.saved_alias %}<br>Matched {{ row.saved_alias }} through a previously recorded alias.{% endif %}{% if row.scanned_for %}<br>Scanned for {{ row.scanned_for }}{% endif %}</td>
 {% set uncertain = row.observation != 'latest' or row.stale or not row.current_inventory %}
 <td role="cell" headers="{{ table_id }}-applies" data-label="Does it apply?">{{ finding_status(f, uncertain) }}
+{% if row.superseded and row.prior %}<p class="muted">Current decision</p>{% endif %}
 {% if row.dismissed %}<p class="break">Dismissed by {{ row.prior.username }} until {{ row.prior.end_date }} UTC</p>
 {% elif f.applicability == 'not_affected' %}{{ row.why or '' }}
 {% elif row.why %}<p class="break">Open · {{ row.why }}</p>{% elif not row.superseded %}<p>Open</p>{% endif %}

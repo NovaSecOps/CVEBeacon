@@ -125,7 +125,8 @@
 {% else %}All clients and assets without a client
 {% endif %}{% if ticket_filters.client or ticket_filters.unassigned %}Clients outside this selection may also be affected.
 {% endif %}{% if inventory_scan %}Last successful scan · {{ stamp(inventory_scan.completed_at) }}
-{% if report_warning %}{{ report_warning }}
+{% if report_warning or ticket_assets %}{{ report_warning or owner_check }}
+{% endif %}{% if match and match.unverified %}Verify the source of the review. Some scan details are missing or unreadable. Run a complete scan before reporting these matches.
 {% endif %}{% if match and match.ownership_unknown %}Client ownership could not be verified. Run a complete scan before reporting.
 {% endif %}{% for item in ticket_assets %}{{ 'Ownership unknown' if item.client is none else item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
 {% else %}No matching assets. Exposure is still possible.
@@ -146,7 +147,7 @@
   <div class="form-actions">{{ button('Withdraw report for all clients', kind='danger', confirm='Withdraw the report for ' ~ cve_id ~ ' for all clients?') }}</div>
 </form>
 {% else %}
-{% if report_warning %}<p class="warning">{{ report_warning }}</p>{% endif %}
+{% if report_warning %}<p class="warning">{{ report_warning }}</p>{% elif inventory_scan %}<p class="help">{{ owner_check }}</p>{% endif %}
 <form method="post" class="stack" action="{{ url_for('watch.report_cve', cve_id=cve_id) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {{ field('Note for all clients', 'note', maxlength=500, optional=true, placeholder='Ticket reference') }}

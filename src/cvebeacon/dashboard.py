@@ -780,7 +780,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 db, data, pinned["scan_client"], identifier=pinned["exact_cve"], pinned=True)
             for row in data["findings"]:
                 if prior and row["key"] in prior:
-                    saved = store.saved_review(db, data, row)
+                    saved = store.saved_review(db, row)
                     if saved is not None:
                         row["stored"] = saved
                     else:

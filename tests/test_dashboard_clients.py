@@ -424,6 +424,8 @@ def test_stored_spaces_count_as_unassigned_in_statements(space_clients):
                                       "template_file": (template, "custom.md")})
     assert response.status_code == 200
     expected = "Example" if mixed else "not available"
+    if mixed:
+        expected += " (Last successful scan. Verify current owners and installed versions before reporting.)"
     assert response.text.strip() == f"Clients [{expected}] Unassigned [1 affected]"
 
 

@@ -67,7 +67,7 @@ def test_linked_delivery_is_not_a_newer_scan(scanned, finished, monkeypatch):
         page = browser.get(route)
         assert page.status_code == 200 and "A newer scan" not in page.text
         assert ("Check delivery" in page.text) is finished
-        assert "Verify current owners" not in page.text
+        assert "Check who is affected before reporting" not in page.text
 
 
 def test_alert_names_software_clients_reason_and_next_step(scanned):
@@ -276,6 +276,10 @@ def test_unverifiable_source_is_visible_on_every_surface(tmp_path, detail):
         assert page.status_code == 200 and "Results incomplete" in page.text and CVE in page.text
     assert "Visible" in plain(context(browser))
     assert "Verify the source of the review" in plain(context(browser))
+    for selection in ("", "?client=South"):
+        page = browser.get(f"/watch/cve/{CVE}" + selection)
+        ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
+        assert ("Verify the source of the review" in ticket) is (not selection)
     selected = plain(block(browser, f"/watch/cve/{CVE}?client=South", "next"))
     assert "Confirm 1 asset" in selected and "Verify the source" not in selected
     for path in ("/watch/events?client=South", "/watch/cves?client=South"):
@@ -314,7 +318,7 @@ def test_verify_owners_when_a_newer_scan_is_partial(tmp_path, surface):
     path = f"/watch/cve/{cve}"
     if surface == "action":
         todo = plain(block(browser, path, "next"))
-        assert "Verify current owners" in todo and "Tell the affected clients" not in todo
+        assert "Verify current owners" in todo and "tell the affected clients" not in todo.casefold()
         return
     if surface == "ticket":
         text = plain(browser.get(path).text.split("Plain text for a ticket")[1].split("</pre>")[0])
@@ -514,6 +518,9 @@ def test_missing_owner_warns_in_client_filters_without_assigning_an_asset(scanne
         assert page.status_code == 200 and "Results incomplete" in page.text
         assert "client ownership" in page.text and "No matching events" not in page.text
         assert "No CVEs match" not in page.text and 'class="alert-context"' not in page.text
+    page = browser.get("/findings?scan_client=North")
+    assert "Findings from the last successful scan" in page.text
+    assert "Could not check all findings" in page.text and "No findings match these filters" not in page.text
     unrelated = browser.get("/watch/events?client=North&cve=CVE-2026-0002")
     assert "Results incomplete" not in unrelated.text
 
@@ -543,7 +550,7 @@ def test_find_the_owner_before_reporting_an_unassigned_asset(tmp_path):
     scan(config, Asset("a", "Acme", "Mail", "1"))
     todo = plain(block(client, f"/watch/cve/{CVE}", "next"))
     assert "Identify who owns the affected asset" in todo
-    assert "Tell the affected clients" not in todo
+    assert "tell the affected clients" not in todo.casefold()
 
 
 def test_owner_action_reaches_the_unassigned_asset_beyond_the_sample(scanned):
@@ -563,7 +570,7 @@ def test_old_scan_warning_travels_with_the_client_fields(tmp_path, monkeypatch):
     monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2020-01-01T12:00:00+00:00")
     scan(config, Asset("a", "Acme", "Mail", "1", client="North"), cve="CVE-2026-0002")
     path = "/watch/cve/CVE-2026-0002"
-    assert "Tell the affected clients" not in block(browser, path, "next")
+    assert "tell the affected clients" not in block(browser, path, "next").casefold()
     assert "Verify current owners" in block(browser, path, "report")
     path += "/statement"
     response = browser.post(path, data={"csrf": csrf(browser, path), "template": "builtin"})
@@ -663,6 +670,42 @@ def test_cve_page_scope_follows_the_selected_clients(scanned):
     assert "Open findings for all clients" in both and "scan_client" not in both
 
 
+def test_recent_scan_still_requires_owner_verification_before_reporting(tmp_path):
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    cve = "CVE-2026-0002"
+    scan(config, Asset("a", "Acme", "Mail", "1", client="North"), cve=cve)
+    config.inventory.path.write_text("asset_id,vendor,product,version,client\na,Acme,Mail,1,South\n", encoding="utf-8")
+    path = f"/watch/cve/{cve}"
+    page = browser.get(path)
+    ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    path += "/statement"
+    statement = browser.post(path, data={"csrf": csrf(browser, path), "template": "upload",
+        "template_file": (BytesIO(b"Clients: ${affected_clients}"), "clients.md")})
+    assert statement.status_code == 200
+    for text in (ticket, statement.text):
+        assert "North" in text and "South" not in text and "Verify current owners" in text
+    assert "Verify current owners" in plain(block(browser, f"/watch/cve/{cve}", "next"))
+
+
+@pytest.mark.parametrize("seconds", [0, -60])
+def test_later_attempt_without_results_uses_attempt_order(scanned, monkeypatch, seconds):
+    from datetime import UTC, datetime, timedelta
+
+    config, _, browser = scanned
+    now = datetime.now(UTC) + timedelta(seconds=1)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: now.isoformat())
+    state = StateStore(config.database_path)
+    first = state.start_scan()
+    state.record_scan([QueryResult(Asset("a", "Acme", "Mail", "1"), (), ())], attempt_id=first)
+    state.finish_scan(first, successful=True)
+    now += timedelta(seconds=seconds)
+    later = state.start_scan()
+    assert "A newer scan is still running" in browser.get(f"/watch/cve/{CVE}").text
+    state.finish_scan(later, successful=False)
+    assert "A newer scan is incomplete" in browser.get(f"/watch/cve/{CVE}").text
+
+
 def test_report_step_follows_the_permission_and_the_mark(tmp_path):
     _, _, store, app, reader = with_scan(tmp_path)
     cve = "CVE-2026-0002"
@@ -670,14 +713,14 @@ def test_report_step_follows_the_permission_and_the_mark(tmp_path):
     assert cve not in store.reported_marks({cve})
     login(reader, "reader")
     todo = block(reader, path, "next")
-    assert "Tell the affected clients" in todo and "#report" not in todo
+    assert "Verify current owners" in todo and "tell the affected clients" in todo and "#report" not in todo
     ops = app.test_client()
     login(ops, "ops")
     assert "#report" in block(ops, path, "next")
     assert ops.post(f"{path}/report", data={
         "csrf": csrf(ops, path), "note": "", "confirm": cve}).status_code == 303
     todo = block(ops, path, "next")
-    assert "Tell the affected clients" not in todo and "Reported to clients" in todo
+    assert "Verify current owners" not in todo and "Reported to clients" in todo
     assert "Fix or mitigate 1 affected asset" in todo
 
 
@@ -689,7 +732,7 @@ def test_rejected_cve_supersedes_remediation_and_reporting(tmp_path):
     assert "Next: Check why this CVE was rejected." in plain(context(client))
     todo = block(client, f"/watch/cve/{CVE}", "next")
     assert "Check why this CVE was rejected" in todo
-    assert "Fix or mitigate" not in todo and "Tell the affected clients" not in todo
+    assert "Fix or mitigate" not in todo and "tell the affected clients" not in todo.casefold()
     assert "CISA required action" not in todo and "CISA due date" not in todo
 
 

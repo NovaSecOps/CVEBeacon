@@ -54,9 +54,13 @@ def _confirmed(stamp, now):
         return False
 
 
+def _decision_finding(row):
+    return row.get("decision_finding") or row.get("stored") or row["finding"]
+
+
 def blocked(data, row, asset, *, confirm_in=None):
     """Conditions that prevent showing or starting a dismissal."""
-    finding = row.get("stored", row["finding"])
+    finding = _decision_finding(row)
     vuln = finding["vulnerability"]
     key, advisory = row["key"]
     if finding.get("invalid_details"):
@@ -72,7 +76,7 @@ def blocked(data, row, asset, *, confirm_in=None):
         return "Could not verify the asset in the current inventory."
     if data["identities"].get(key) != asset_key(asset):
         return "Asset identity changed or removed from inventory."
-    if not _confirmed(row["last_seen"], data["now"]):
+    if not _confirmed(row.get("decision_seen", row["last_seen"]), data["now"]):
         return "Finding not confirmed within eight days."
     if finding["applicability"] not in {"affected", "needs_review"}:
         return "Only affected findings and findings needing review can be dismissed."
@@ -89,6 +93,8 @@ def blocked(data, row, asset, *, confirm_in=None):
     missing = [name for field, name in data["catalogs"]
                if vuln.get(field) is not False or field in row["unanswered"]]
     if missing:
+        if row.get("superseded"):
+            return f"Cannot verify the dismissal. No answer from {', '.join(missing)} for the latest finding."
         row["missing"] = missing
         return f"Unknown KEV status. No answer from {', '.join(missing)} when this finding was last confirmed."
     if confirm_in is not None:
@@ -153,7 +159,7 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
         if not prior and not detail:
             continue
         row.update(prior=None, dismissed=False, ended=False)
-        finding = row.get("stored", row["finding"])
+        finding = _decision_finding(row)
         asset = Asset(**finding["asset"])
         vuln = finding["vulnerability"]
         mapping = mappings.get((identity_text(asset.vendor), identity_text(asset.product))) if mappings else None

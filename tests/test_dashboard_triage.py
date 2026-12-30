@@ -74,6 +74,7 @@ def test_asset_names_preserve_ids_and_historical_ownership(tmp_path):
     assert 'href="/history?asset=ref-2"' in detail
     config.inventory.path.write_text("asset_id,vendor,product,version,client\nref-2,New,App,9,South\n")
     history = client.get("/history?asset=ref-2").text
+    assert 'name="asset" value="ref-2" maxlength="8192"' in history
     assert "Mail &amp; Files" in history and "North" in history and "South" not in history
     assert "CVE-2026-1232" not in attention(client)
 

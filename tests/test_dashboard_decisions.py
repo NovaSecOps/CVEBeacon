@@ -171,6 +171,31 @@ def test_saved_decision_survives_unrelated_partial_scan(ready):
     assert "Reopened manually" in page.text and "Check latest finding" in page.text
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_saved_work_uses_the_current_decision_after_repeat_observation(ready, scan_clock, enabled):
+    config, store, _, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=enabled)))
+    answer = catalog_result("cisa_kev")
+    run, _ = store.record_scan([answer])
+    dismiss(client)
+    scan_clock.instant += timedelta(minutes=1)
+    store.record_scan([answer], inventory_incomplete=True)
+    assert active(client)
+    scope = dict(scan_client="Example", scan_run=run)
+    page = client.get("/findings", query_string=dict(scope, work="dismissed"))
+    assert page.status_code == 200 and "Dismissed by admin" in page.text
+    assert "Check latest finding" in page.text
+    assert CVE not in client.get("/findings", query_string=dict(scope, work="open")).text
+    updated = catalog_result("cisa_kev")
+    item = updated.findings[0]
+    risk = replace(item.vulnerability, cisa_kev=True)
+    store.record_scan([replace(updated, findings=(replace(item, vulnerability=risk),))], inventory_incomplete=True)
+    assert not active(client)
+    page = client.get("/findings", query_string=dict(scope, work="open"))
+    assert CVE in page.text and "Dismissal ended" in page.text
+    assert "CISA: Not listed" in page.text  # The evidence remains the saved answer.
+
+
 def test_saved_finding_keeps_the_scanned_system_after_a_move(ready):
     config, store, _, client = ready
     original = observation()

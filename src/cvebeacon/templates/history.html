@@ -6,7 +6,7 @@
 <p class="muted">These are past observations. <a href="{{ url_for('findings') }}">View current findings</a>.</p>
 <details class="disclosure"{% if asset_id or cve_id %} open{% endif %}><summary>Filter history</summary>
 <form method="get" class="filters">
-<label>Exact asset ID<input name="asset" value="{{ asset_id }}" maxlength="256"></label>
+<label>Exact asset ID<input name="asset" value="{{ asset_id }}" maxlength="8192"></label>
 <label>Advisory or CVE alias<input name="cve" value="{{ cve_id }}" maxlength="256"></label>
 {{ button('Apply filters') }} {{ link_button('Clear filters', url_for('history'), kind='secondary') }}
 </form>

@@ -37,6 +37,7 @@ from .applicability import known_version
 from .config import AppConfig
 from .clients import (
     MAX_IMPACT_CLIENTS,
+    OWNER_CHECK,
     _affected_from_run,
     _read,
     _scan_source,
@@ -524,7 +525,7 @@ def _report_warning(scan, attempt):
         reason = "The last successful scan may be out of date."
     else:
         return ""
-    return reason + " Verify current owners and installed versions before reporting."
+    return reason + " " + OWNER_CHECK
 
 
 def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned=False, unreadable=False,
@@ -596,8 +597,8 @@ def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned
                     "The mark covers this CVE for all clients.",
                     url_for("watch.cve", cve_id=identifier, _anchor="clients"), "Review all clients")
             else:
-                add("todo", "Tell the affected clients, then record the report",
-                    "The mark covers this CVE for all clients.",
+                add("todo", "Verify current owners before contacting clients",
+                    "Check the installed versions, then tell the affected clients. The report covers all clients.",
                     "#report" if _can_report() else None,
                     "Open report")
     if mark is not None:
@@ -680,6 +681,7 @@ def _cve_context(
         match=match,
         scan_unreadable=filter_status.get("unreadable"),
         report_warning=report_warning,
+        owner_check=OWNER_CHECK,
         steps=_next_steps(identifier, view.status, scan, match, mark, clients=clients, report_warning=report_warning,
                           unassigned=bool(unassigned), unreadable=filter_status.get("unreadable")),
         provider_records=providers,

@@ -27,6 +27,7 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 
 from ..clients import (
+    OWNER_CHECK,
     ClientImpact,
     ClientImpacts,
     UnassignedAssetImpacts,
@@ -1051,6 +1052,8 @@ def write_statement(
     if inventory_warning:
         for field in ("affected_clients", "unassigned_assets"):
             fields[field] += " (" + inventory_warning + ")"
+    elif client_impacts:
+        fields["affected_clients"] += " (Last successful scan. " + OWNER_CHECK + ")"
     if template_path is None:
         result = render_text(default_template_text(), fields).encode("utf-8")
     else:

@@ -28,6 +28,7 @@ from typing import Callable, Iterable, Mapping, Sequence
 from .optional_sources import CVEDB_ONLY_REASON
 from .watch.catalog import DEFAULT_LANGUAGE, catalog_for, translate
 
+OWNER_CHECK = "Verify current owners and installed versions before reporting."
 MAX_REQUESTED_CVES = 100
 MAX_IMPACT_CLIENTS = 100
 MAX_IMPACT_ROWS = MAX_REQUESTED_CVES * MAX_IMPACT_CLIENTS
@@ -968,17 +969,20 @@ def unassigned_impacts_for(
 
 def newer_scan_attempt(db, scan):
     """Distinguish a newer attempt from a failure after this run was saved."""
-    # A clock correction can put a later partial result before the successful
-    # one by time. Only attempts without a saved result need a time comparison.
+    # Compare insertion order within each table. Use the clock only when
+    # the saved run was recorded without a corresponding attempt.
     run = db.execute("""
         SELECT status, completed_at AS stamp, run_id FROM runs
         WHERE rowid > coalesce((SELECT rowid FROM runs WHERE run_id=?), 0)
         ORDER BY rowid DESC LIMIT 1""", (scan.run_id if scan else None,)).fetchone()
     since = max(run["stamp"] if run else "", scan.completed_at if scan else "")
+    anchor = run["run_id"] if run else scan.run_id if scan else None
     attempt = db.execute("""
         SELECT status, coalesce(completed_at,started_at) AS stamp, run_id FROM scan_attempts
-        WHERE run_id IS NULL AND coalesce(completed_at,started_at) > ?
-        ORDER BY rowid DESC LIMIT 1""", (since,)).fetchone()
+        WHERE run_id IS NULL AND coalesce(
+            rowid > (SELECT max(rowid) FROM scan_attempts WHERE run_id=?),
+            coalesce(completed_at,started_at) > ?)
+        ORDER BY rowid DESC LIMIT 1""", (anchor, since)).fetchone()
     if attempt or run or not scan:
         return attempt or run
     return db.execute("""
