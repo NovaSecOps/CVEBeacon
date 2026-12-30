@@ -13,13 +13,14 @@ the one used by the running services. A reused tag can point to another release.
 If you use the dashboard, also check its version and PID on the host. In PowerShell run
 `Invoke-RestMethod http://127.0.0.1:8787/healthz`. Resolve any mismatch before continuing.
 
-From 0.2.6 onward you can go straight to 0.6.0. **Before downtime**, read
+From 0.2.6 onward you can go straight to 0.7.0. **Before downtime**, read
 from your installed version through each later row, working up the table.
 Plan changes now. Follow the upgrade steps below before editing files.
 Skip the “Going back” sections unless you are returning to an older release.
 
 | Installed version | Start here |
 | --- | --- |
+| 0.6.x | [Dashboard, imports and update status](#upgrading-from-06x-to-070) |
 | 0.5.x | [Schedules, scripts and client reports](#upgrading-from-05x-to-060) |
 | 0.4.x | [Inventory checks and disk space](#upgrading-from-04x-to-050) |
 | 0.3.x | [Settings, waiting alerts and extra copies](#upgrading-from-03x-to-040) |
@@ -46,17 +47,17 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    Hold new requests. Do not start the path unit yet. Check for pending requests,
    an active updater or an unfinished transaction. Resolve these before proceeding.
    With runtime `[update] enabled = true` run `cvebeacon --config CONFIG update check`.
-   With checks off the result can be cached. Look for `"available": "0.6.0"`.
+   With checks off the result can be cached. Look for `"available": "0.7.0"`.
    Stop if the target differs. An advertised version still needs signature verification.
    If the release list is too large on 0.2.6, use the [single-release check](#upgrading-from-02x-to-030) instead.
 2. [Stop jobs](#stop-jobs) and [back up](#back-up). Restart only the old dashboard
    for apply. Keep it idle and leave timers and external jobs stopped.
-3. Run `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.6.0`.
-   Alternatively request **0.6.0** once through [Updates](#enable-checking-and-applying)
+3. Run `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.7.0`.
+   Alternatively request **0.7.0** once through [Updates](#enable-checking-and-applying)
    with the watcher running. The updater verifies the release, stops configured timers
    and the dashboard, takes a snapshot, installs, migrates and checks health.
    Previously active timers can catch up immediately on success.
-4. Expect CLI JSON with `"result": "updated"` and `"version": "0.6.0"`.
+4. Expect CLI JSON with `"result": "updated"` and `"version": "0.7.0"`.
    In **Updates**, wait for the result. A waiting request is still pending.
    For [refusals](#when-an-update-is-refused), failures or finalization warnings,
    [check recovery](#transaction-and-rollback) before doing anything else.
@@ -83,7 +84,7 @@ Check **Updates** and the service log for the result before retrying.
    before using any file. Keep the current environment intact.
 2. [Stop jobs](#stop-jobs), then [back up](#back-up). Keep writers stopped throughout the update.
 3. [Install the wheels](#install-the-wheels) in a fresh environment. Expect `No broken requirements found.`
-4. [Migrate and check](#check-the-release). Expect `cvebeacon 0.6.0` and healthy local state.
+4. [Migrate and check](#check-the-release). Expect `cvebeacon 0.7.0` and healthy local state.
    If a step fails, keep scheduling off and [return to the previous release](#return-to-the-previous-release).
 
 ## Docker
@@ -100,7 +101,7 @@ Check **Updates** and the service log for the result before retrying.
    `docker pull ghcr.io/novasecops/cvebeacon@sha256:DIGEST`. Check the printed digest.
    Set each Core `image` to that reference. For local builds use a trusted checkout
    and a fresh tag. Check the build context before building from a copied Compose file.
-4. Run `docker compose run --rm run --version`. Expect `cvebeacon 0.6.0`.
+4. Run `docker compose run --rm run --version`. Expect `cvebeacon 0.7.0`.
    Follow [Check the release](#check-the-release) with the same prefix. At the dashboard step, start it
    with `docker compose up -d --no-build dashboard` if used. Check health inside the container
    because the endpoint accepts only loopback requests. Use this in place of `curl`.
@@ -124,9 +125,9 @@ Check **Updates** and the service log for the result before retrying.
    host with `Get-FileHash .\cvebeacon-windows-x64.zip -Algorithm SHA256` against
    the authenticated list before extraction.
 3. In PowerShell, extract into a new directory with
-   `Expand-Archive .\cvebeacon-windows-x64.zip -DestinationPath .\release-0.6.0`.
+   `Expand-Archive .\cvebeacon-windows-x64.zip -DestinationPath .\release-0.7.0`.
    From the new folder run `.\cvebeacon.exe --help`
-   and `.\cvebeacon.exe --version`. Expect command help and `cvebeacon 0.6.0`.
+   and `.\cvebeacon.exe --version`. Expect command help and `cvebeacon 0.7.0`.
    For Python, skip ZIP extraction and [install the wheels](#install-the-wheels)
    with trusted Windows dependencies. Skip shell activation and use
    `.\.venv\Scripts\python.exe -m pip` for both pip commands. Use
@@ -210,7 +211,7 @@ Copy the whole ID directory from the store (default `backups/` beside the state 
 **After backup**, keep the original recovery set intact. Correct incompatible
 settings and inventory files now, with writers stopped. On 0.4.0 run the
 [installed doctor's checks](#upgrading-from-04x-to-050) even when going straight
-to 0.6.0. After repairs stop writers again and take a fresh verified set.
+to 0.7.0. After repairs stop writers again and take a fresh verified set.
 For rollback keep the original set with its matching code and config.
 
 ### Compressed backups
@@ -287,7 +288,7 @@ Never reuse the old `.venv`. Stop on the first error.
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip --isolated install --no-index --only-binary=:all: --find-links /path/to/verified-wheels cvebeacon==0.6.0 cvebeacon-extensions==0.6.0 cvebeacon-automation==0.6.0
+python -m pip --isolated install --no-index --only-binary=:all: --find-links /path/to/verified-wheels cvebeacon==0.7.0 cvebeacon-extensions==0.7.0 cvebeacon-automation==0.7.0
 python -m pip check
 ```
 
@@ -299,7 +300,7 @@ Keep jobs off. As the service account use the absolute path to the new executabl
 for every command below. An administrator's shell activation does not change a service.
 For Windows use `.\cvebeacon.exe` from the new folder. For [Docker](#docker) use the
 Compose prefix and its version command. Run `cvebeacon --version` first.
-Expect `cvebeacon 0.6.0` before opening data. Skip the next two commands after
+Expect `cvebeacon 0.7.0` before opening data. Skip the next two commands after
 native apply, which runs them for you.
 
 ```console
@@ -338,11 +339,11 @@ A monitoring timer's editor changes timing only. For a managed service use
 For an unfinished native update, [recover first](#transaction-and-rollback).
 For a deliberate return, prevent new update requests. Stop the update path unit if
 installed. Wait for any updater to finish and resolve outstanding requests or journals
-before switching releases. When leaving 0.6.0, [check for a waiting first Watch
+before switching releases. When returning to 0.5.0 or earlier, [check for a waiting first Watch
 summary](#going-back-to-050) before stopping jobs.
 
 1. [Stop jobs](#stop-jobs). Once jobs drain, while the newer dashboard is available,
-   turn off Auto and review pending inventory changes. When leaving 0.6.0,
+   turn off Auto and review pending inventory changes. When returning to 0.5.0 or earlier,
    [disable account lookups](#going-back-to-050). For 0.3.0 also review
    [archives and sync files](#going-back-to-030) now. Then stop the dashboard.
    Finish any pending restore and [interrupted save](#going-back-to-050) with
@@ -357,7 +358,9 @@ summary](#going-back-to-050) before stopping jobs.
    files. Save them and the [other separate files](#back-up) from the same
    point in time. Keep the matching pre-upgrade recovery set too. A new copy
    cannot make an older release read a newer database schema.
-2. **0.5.0** — [clear any timer pause, remove incompatible settings and
+2. **0.6.0** — [Keep the current data and settings](#going-back-to-060). Skip the backup restore.
+
+   **0.5.0** — [clear any timer pause, remove incompatible settings and
    check scripts](#going-back-to-050). Keep the current data and skip the backup restore.
 
    **0.4.0 or earlier** — Move the live inventory, Web assets and data folders aside.
@@ -377,16 +380,16 @@ summary](#going-back-to-050) before stopping jobs.
    Keep every other writer stopped.
 
 For a native updater installation, verify the saved release before switching.
-If you skipped 0.5.0, [install its verified wheels](#install-the-wheels) under
-`/opt/cvebeacon/releases/0.5.0` first. Use `0.5.0` for every package pin.
-This example returns to 0.5.0.
+If you skipped 0.6.0, [install its verified wheels](#install-the-wheels) under
+`/opt/cvebeacon/releases/0.6.0` first. Use `0.6.0` for every package pin.
+This example returns to 0.6.0.
 Substitute the release you are returning to in both commands.
-From 0.4.0 check that `/opt/cvebeacon/releases/0.5.0/.venv/bin/cvebeacon --version`
+From 0.4.0 check that `/opt/cvebeacon/releases/0.6.0/.venv/bin/cvebeacon --version`
 reports the expected release. For earlier versions use the verified release records.
 Use an unused temporary link name.
 
 ```sh
-sudo ln -sT releases/0.5.0 /opt/cvebeacon/previous-link &&
+sudo ln -sT releases/0.6.0 /opt/cvebeacon/previous-link &&
   sudo mv -Tf /opt/cvebeacon/previous-link /opt/cvebeacon/current
 ```
 
@@ -403,9 +406,40 @@ checking for pending requests and deciding to allow updates again.
 
 To upgrade again, follow the same shutdown and backup steps. The native
 updater refuses an existing target directory. If you kept the verified
-0.6.0 installation intact, select it with the same link commands using
-`releases/0.6.0`, then [migrate and check](#check-the-release) as for a
+0.7.0 installation intact, select it with the same link commands using
+`releases/0.7.0`, then [migrate and check](#check-the-release) as for a
 manual upgrade. Keep jobs off until the checks pass.
+
+## Upgrading from 0.6.x to 0.7.0
+
+Upgrade Core and any installed Extensions and Automation together
+(`>=0.7.0,<0.8`). Follow the [steps for your installation](#upgrading-cvebeacon).
+Keep the current databases, inventory, settings and schedules. This release
+introduces no database schema change. If your proxy filters User-Agent values,
+allow `CVEBeacon/0.7.0`, `CVEBeacon-web-detect/0.7.0` and
+`CVEBeacon-Automation/0.7.0` for the components you use.
+
+- On Home, open **Needs attention** to check the client, software and reason for
+  a finding. Dismissed findings stay in the totals. Check the scan date and
+  coverage before treating a short list as a complete picture.
+- **Assets** and **Findings** accept saved site names and the original IDs.
+  **Alerts**, **CVE explorer** and dashboard statements follow the enabled
+  sources when showing matching clients.
+- Finish any import review before restarting the dashboard. Saved inventory
+  remains available, but session links to **Findings for imported rows** expire
+  on restart. The scan covers all clients.
+- During an upgrade from 0.6.0, use the service log until the new executable is
+  active. From 0.7.0, [`update status`](#follow-an-update-while-the-dashboard-is-offline)
+  shows the last recorded step of a native update.
+
+### Going back to 0.6.0
+
+[Stop jobs and select the previous release](#return-to-the-previous-release).
+Use the verified 0.6.0 packages together. Keep the current databases and
+configuration, including contact history and pending deliveries. Reverting
+the dashboard does not undo inventory changes. Review any scripts that now
+call `update status` because 0.6.0 lacks that command. Check the version and
+health before resuming jobs.
 
 ## Upgrading from 0.5.x to 0.6.0
 
@@ -763,7 +797,7 @@ installs the larger-list reader. Verify before continuing.
 `release response exceeds the size limit`, the list exceeded 512 KiB.
 Confirm the target version independently from the trusted release notes.
 Complete [native preparation and backup](#native-updater) through step 2.
-In step 3 use `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.6.0`.
+In step 3 use `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.7.0`.
 This requests just that release and still verifies its signature. If that reply
 is also too large, check recovery before using the [manual upgrade](#manual-upgrades).
 

@@ -2,26 +2,28 @@
 
 Released {{DATE}}.
 
-## What's new in 0.6.0
+## What's new in 0.7.0
 
-- **Report on client progress.** Choose a finished month in **Client progress** and download one client's Excel workbook. Compare new and recurring findings, see what the later scan no longer found and check for gaps. Run `cvebeacon client-reports --output-dir monthly` for a private ZIP of all clients. Nothing is scheduled or sent automatically.
-- **Follow alerts.** Home groups repeated changes to an advisory within a scan. Alerts groups deliveries by UTC day. After the first NVD import or baseline, Watch can keep checking other feeds during an NVD outage. The first history summary waits for recovery. Check the destination before retrying an **Unsure** delivery.
-- **Get started and add inventory.** Follow the setup checklist on Home. Paste rows or upload a file, map the client column and preview several client lists together. See which rows need a version and how to fix file or column errors.
-- **Check the evidence.** Follow links from a CVE to source records. Copy plain text for a ticket with the selected client's matching assets. Check names and IDs before sharing. Enable **Client contacts on Findings** to record who will call or email a client and who has done so. It's off by default and sends nothing.
-- **Check products without a version.** Review proposes direct detections once per site. A large first run can show “Review 4000 inventory changes”. Off and Auto leave these additions to you. Preview them together on Products. After a scan, check up to three possible matches per product, known exploited flaws first. Confirm the installed version.
-- **Open Jira tickets from Watch.** Add a Jira channel to a rule to find or create one ticket per CVE in a project. Watch handles up to ten CVEs per channel per run, including older matches. The access check creates no ticket. Jira and follow-up comments are off by default.
-- **Use a Shodan account.** Manual host lookups are off by default. They need a key file and separate approval for each client. Existing InternetDB approvals stay keyless.
-- **Manage backups and schedules.** Check free space and scan history growth. Compression is off by default. Use `backup import` to prepare a copied backup on a new server. Check for active cron jobs alongside a systemd timer. Pausing the timer leaves cron running.
-- **Manage updates.** On native Linux installs, **Updates** and `cvebeacon update versions` show installed versions and sizes. Point scripts and cron at `current` before removing an older version. Current and Previous stay. Removal cannot be undone.
-- **Work with large installations.** Home, Findings, client pages and Client progress load faster, especially when many sites share the same products. Export a period from Audit as CSV or JSON.
+- **Start on Home.** Needs attention shows up to three open findings, with the client, software, severity and next step. Open a finding to see why it matters and what to verify. Dismissed findings stay in the totals.
+- **Find software by name.** Assets and Findings show the product, version and system. Search by a saved site hostname or the original ID. History keeps the client and software recorded at the time.
+- **Understand an alert.** See what triggered it, which clients matched in the last successful scan and what to do next. A product named in a CVE record alone does not establish exposure. A rejected CVE points you to earlier reports that may need correction.
+- **Check client progress.** See up to five clients with known exploitation, new advisories or rising counts across all pages. Open a client to keep the comparison dates. Long technology reports have section links and clearer page breaks.
+- **Follow an inventory import.** After saving, run a scan for all clients. Use **Findings for imported rows** on the completed job to focus on the rows you added. The link expires after at most an hour.
+- **Follow native updates.** Once 0.7.0 is installed, `cvebeacon update status` shows the last recorded step even while the dashboard is offline. Check the service log for the outcome.
 
-## Upgrading from 0.5.x
+## Upgrading from 0.6.x
 
-[Check scripts and schedules](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-05x-to-060), stop jobs and [back up](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md). Upgrade all installed packages together. Keep the databases so waiting alerts stay queued and sent alerts stay sent.
+[Follow the upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-06x-to-070). Stop jobs, [back up](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md) and upgrade Core and any installed Extensions and Automation together. Keep the current databases, inventory and settings. This release adds no database schema changes.
 
-## Going back to 0.5.0
+## Going back to 0.6.0
 
-[Follow the return steps](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#going-back-to-050). Finish interrupted saves, disable account lookups and clear timer pauses with the timer stopped. For 0.5.0 or older, remove Jira from rules and channels, the Shodan account settings and `client_contacts` from `[dashboard]`, even when `false`. Keep a verified uncompressed backup.
+[Return to the previous release](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#going-back-to-060) with all three packages at matching versions where installed. Keep the current data so recorded contacts and pending deliveries stay intact.
+
+## Upgrading from 0.5.x or earlier
+
+[Review the 0.6.0 changes](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-05x-to-060) first. Check cron and timer schedules and point scripts at `current` before using `update versions` to review old installations. Removing a version cannot be undone. Review can show “Review 4000 inventory changes” for a large site list. Off and Auto leave those additions to you.
+
+Client progress supports Excel reports and `client-reports` exports a private ZIP. The `backup import` command prepares a copied backup on a new server. Before [returning to 0.5.0 or older](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#going-back-to-050), check pending Watch deliveries, remove Jira and Shodan account settings and remove `client_contacts` from `[dashboard]` even when `false`. Keep a verified uncompressed backup.
 
 ## Downloads
 
