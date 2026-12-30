@@ -775,6 +775,19 @@ def test_each_operation_uses_its_declared_permission(ops):
     assert submit(client, "/operations/run", operation="watch-notify").status_code == 403
 
 
+@pytest.mark.parametrize("operation", ["scan", "run"])
+def test_worker_passes_the_recorded_scan_identity_to_the_child(ops, operation):
+    _, _, app, client = ops
+    login(client)
+    script = "import os; print(os.environ['CVEBEACON_DASHBOARD_SCAN_ID'])"
+    set_builder(app, lambda *args, **kwargs: fake_job(script))
+    response = submit(client, "/operations/run", operation=operation)
+    manager = app.extensions["dashboard_jobs"]
+    job = manager.wait(job_id(response))
+    assert job.status == "succeeded"
+    assert manager.store.log_tail(job).strip() == job.scan_run_id
+
+
 def test_job_succeeds_records_log_and_audit(ops):
     _, users, app, client = ops
     login(client)

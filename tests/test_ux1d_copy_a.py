@@ -629,10 +629,13 @@ def test_040_upgrade_setting_checks_come_before_downtime():
         assert guidance in preflight
 
 
-def test_release_notes_include_the_060_operator_notes():
+def test_release_notes_cover_the_current_release_and_older_operators():
     root = Path(__file__).resolve().parents[1]
     notes = (root / ".github/release-notes.md").read_text(encoding="utf-8")
-    assert "## What's new in 0.6.0" in notes
+    assert f"## What's new in {__version__}" in notes
+    for fact in ("Needs attention", "Findings for imported rows", "update status", "hostname",
+                 "#upgrading-from-06x-to-070", "#going-back-to-060"):
+        assert fact in notes
     backup = (root / "docs/BACKUP.md").read_text(encoding="utf-8")
     assert "CVEBeacon 0.6.0 or later" in backup.split("## What a backup contains")[0]
     for fact in (
@@ -647,7 +650,11 @@ def test_release_notes_include_the_060_operator_notes():
         assert fact in notes
     upgrading = (root / "docs/UPGRADING.md").read_text(encoding="utf-8")
     assert "| 0.5.x |" in upgrading.split("## Native updater")[0]
-    assert upgrading.split("## Upgrading from ", 1)[1].startswith("0.5.x to 0.6.0\n")
+    assert "| 0.6.x |" in upgrading.split("## Native updater")[0]
+    assert upgrading.split("## Upgrading from ", 1)[1].startswith("0.6.x to 0.7.0\n")
+    current = upgrading.split("## Upgrading from 0.6.x to 0.7.0", 1)[1].split("## Upgrading from 0.5.x", 1)[0]
+    for fact in (">=0.7.0,<0.8", "update status", "### Going back to 0.6.0", "contact history"):
+        assert fact in current
     target = upgrading.split("## Upgrading from 0.5.x to 0.6.0", 1)[1].split("## Upgrading from 0.4.x", 1)[0]
     assert "## Upgrading from" not in target
     release, rollback = (" ".join(part.split()) for part in target.split("### Going back to 0.5.0"))

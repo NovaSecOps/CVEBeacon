@@ -453,12 +453,12 @@ def test_pruned_success_does_not_revive_a_failure_pending_audit(tmp_path, monkey
 # Finished scan to its findings
 
 
-def record_scan(config, *, incomplete=False):
+def record_scan(config, *, incomplete=False, run_id=None):
     asset = Asset("a", "Acme", "Widget", "1")
     vulnerability = Vulnerability("CVE-2026-9876", summary="Synthetic finding", cvss_score=8.0, cisa_kev=True)
     StateStore(config.database_path).record_scan([QueryResult(
         asset, (Finding(asset, vulnerability, A.AFFECTED, "high", "Synthetic evidence"),), (),
-        coverage=A.COVERAGE_UNKNOWN if incomplete else None)])
+        coverage=A.COVERAGE_UNKNOWN if incomplete else None)], run_id=run_id)
 
 
 @pytest.mark.parametrize("operation,status,code,shown", [
@@ -473,7 +473,7 @@ def test_finished_scan_links_to_its_findings(ops, operation, status, code, shown
     ops_login(client, "viewer")
     job = store.create(operation, "admin", [operation])
     store.mark_running(job.id)
-    record_scan(config, incomplete=code == 4)
+    record_scan(config, incomplete=code == 4, run_id=job.scan_run_id)
     assert "View latest findings" not in client.get(f"/operations/jobs/{job.id}").text
     store.finish(job.id, status, exit_code=code)
     detail = client.get(f"/operations/jobs/{job.id}").text
@@ -495,9 +495,20 @@ def test_job_distinguishes_a_later_scan(ops, monkeypatch, outcome, code, partial
     monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-01-01T10:00:00.200000+00:00")
     record_scan(config, incomplete=partial)
     detail = client.get(f"/operations/jobs/{job.id}").text
-    assert "A later scan is available" in detail and "Scan results are ready" not in detail
+    assert "A different scan is available" in detail and "Scan results are ready" not in detail
     assert ("Coverage is incomplete" in detail) == partial
     assert "Latest recorded scan" in detail and "View latest findings" in detail
+
+
+def test_matching_job_run_survives_a_clock_correction(ops, monkeypatch):
+    config, _, app, client = ops
+    ops_login(client)
+    monkeypatch.setattr(dashboard_jobs, "_utc_now", lambda: "2026-01-01T12:00:00+00:00")
+    job = finish(app.extensions["dashboard_jobs"].store, "scan", "succeeded", 0)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-01-01T11:59:58+00:00")
+    record_scan(config, run_id=job.scan_run_id)
+    page = client.get(f"/operations/jobs/{job.id}")
+    assert page.status_code == 200 and "Scan results are ready" in page.text
 
 
 def test_earlier_scan_in_same_second_does_not_count(ops, monkeypatch):

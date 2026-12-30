@@ -10,12 +10,12 @@
 {% set status_labels = {'queued': 'Queued', 'running': 'Running', 'succeeded': 'Succeeded', 'failed': 'Failed', 'cancelled': 'Cancelled'} %}
 {% call page_header('Job ' ~ job.id ~ ' · ' ~ job.label, 'What this job did, when it ran, and how it ended.') %}{{ link_button('Back to job history', url_for('operations.jobs'), kind='secondary') }}{% endcall %}
 {% if job.active %}{% call callout('info') %}<p>This page refreshes every two seconds while the job is queued or running.</p>{% endcall %}{% endif %}
-{% if scan %}{% call callout('info', 'A later scan is available' if scan.later else 'Scan results are ready') %}<p>Latest recorded scan · {{ stamp(scan.completed_at) }} · {{ 'Coverage is incomplete' if scan.status != 'completed' or scan.coverage_unknown_count else 'Finished' }}.
+{% if scan %}{% call callout('info', 'A later scan is available' if scan.superseded else 'A different scan is available' if scan.later else 'Scan results are ready') %}<p>Latest recorded scan · {{ stamp(scan.completed_at) }} · {{ 'Coverage is incomplete' if scan.status != 'completed' or scan.coverage_unknown_count else 'Finished' }}.
 {% if scan.coverage_unknown_count %}{{ inconclusive_assets(scan.coverage_unknown_count) }}. {% endif %}
 </p><p class="form-actions">
-{% if scan.imported %}<a href="{{ url_for('findings', import_job=job.id) }}">Findings for imported rows</a>{% endif %}
+{% if scan.imported %}<a href="{{ url_for('findings', import_job=job.id, scan_run=scan.run_id) }}">Findings for imported rows</a>{% endif %}
 {% if scan.client and not scan.later %}
-<a class="break" href="{{ url_for('findings', scan_client=scan.client) }}">Results for {{ scan.client }}</a>
+<a class="break" href="{{ url_for('findings', scan_client=scan.client, scan_run=scan.run_id) }}">Results for {{ scan.client }}</a>
 {% if scan.progress %}<a href="{{ url_for('watch.client_progress', client=scan.client, date=scan.completed_at[:10]) }}">Client progress</a>{% endif %}
 {% endif %}
 <a href="{{ url_for('findings', current='yes') }}">View latest findings</a></p>{% endcall %}{% endif %}

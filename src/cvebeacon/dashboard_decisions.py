@@ -13,6 +13,7 @@ from .applicability import identity_text, known_version
 from .config import load_config
 from .dashboard import _cvss_severity, _text, requires
 from .errors import ConfigurationError, StateError
+from .inventory import MAX_CONTRACT_TEXT
 from .locking import OperationLock
 from .models import Asset
 from .finding_decisions import REASONS, UNAVAILABLE, asset_key, decision_identity, end_reason, inactive
@@ -53,9 +54,13 @@ def _confirmed(stamp, now):
         return False
 
 
+def _decision_finding(row):
+    return row.get("decision_finding") or row.get("stored") or row["finding"]
+
+
 def blocked(data, row, asset, *, confirm_in=None):
     """Conditions that prevent showing or starting a dismissal."""
-    finding = row.get("stored", row["finding"])
+    finding = _decision_finding(row)
     vuln = finding["vulnerability"]
     key, advisory = row["key"]
     if finding.get("invalid_details"):
@@ -71,7 +76,7 @@ def blocked(data, row, asset, *, confirm_in=None):
         return "Could not verify the asset in the current inventory."
     if data["identities"].get(key) != asset_key(asset):
         return "Asset identity changed or removed from inventory."
-    if not _confirmed(row["last_seen"], data["now"]):
+    if not _confirmed(row.get("decision_seen", row["last_seen"]), data["now"]):
         return "Finding not confirmed within eight days."
     if finding["applicability"] not in {"affected", "needs_review"}:
         return "Only affected findings and findings needing review can be dismissed."
@@ -83,9 +88,13 @@ def blocked(data, row, asset, *, confirm_in=None):
         return reason
     if data["catalogs"] and not vuln["cve_id"]:
         return "Unknown KEV status. An enabled list requires a CVE, and this advisory has none."
+    if row.get("review_unknown"):
+        return "Cannot verify the dismissal against this saved observation. Check the latest finding."
     missing = [name for field, name in data["catalogs"]
                if vuln.get(field) is not False or field in row["unanswered"]]
     if missing:
+        if row.get("superseded"):
+            return f"Cannot verify the dismissal. No answer from {', '.join(missing)} for the latest finding."
         row["missing"] = missing
         return f"Unknown KEV status. No answer from {', '.join(missing)} when this finding was last confirmed."
     if confirm_in is not None:
@@ -150,7 +159,7 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
         if not prior and not detail:
             continue
         row.update(prior=None, dismissed=False, ended=False)
-        finding = row.get("stored", row["finding"])
+        finding = _decision_finding(row)
         asset = Asset(**finding["asset"])
         vuln = finding["vulnerability"]
         mapping = mappings.get((identity_text(asset.vendor), identity_text(asset.product))) if mappings else None
@@ -201,7 +210,7 @@ def register(app, config, users, store, snapshot, clock):
         form = request.form if writing else request.args
         if any(len(form.getlist(key)) != 1 for key in form):
             abort(400)
-        key = _text(form, "asset", required=True), _text(form, "advisory", required=True)
+        key = _text(form, "asset", required=True, limit=MAX_CONTRACT_TEXT), _text(form, "advisory", required=True)
         back = _text(form, "back", limit=16384) or url_for("findings")
         if back != url_for("findings") and not back.startswith(url_for("findings") + "?"):
             abort(400)

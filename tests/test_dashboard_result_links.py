@@ -885,6 +885,24 @@ def test_scan_only_cve_counts_retained_aliases_and_distinct_clients(results):
         assert "of 4 matching findings" in client.get(link).text
 
 
+def test_client_counts_do_not_mix_scans_during_a_refresh(results, monkeypatch):
+    _, store, client = results
+    original = dashboard_inventory.client_results
+
+    def replace_scan(*args, **kwargs):
+        prior = original(*args, **kwargs)
+        store.record_scan([QueryResult(Asset("a1", "Acme", "Widget", "1", client="ClientA"), (), ())])
+        return prior
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dashboard_inventory, "client_results", replace_scan)
+        page = client.get(DETAIL)
+        assert page.status_code == 200 and "Last successful scan · 0 findings" not in page.text
+        assert "Scan results changed" in page.text
+        reload_url = _link_for(page.text, "Reload client")
+    assert "Last successful scan · 0 findings" in client.get(reload_url).text
+
+
 def test_client_finding_links_count_rows_in_each_scope(results):
     _, store, client = results
     assets = [Asset(key, "Acme", "Widget", "1", client="ClientA") for key in ("a1", "a2")]
@@ -893,7 +911,10 @@ def test_client_finding_links_count_rows_in_each_scope(results):
     text = client.get(DETAIL).text
     first = _link_for(text, "Last successful scan · 2 findings")
     wider = _link_for(text, "Include older findings · 6 findings")
-    assert text.index(first) < text.index(wider)
-    assert first == "/findings?scan_client=ClientA" and wider == "/findings?client=ClientA"
+    assert unescape(text).index(first) < unescape(text).index(wider)
+    run = store.dashboard_snapshot()["successful"]["run_id"]
+    assert first == f"/findings?scan_client=ClientA&scan_run={run}" and wider == "/findings?client=ClientA"
     assert "of 2 matching findings" in client.get(first).text
     assert "of 6 matching findings" in client.get(wider).text
+    store.record_scan([QueryResult(assets[0], (), ())])
+    assert client.get(first).status_code == 410

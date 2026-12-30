@@ -4,6 +4,8 @@ from html import unescape
 import re
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 from cvebeacon.models import Applicability, Asset, Finding, HealthStatus, QueryResult, Vulnerability
 from cvebeacon.state import StateStore
 from test_dashboard import result
@@ -49,6 +51,21 @@ def test_attention_is_bounded_ranked_and_linked_to_the_exact_result(tmp_path):
     assert "Version evidence &lt;1&gt;" in page.split('class="row-details"')[0]
 
 
+def test_held_attention_link_explains_a_reassigned_asset(tmp_path):
+    config, client = sample(tmp_path)
+    panel = attention(client)
+    link = re.search(r'href="([^"]*exact_asset=ref-1[^"]*)"', panel)[1]
+    asset = Asset("ref-1", "Other", "New software", "9", client="South", system_id="desk-7")
+    config.inventory.path.write_text("asset_id,vendor,product,version,system_id,client\n"
+                                     "ref-1,Other,New software,9,desk-7,South\n")
+    item = Finding(asset, Vulnerability("CVE-2026-1231"), Applicability.AFFECTED, "high", "New evidence")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (item,), ())])
+    page = client.get(link)
+    assert page.status_code == 410 and "Refresh Home" in page.text
+    assert "New evidence" not in page.text and "Imported results" not in page.text
+    assert "New software" in attention(client)
+
+
 def test_asset_names_preserve_ids_and_historical_ownership(tmp_path):
     config, client = sample(tmp_path)
     assets = client.get("/assets?q=ref-2").text
@@ -59,6 +76,7 @@ def test_asset_names_preserve_ids_and_historical_ownership(tmp_path):
     assert 'href="/history?asset=ref-2"' in detail
     config.inventory.path.write_text("asset_id,vendor,product,version,client\nref-2,New,App,9,South\n")
     history = client.get("/history?asset=ref-2").text
+    assert 'name="asset" value="ref-2" maxlength="8192"' in history
     assert "Mail &amp; Files" in history and "North" in history and "South" not in history
     assert "CVE-2026-1232" not in attention(client)
 
@@ -121,25 +139,36 @@ def test_client_priorities_use_the_whole_successful_scan_and_keep_scope(deployme
         return Finding(target, vuln, Applicability.AFFECTED, "high", "Version matches")
 
     findings = tuple(record(asset, i) for i in range(100)) + (record(asset, 9999, True),)
+    # The scan ID can contain the same digits as the other client's CVE.
+    run = "09664e80-432d-4cb5-8080-d80b7c6dc870"
     StateStore(config.database_path).record_scan([
         QueryResult(asset, findings, ()), QueryResult(other, (record(other, 8080, True),), ()),
-    ])
+    ], run_id=run)
     text = client.get(detail).text
     block = text.split('id="scan-highlights"', 1)[1].split("</ol>", 1)[0]
     assert block.index("CVE-2026-9999") < block.index("CVE-2026-0000")
-    assert "Acme Mail" in block and "Known exploitation" in block and "8080" not in block
+    assert "Acme Mail" in block and "Known exploitation" in block
+    assert "CVE-2026-8080" not in block and "elsewhere" not in block
     link = unescape(re.search(r'href="([^"]*exact_advisory=CVE-2026-9999[^"]*)"', block)[1])
     assert parse_qs(urlsplit(link).query)["scan_client"] == ["North"]
+    assert parse_qs(urlsplit(link).query)["scan_run"] == [run]
     page = client.get(link).text
     assert "Version matches" in page and "CVE-2026-8080" not in page
     assert "CVE-2026-9999" in client.get(detail).text and len(reads) == 1
     StateStore(config.database_path).record_scan([QueryResult(asset, (record(asset, 1234),), ())])
+    stale = client.get(link)
+    assert stale.status_code == 410 and "A newer scan" in stale.text
     refreshed = client.get(detail).text
     assert "CVE-2026-1234" in refreshed and "CVE-2026-9999" not in refreshed
     assert len(reads) == 2 and reads[0][1] != reads[1][1]
 
 
-def test_web_system_label_uses_only_the_matching_saved_site(tmp_path):
+@pytest.mark.parametrize("entry", [
+    {"hostname": "portal.example"},
+    {"hostname": "Portal.EXAMPLE."},
+    {"url": "https://Portal.Example:8443/private-path"},
+])
+def test_web_system_label_uses_only_the_matching_saved_site(tmp_path, entry):
     from cvebeacon import web_assets
     from cvebeacon.web_inventory import web_system_id
 
@@ -148,13 +177,13 @@ def test_web_system_label_uses_only_the_matching_saved_site(tmp_path):
     key = web_system_id("North", site)
     path, _ = web_assets.paths(config, "North")
     web_assets.save_allowlist(path, {"client": "North", "assets": [
-        {"hostname": site}, {"hostname": "unrelated.example"},
+        {"url": "invalid"}, entry, {"hostname": "unrelated.example"},
     ]})
     config.inventory.path.write_text(
         f"asset_id,vendor,product,version,system_id,client\nref,Acme,Mail,4,{key},North\n")
     for url in ("/assets", "/asset?asset_id=ref", "/findings?view=coverage"):
         text = client.get(url).text
-        assert site in text and "unrelated.example" not in text
+        assert site in text and "unrelated.example" not in text and "private-path" not in text
     assert key in client.get("/asset?asset_id=ref").text
     for url in ("/assets?q=PORTAL", "/findings?view=coverage&q=PORTAL", "/findings?view=coverage&system_id=portal"):
         assert "Acme Mail" in client.get(url).text, url
@@ -164,6 +193,9 @@ def test_web_system_label_uses_only_the_matching_saved_site(tmp_path):
     for url in ("/findings?q=portal.example", "/findings?system_id=PORTAL", f"/findings?system_id={key}"):
         assert "CVE-2026-1234" in client.get(url).text, url
     assert "CVE-2026-1234" not in client.get("/findings?q=unrelated.example").text
+    for url in ("/history?asset=ref", "/event/1"):
+        page = client.get(url)
+        assert page.status_code == 200 and site in page.text and "unrelated.example" not in page.text
     web_assets.save_allowlist(path, {"client": "North", "assets": []})
     text = client.get("/assets").text
     assert site not in text and key in text

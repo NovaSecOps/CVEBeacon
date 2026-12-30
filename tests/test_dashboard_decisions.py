@@ -124,6 +124,144 @@ def scan_clock(monkeypatch):
     return Clock
 
 
+def test_saved_finding_keeps_the_existing_dismissal(ready):
+    config, store, _, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
+    answer = catalog_result("cisa_kev")
+    run, _ = store.record_scan([answer])
+    results = client.application.extensions["import_results"]
+    sid = client.get_cookie(dashboard.ACCOUNT_COOKIE).value
+    token = results.save(sid, "Example", "saved", [answer.asset])
+    results.attach(sid, token, 1, run)
+    scopes = ({"scan_client": "Example"}, {"successful": "yes", "exact_cve": CVE}, {"import_job": 1})
+    dismiss(client)
+    for scope in scopes:
+        opened = client.get("/findings", query_string=dict(scope, scan_run=run, work="open"))
+        link = unescape(re.search(r'href="([^"]+)">Show [^<]*dismissed', opened.text)[1])
+        assert f"scan_run={run}" in link and all(f"{key}={value}" in link for key, value in scope.items())
+        page = client.get(link)
+        assert page.status_code == 200 and "Dismissed by admin" in page.text
+    reopen = form(detail(client), "reopen")
+    assert client.post(URL, data={**reopen, "note": "Feature enabled"}).status_code == 303
+    for scope in scopes:
+        page = client.get("/findings", query_string=dict(scope, scan_run=run, work="open"))
+        assert page.status_code == 200 and "Reopened manually" in page.text
+    dismiss(client)
+
+    # A previous negative answer is not fresh evidence after a list is disabled.
+    run, _ = store.record_scan([catalog_result("cisa_kev", HealthStatus.DISABLED)])
+    page = client.get("/findings", query_string=dict(scan_client="Example", scan_run=run))
+    assert "No answer from CISA KEV" in page.text and "Dismissed by admin" not in page.text
+
+
+def test_saved_decision_survives_unrelated_partial_scan(ready):
+    config, store, _, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
+    answer = catalog_result("cisa_kev")
+    run, _ = store.record_scan([answer])
+    dismiss(client)
+    other = replace(answer.asset, asset_id="b")
+    store.record_scan([replace(answer, asset=other, findings=())], inventory_incomplete=True)
+    assert active(client)
+    scope = dict(scan_client="Example", scan_run=run)
+    page = client.get("/findings", query_string=dict(scope, work="dismissed"))
+    assert page.status_code == 200 and "Dismissed by admin" in page.text
+    assert "Check latest finding" in page.text
+    assert "Dismissed by admin" not in client.get("/findings", query_string=dict(scope, work="open")).text
+    reopen = form(detail(client), "reopen")
+    assert client.post(URL, data={**reopen, "note": "Feature enabled"}).status_code == 303
+    page = client.get("/findings", query_string=dict(scope, work="open"))
+    assert "Reopened manually" in page.text and "Check latest finding" in page.text
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_saved_work_uses_the_current_decision_after_repeat_observation(ready, scan_clock, enabled):
+    config, store, _, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=enabled)))
+    answer = catalog_result("cisa_kev")
+    run, _ = store.record_scan([answer])
+    dismiss(client)
+    scan_clock.instant += timedelta(minutes=1)
+    store.record_scan([answer], inventory_incomplete=True)
+    assert active(client)
+    scope = dict(scan_client="Example", scan_run=run)
+    page = client.get("/findings", query_string=dict(scope, work="dismissed"))
+    assert page.status_code == 200 and "Dismissed by admin" in page.text
+    assert "Check latest finding" in page.text
+    assert CVE not in client.get("/findings", query_string=dict(scope, work="open")).text
+    updated = catalog_result("cisa_kev")
+    item = updated.findings[0]
+    risk = replace(item.vulnerability, cisa_kev=True)
+    store.record_scan([replace(updated, findings=(replace(item, vulnerability=risk),))], inventory_incomplete=True)
+    assert not active(client)
+    page = client.get("/findings", query_string=dict(scope, work="open"))
+    assert CVE in page.text and "Dismissal ended" in page.text
+    assert "CISA: Not listed" in page.text  # The evidence remains the saved answer.
+
+
+def test_saved_finding_keeps_the_scanned_system_after_a_move(ready):
+    config, store, _, client = ready
+    original = observation()
+    asset = replace(original.asset, system_id="desk-before")
+    run, _ = store.record_scan([replace(original, asset=asset, findings=(
+        replace(original.findings[0], asset=asset),))])
+    inventory(config, system="desk-after")
+    page = client.get("/findings", query_string=dict(scan_client="Example", scan_run=run))
+    assert page.status_code == 200
+    heading = page.text.split('class="finding-asset-head"', 1)[1].split("</header>", 1)[0]
+    assert "desk-before" in heading and "desk-after" not in heading
+    assert "Historical observation" in page.text and "View current asset" in page.text
+
+
+def test_saved_review_does_not_borrow_a_newer_answer_on_a_tied_clock(ready, scan_clock):
+    config, store, _, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
+    answer = catalog_result("cisa_kev")
+    run, _ = store.record_scan([answer])
+    dismiss(client)
+    store.record_scan([catalog_result("cisa_kev", HealthStatus.DISABLED)], inventory_incomplete=True)
+    page = client.get("/findings", query_string=dict(scan_client="Example", scan_run=run, work="open"))
+    assert page.status_code == 200 and "Cannot verify the dismissal" in page.text
+    assert "Dismissed by admin" not in page.text
+
+
+def test_decision_from_exact_findings_with_a_long_asset_id(ready):
+    config, store, _, client = ready
+    answer = observation()
+    asset = replace(answer.asset, asset_id="a" * 8192)
+    config.inventory.path.write_text("asset_id,vendor,product,version,client\n"
+                                     f"{asset.asset_id},Acme,Widget,1,Example\n", encoding="utf-8")
+    store.record_scan([replace(answer, asset=asset, findings=(replace(answer.findings[0], asset=asset),))])
+    page = client.get("/findings", query_string=dict(exact_asset=asset.asset_id))
+    data = form(detail(client, page))
+    data.update(reason="Feature unused", note=NOTE)
+    confirmation = client.post(URL, data=data)
+    assert confirmation.status_code == 200
+    response = client.post(URL, data=form(confirmation, "confirm"))
+    assert response.status_code == 303 and "Dismissed by admin" in client.get(response.location).text
+
+
+def test_saved_result_does_not_invent_a_change_after_an_incomplete_scan(ready):
+    _, store, _, client = ready
+    run = store.dashboard_snapshot()["successful"]["run_id"]
+    store.record_scan([observation()], inventory_incomplete=True)
+    page = client.get("/findings", query_string=dict(scan_client="Example", scan_run=run))
+    assert page.status_code == 200
+    assert "A later scan recorded a different result." not in page.text
+    assert "A newer scan is incomplete." in page.text
+    assert "Findings from the last successful scan" in page.text
+
+
+def test_saved_client_uses_the_scanned_spelling(ready):
+    config, store, _, client = ready
+    run = store.dashboard_snapshot()["successful"]["run_id"]
+    inventory(config, client="EXAMPLE")
+    page = client.get("/findings", query_string=dict(scan_client="EXAMPLE", scan_run=run))
+    assert page.status_code == 200 and CVE in page.text
+    assert "Scanned for Example" not in page.text
+    assert 'name="scan_client" value="Example"' in page.text
+
+
 def test_decision_round_trip_and_privacy(ready, caplog):
     config, store, users, client = ready
     page = client.get("/findings")
@@ -2051,6 +2189,10 @@ def test_same_time_scans_do_not_end_a_newer_decision(ready, monkeypatch):
     run, _ = store.record_scan([observation(cvss_score=9.9)])
     assert "1 dismissal ended in the last scan" in client.get("/").text
     assert "1 matching finding" in client.get("/findings?work=ended").text
+    scoped = client.get("/findings", query_string=dict(scan_client="Example", scan_run=run))
+    link = unescape(re.search(r'href="([^"]+)">1 dismissal ended in the last scan', scoped.text)[1])
+    assert f"scan_run={run}" in link and "scan_client=Example" in link
+    assert "1 matching finding" in client.get(link).text
     dismiss(client)
     assert active(client)
     with users.transaction() as db:

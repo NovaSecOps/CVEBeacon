@@ -152,7 +152,7 @@ def test_idle_timer_recovers_attempts_without_inventing_a_scan(monitor, monkeypa
 
 
 @pytest.mark.parametrize("command", ["scan", "run"])
-def test_future_scan_stays_selected_and_warns_on_home_and_cli(monitor, monkeypatch, capsys, command):
+def test_future_scan_warns_but_latest_save_selects_the_result(monitor, monkeypatch, capsys, command):
     config, store, args = monitor
 
     now = NOW
@@ -169,14 +169,15 @@ def test_future_scan_stays_selected_and_warns_on_home_and_cli(monitor, monkeypat
         first, _ = store.record_scan([result()])
     assert cli.main([*args, command]) == 0
     output = capsys.readouterr().err
-    assert store.dashboard_snapshot()["latest"]["run_id"] == first
+    latest = store.dashboard_snapshot()["latest"]["run_id"]
+    assert latest != first
     with store.reading() as db:
-        assert db.execute("SELECT run_id FROM runs ORDER BY rowid DESC").fetchone()[0] != first
+        assert db.execute("SELECT run_id FROM runs ORDER BY rowid DESC").fetchone()[0] == latest
     client = dashboard.create_app(config).test_client()
     home = client.get("/").text
     for text in (home, output):
         assert "clock was wrong" in text and "2026-11-25 08:00:00 UTC" in text
-        assert "newer scans" in text and "until" in text
+        assert "Check the server clock" in text and "wrong period" in text
     now = FUTURE
     assert "clock was wrong" not in client.get("/").text
     monkeypatch.setattr(state, "_timestamp", lambda: now.isoformat())

@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import sqlite3
+import uuid
 from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -18,7 +19,9 @@ from cvebeacon.models import (
     Asset,
     Evidence,
     Finding,
+    HealthStatus,
     QueryResult,
+    SourceHealth,
     Vulnerability,
 )
 from cvebeacon.state import StateStore
@@ -81,26 +84,15 @@ def _record(
         QueryResult(item[0].asset, tuple(item), ())
         for item in by_asset.values()
     ]
-    run_id, _ = store.record_scan(results)
+    store.initialize()
+    run_id = str(uuid.uuid4())
     by_key = {
         (item.asset.asset_id, item.vulnerability.primary_id.casefold()): item
         for item in findings
     }
     with store.transaction() as db:
-        for index, (
-            (asset_id, advisory_id),
-            (first_seen, last_seen),
-        ) in enumerate(times.items()):
-            db.execute(
-                "UPDATE scan_finding_details SET first_seen=?,last_seen=? "
-                "WHERE run_id=? AND asset_id=? AND advisory_id=?",
-                (first_seen, last_seen, run_id, asset_id, advisory_id),
-            )
-            db.execute(
-                "UPDATE current_findings SET first_seen=?,last_seen=? "
-                "WHERE asset_id=? AND cve_id=? COLLATE NOCASE",
-                (first_seen, last_seen, asset_id, advisory_id),
-            )
+        # Save historical rows first, just as a sequence of real scans would.
+        for index, ((asset_id, advisory_id), (first_seen, _)) in enumerate(times.items()):
             finding = by_key[(asset_id, advisory_id.casefold())]
             history_run = f"history-{run_id}-{index}"
             db.execute(
@@ -150,6 +142,19 @@ def _record(
                         finding.applicability.value,
                     ),
                 )
+    store.record_scan(results, run_id=run_id)
+    with store.transaction() as db:
+        for (asset_id, advisory_id), (first_seen, last_seen) in times.items():
+            db.execute(
+                "UPDATE scan_finding_details SET first_seen=?,last_seen=? "
+                "WHERE run_id=? AND asset_id=? AND advisory_id=?",
+                (first_seen, last_seen, run_id, asset_id, advisory_id),
+            )
+            db.execute(
+                "UPDATE current_findings SET first_seen=?,last_seen=? "
+                "WHERE asset_id=? AND cve_id=? COLLATE NOCASE",
+                (first_seen, last_seen, asset_id, advisory_id),
+            )
     return run_id
 
 
@@ -389,6 +394,36 @@ def test_old_details_are_pruned_but_latest_successful_is_kept(tmp_path):
         }
     assert "old-success" in remaining
     assert "old-failed" not in remaining
+
+
+def test_clock_correction_preserves_both_export_snapshots_until_they_agree(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.db")
+
+    def save(hour, client, *, partial=False):
+        stamp = f"2026-10-01T{hour:02d}:00:00+00:00"
+        monkeypatch.setattr("cvebeacon.state._timestamp", lambda: stamp)
+        asset = Asset("a", "Example", "Widget", "1", client=client)
+        item = _finding(asset, cve_id="CVE-2026-1200", state=Applicability.AFFECTED)
+        run, _ = store.record_scan([QueryResult(asset, (item,), ())], inventory_incomplete=partial)
+        return run
+
+    def details():
+        with store.reading() as db:
+            return dict(db.execute(
+                "SELECT run_id,json_extract(payload_json,'$.asset.client') FROM scan_finding_details"
+            ))
+
+    original = save(10, "North")
+    corrected = save(9, "South")
+    assert details() == {original: "North", corrected: "South"}
+    snapshot = read_latest_successful_scan(store.path)
+    assert snapshot.run_id == corrected and snapshot.findings[0].client == "South"
+    latest = save(8, "West")
+    save(11, "East", partial=True)
+    assert details() == {original: "North", latest: "West"}
+    assert read_latest_successful_scan(store.path).run_id == latest
+    aligned = save(10, "Central")
+    assert details() == {aligned: "Central"}
 
 
 def test_new_successful_run_replaces_previous_details(tmp_path):
@@ -1056,6 +1091,110 @@ def _drop_tables(path: Path, *tables: str) -> None:
         for table in tables:
             db.execute(f"DROP TABLE IF EXISTS {table}")
         db.commit()
+
+
+@pytest.mark.parametrize("partial_time", ["10:01", "10:00"])
+def test_upgrade_with_pruned_details_keeps_previous_export(tmp_path, monkeypatch, capsys, partial_time):
+    store = StateStore(tmp_path / "state.db")
+
+    def save(time, client, *, partial=False):
+        stamp = f"2026-10-01T{time}:00+00:00"
+        monkeypatch.setattr("cvebeacon.state._timestamp", lambda: stamp)
+        asset = Asset("a", "Example", "Widget", "1", client=client)
+        item = _finding(asset, cve_id="CVE-2026-1200", state=Applicability.AFFECTED)
+        run, _ = store.record_scan([QueryResult(asset, (item,), ())], inventory_incomplete=partial)
+        return run
+
+    save("12:00", "North")
+    _export(tmp_path, "--include-clients")
+    output = tmp_path / "bundle.json"
+    previous = output.read_bytes()
+    selected = save("10:00", "South")
+    save(partial_time, "West", partial=True)
+    # 0.6.0 kept only the successful snapshot with the latest timestamp.
+    with store.transaction() as db:
+        db.execute("DELETE FROM scan_finding_details WHERE run_id=?", (selected,))
+    assert cli.main(["--config", str(_config(tmp_path)), "export", "stix", "--output", str(output)]) == 2
+    assert "run a successful scan" in capsys.readouterr().err
+    assert output.read_bytes() == previous
+    save("12:01", "South")
+    _export(tmp_path, "--include-clients")
+    assert b"South" in output.read_bytes() and b"North" not in output.read_bytes()
+
+
+def test_partial_scan_cannot_add_a_match_to_an_empty_export_on_a_tied_clock(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.db")
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-10-01T10:00:00+00:00")
+    asset = Asset("a", "Example", "Widget", "1")
+    for state, partial in [(Applicability.NOT_AFFECTED, False), (Applicability.AFFECTED, True)]:
+        item = _finding(asset, cve_id="CVE-2026-1200", state=state)
+        store.record_scan([QueryResult(asset, (item,), ())], inventory_incomplete=partial)
+    _drop_tables(store.path, "scan_finding_details")
+    snapshot = read_latest_successful_scan(store.path)
+    assert not select_findings(snapshot.findings)
+
+
+def test_partial_detail_set_cannot_publish_an_incomplete_export(tmp_path):
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Example", "Widget", "1")
+    items = (
+        _finding(asset, cve_id="CVE-2026-1200", state=Applicability.AFFECTED),
+        _finding(asset, advisory_id="ghsa-lower-case", aliases=("CVE-2026-1201",),
+                 state=Applicability.NEEDS_REVIEW),
+    )
+    store.record_scan([QueryResult(asset, items, ())])
+    assert len(read_latest_successful_scan(store.path).findings) == 2
+    with store.transaction() as db:
+        db.execute("DELETE FROM scan_finding_details WHERE advisory_id='ghsa-lower-case'")
+    destination = tmp_path / "bundle.json"
+    with pytest.raises(StateError, match="run a successful scan"):
+        export_stix(store.path, destination)
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_export_rejects_retained_evidence_after_client_removed(tmp_path, monkeypatch, legacy):
+    store = StateStore(tmp_path / "state.db")
+    cve = "CVE-2026-1200"
+    health = tuple(SourceHealth(name, HealthStatus.OK, FIXED, "OK")
+                   for name in ("nvd", "cve_list", "euvd", "cisa_kev"))
+    for owner, stamp, uncertain in [("North", "12:00", False), ("", "10:00", True)]:
+        now = f"2026-10-01T{stamp}:00+00:00"
+        monkeypatch.setattr("cvebeacon.state._timestamp", lambda: now)
+        asset = Asset("a", "Example", "Widget", "1", client=owner)
+        evidence = (Evidence("cisa_kev", "known_exploitation", "Listed", details={"cveID": cve}),)
+        item = Finding(asset, Vulnerability(cve, cisa_kev=uncertain), Applicability.AFFECTED,
+                       "high", "Observation", evidence=evidence if uncertain else ())
+        run, _ = store.record_scan([QueryResult(asset, (item,), health, discovery_inconclusive=uncertain)])
+    # With the exact scan details the new observation is safely unassigned.
+    snapshot = read_latest_successful_scan(store.path)
+    assert [item.client for item in snapshot.findings] == [""]
+    with store.transaction() as db:
+        stamp, payload = db.execute("SELECT last_seen,payload_json FROM current_findings").fetchone()
+        assert stamp == now and json.loads(payload)["asset"]["client"] == "North"
+        assert json.loads(payload)["_outage"]
+        # Simulate details pruned by 0.6.0 after the clock moved back.
+        db.execute("DELETE FROM scan_finding_details WHERE run_id=?", (run,))
+    if legacy:
+        _drop_tables(store.path, "scan_finding_details")
+    output = tmp_path / "bundle.json"
+    output.write_bytes(b"previous")
+    with pytest.raises(StateError, match="run a successful scan"):
+        export_stix(store.path, output, client="North", include_clients=True)
+    assert output.read_bytes() == b"previous"
+
+
+def test_explicit_blank_scan_client_takes_priority_over_payload(tmp_path):
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Example", "Widget", "1", client="North")
+    item = _finding(asset, cve_id="CVE-2026-1200", state=Applicability.AFFECTED)
+    store.record_scan([QueryResult(asset, (item,), ())])
+    with store.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='',client_key=''")
+    snapshot = read_latest_successful_scan(store.path)
+    assert [item.client for item in snapshot.findings] == [""]
+    assert not select_findings(snapshot.findings, client="North")
+    assert all(not item.client for item in snapshot.run_history)
 
 
 def test_old_state_fallback_matches_primary_and_keeps_lowercase_advisory(tmp_path):

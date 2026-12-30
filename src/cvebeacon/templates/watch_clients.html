@@ -89,7 +89,7 @@
     {% endif %}
   </div>
   {% endfor %}
-  <div><strong>Assets needing review · {% if detail %}{{ review_assets(client) }}{% else %}{{ client.review_assets }}{% endif %}</strong></div>
+  <div><strong>Assets needing review · {% if detail %}{{ review_assets(client, scan) }}{% else %}{{ client.review_assets }}{% endif %}</strong></div>
   {% if detail %}<div><a href="{{ url_for('watch.events', client=client.name) }}" aria-label="View alerts for {{ client.name }}">View alerts</a><br>
     <a href="{{ url_for('web.index', client=client.name) }}" aria-label="Web assets for {{ client.name }}">Web assets</a></div>{% endif %}
   {% if client.omitted_findings %}<p class="muted">{{ client.findings|length }} advisories shown and {{ client.omitted_findings }} more.</p>{% endif %}

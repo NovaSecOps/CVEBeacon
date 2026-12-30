@@ -60,6 +60,8 @@
 {% if import_receipt %}
 {% call callout('success', 'Inventory saved.') %}Review the updated lists below.{% endcall %}
 {% if can_manage and 'run' in permissions %}{{ inventory_scan(csrf, receipt=import_receipt) }}{% endif %}
+{% elif can_manage and request.args.get('saved') %}
+{% call callout('warning', 'Import confirmation expired or changed') %}Check the saved lists below before importing again.{% endcall %}
 {% endif %}
 {% if session.pop('review_import', false) %}{% call callout('warning') %}Your session ended before we could process that request. Check the saved lists below.{% endcall %}{% endif %}
 {% if storage_warning %}{% call callout('warning', 'Inventory storage could not be read') %}<p>Check inventory storage and try again.</p>{% endcall %}{% endif %}

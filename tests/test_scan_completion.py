@@ -83,6 +83,19 @@ def mixed(tmp_path, monkeypatch):
     app.extensions["dashboard_jobs"].shutdown()
 
 
+def test_only_a_dashboard_child_uses_the_assigned_scan_id(mixed, monkeypatch):
+    config, store, _ = mixed
+    inventory(config, [ROWS[0]])
+    assigned = "352c2765-f712-5846-a18a-80b245f160c5"
+    monkeypatch.setenv("CVEBEACON_DASHBOARD_SCAN_ID", assigned)
+    monkeypatch.delenv("CVEBEACON_DASHBOARD_JOB", raising=False)
+    assert cli._run_scan(config) in {0, 4}
+    assert store.dashboard_snapshot()["latest"]["run_id"] != assigned
+    monkeypatch.setenv("CVEBEACON_DASHBOARD_JOB", "1")
+    assert cli._run_scan(config) in {0, 4}
+    assert store.dashboard_snapshot()["latest"]["run_id"] == assigned
+
+
 def test_ordinary_inventory_updates_clients_home_alerts_and_exports(mixed):
     config, store, browser = mixed
     inventory(config, [ROWS[i // 8 % len(ROWS)] for i in range(300)])

@@ -51,6 +51,13 @@ The source is the newest inventory run with `status='completed'` in the state
 database. Asset coverage warnings can occur in a completed run. An unreadable
 inventory or a failed required lookup leaves the last successful run in place.
 Check Coverage before interpreting an empty export.
+
+If the scan lists affected or review findings whose evidence cannot be
+verified, the export stops before replacing the output file. This can
+happen after upgrading a database where the clock moved back and an
+older release discarded scan details. Check the system clock, run a
+successful inventory scan and export again.
+
 An empty state or a filter that matches nothing still produces a valid bundle:
 the `objects` member is omitted, because STIX 2.1 `objects` is an optional set
 of one or more objects rather than an empty list.
@@ -206,9 +213,11 @@ before merging them.
 - Applicability evidence, reasons, CVSS, EPSS, and KEV details are not copied into
   this version of the bundle. The state and source names are preserved; inspect
   the normal report or history for the full evidence.
-- Only the newest successful run's finding snapshot is retained. Detail rows for
-  every other run are pruned by later scans, so the table stays bounded to one
-  run's findings; monitoring history and events are not pruned by this policy.
+- The export uses the last successful scan saved. If the clock moves back,
+  CVEBeacon also keeps the successful scan with the latest timestamp so
+  0.6.0 can still export it on return. At most two scans keep full details.
+  Once the same successful scan is latest in both orders, only its details
+  remain. Monitoring history and events are unaffected.
 - A malformed row in the advisory `current_findings` history is skipped and
   counted rather than blocking the export. A malformed row in the selected
   successful run remains a hard error because it is part of the exported
@@ -226,8 +235,9 @@ before merging them.
 - The bundle is produced without the optional `stix2` package. The test suite
   checks required properties, ID formats, references, and timestamp forms with a
   small offline validator, not with a third-party schema implementation.
-- A state database written before run-scoped finding details existed is read
-  through a conservative fallback. The fallback matches advisory identifiers
-  without case sensitivity and only accepts current-finding rows whose
-  `last_seen` is the selected successful run. Run a scan with the current
-  version to store exact per-run details.
+- Only databases without the scan details table use the current findings
+  cache. The export checks advisory IDs without regard to case and requires
+  `last_seen` to match the successful scan. It stops if a later scan shares
+  that timestamp or the cache carries evidence from an earlier scan. A
+  saved blank client always means unassigned. Run a successful scan with the
+  current version to store exact per-run details.

@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -28,9 +29,12 @@ import httpx
 
 from cvebeacon.config import HttpConfig, UpdateConfig, load_config
 from cvebeacon.http import HttpClient
-from cvebeacon import updater as u
+from cvebeacon import __version__, updater as u
 
 ROOT = Path(__file__).resolve().parents[1]
+# Use consecutive patches within the supported companion dependency range.
+SERIES, PATCH = __version__.rsplit(".", 1)
+BASE, UPDATE, FAILURE = (f"{SERIES}.{int(PATCH) + offset}" for offset in range(3))
 
 
 def run(arguments, **kwargs):
@@ -43,9 +47,13 @@ def run(arguments, **kwargs):
 def build(source, assets, version):
     for project in (source, source / "extensions", source / "automation"):
         text = (project / "pyproject.toml").read_text()
-        import re
         text = re.sub(r'^version = "[^"]+"', f'version = "{version}"', text, count=1, flags=re.MULTILINE)
         (project / "pyproject.toml").write_text(text)
+        package = "cvebeacon" if project == source else f"cvebeacon_{project.name}"
+        module = project / "src" / package / "__init__.py"
+        runtime = re.sub(r'^__version__ = "[^"]+"', f'__version__ = "{version}"',
+                         module.read_text(), count=1, flags=re.MULTILINE)
+        module.write_text(runtime)
     run([sys.executable, "-m", "pip", "wheel", "--no-index", "--no-deps", "--no-build-isolation", "--wheel-dir", assets,
          source, source / "extensions", source / "automation"])
 
@@ -113,7 +121,7 @@ class ScratchNative(u.Native):
 
     def probe(self, expected_version=None):
         super().probe(expected_version)
-        if self.force_failure and expected_version == "0.1.2":
+        if self.force_failure and expected_version == FAILURE:
             self.force_failure = False
             # Real health succeeded first. Modify all state to prove restoration.
             with sqlite3.connect(self.policy.data / "ledger.sqlite3") as db:
@@ -137,7 +145,7 @@ def acceptance(wheelhouse):
         signers = scratch / "signers"
         signers.write_text('cvebeacon-release namespaces="cvebeacon-release" ' + key.with_suffix(".pub").read_text())
         releases = {}
-        for version in ("0.1.0", "0.1.1", "0.1.2"):
+        for version in (BASE, UPDATE, FAILURE):
             assets = scratch / version
             assets.mkdir()
             for wheel in wheelhouse.glob("*.whl"):
@@ -151,7 +159,7 @@ def acceptance(wheelhouse):
             run(["ssh-keygen", "-Y", "sign", "-f", key, "-n", "cvebeacon-release", manifest])
             releases[version] = assets
         print("Built and signed three local release versions.", flush=True)
-        advertised = ["0.1.1"]
+        advertised = [UPDATE]
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -195,22 +203,22 @@ def acceptance(wheelhouse):
         log = stack.enter_context((scratch / "dashboard.log").open("wb"))
         native = ScratchNative(policy, port, log)
         stack.callback(native.freeze, policy.units)
-        native.install(prefix / ".venv", releases["0.1.0"], list(u.PACKAGES), "0.1.0")
+        native.install(prefix / ".venv", releases[BASE], list(u.PACKAGES), BASE)
         transport = stack.enter_context(httpx.Client(transport=LocalTransport(server.server_port)))
         http = HttpClient(HttpConfig(retries=0), client=transport)
         remote = u.Releases(UpdateConfig(enabled=True), http)
         # Ownership is tested separately. This harness is deliberately rootless.
         stack.enter_context(patch.object(u, "protected", lambda path, **kwargs: Path(path)))
         updater = u.Updater(policy, native, remote)
-        assert updater.adopt()["version"] == "0.1.0"
+        assert updater.adopt()["version"] == BASE
         native.start(policy.units)
-        native.probe("0.1.0")
+        native.probe(BASE)
         state = u.check(config, http=http)
-        assert state["available"] == "0.1.1"
-        assert updater.apply("0.1.1")["result"] == "updated"
-        assert updater.current().name == "0.1.1"
+        assert state["available"] == UPDATE
+        assert updater.apply(UPDATE)["result"] == "updated"
+        assert updater.current().name == UPDATE
         print("Adopt, API check, signature verification, offline install, migration and HTTP health passed.", flush=True)
-        advertised[0] = "0.1.2"
+        advertised[0] = FAILURE
         # A separate updater process dies after a real migration, before switch.
         context = scratch / "interruption.json"
         context.write_text(json.dumps({"prefix": str(prefix), "config": str(config_path), "data": str(data),
@@ -223,7 +231,7 @@ def acceptance(wheelhouse):
             native.dashboard.wait(timeout=15)
             native.dashboard = None
         pending = json.loads((prefix / "update-journal.json").read_text())
-        assert pending["phase"] == "migrating" and updater.current().name == "0.1.1"
+        assert pending["phase"] == "migrating" and updater.current().name == UPDATE
         blocked = subprocess.run([str(prefix / "current/.venv/bin/cvebeacon"), "--config", str(config_path), "watch", "status"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=u.SAFE_ENV)
         assert blocked.returncode == 2 and b"recovery" in blocked.stderr
         blocked_module = subprocess.run([str(prefix / "current/.venv/bin/python"), "-m", "cvebeacon", "--config", str(config_path), "watch", "status"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=u.SAFE_ENV)
@@ -232,21 +240,21 @@ def acceptance(wheelhouse):
         with sqlite3.connect(data / "ledger.sqlite3") as db:
             assert db.execute("SELECT value FROM sentinel").fetchone()[0] == "preserved"
             assert [row[1] for row in db.execute("PRAGMA table_info(sentinel)")] == ["value"]
-        native.probe("0.1.1")
+        native.probe(UPDATE)
         print("Forced process interruption after migration blocked writers and recovered the original schema, data and dashboard.", flush=True)
-        shutil.rmtree(prefix / "releases/0.1.2")  # Only the failed scratch staging directory.
+        (prefix / "releases" / FAILURE).rename(scratch / "interrupted-staging")
         updater = u.Updater(policy, native, remote)
         native.force_failure = True
         try:
-            updater.apply("0.1.2")
+            updater.apply(FAILURE)
         except u.UpdateError as error:
             assert "previous release and state restored" in str(error)
         else:
             raise AssertionError("forced update failure was not rolled back")
-        assert updater.current().name == "0.1.1"
+        assert updater.current().name == UPDATE
         with sqlite3.connect(data / "ledger.sqlite3") as db:
             assert db.execute("SELECT value FROM sentinel").fetchone()[0] == "preserved"
-        native.probe("0.1.1")
+        native.probe(UPDATE)
         assert json.loads((prefix / "update-result.json").read_text())["result"] == "rolled-back"
         print("Forced failure restored the previous symlink, SQLite state and healthy dashboard.", flush=True)
 
@@ -271,7 +279,7 @@ def interrupt_apply(context):
                 os._exit(77)
             return result
         native.command = interrupted
-        u.Updater(policy, native, u.Releases(UpdateConfig(enabled=True), http)).apply("0.1.2")
+        u.Updater(policy, native, u.Releases(UpdateConfig(enabled=True), http)).apply(FAILURE)
         raise AssertionError("interruption was not reached")
 
 

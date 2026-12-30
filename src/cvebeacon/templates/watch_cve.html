@@ -1,16 +1,17 @@
 {% extends 'base.html' %}
 {% set nav_active = 'watch.explorer' %}
-{% from 'watch_macros.html' import value, day, stamp, report_mark, deliveries, exploitation, event_kind, identity_mode, software, record_software, reasons %}
+{% from 'watch_macros.html' import scan_notice, value, day, stamp, report_mark, deliveries, exploitation, event_kind, identity_mode, software, record_software, reasons %}
 {% from 'ui.html' import page_header, card, callout, link_button, table_wrap, badge, severity_badge, kev_badge, exploited_badge, applicability_badge, field, button, term, task_list %}
 {% block title %}{{ cve_id }} · Watch · CVEBeacon{% endblock %}
 {% block content %}
-{% if match and match.software %}{% set lead = 'In your inventory: ' ~ software(match.software, partial=match.partial) %}
+{% if match and match.software %}{% set lead = 'In the last successful scan: ' ~ software(match.software, partial=match.partial) %}
 {% elif view.products %}{% set lead = 'Named in the CVE record: ' ~ record_software(view) %}
 {% else %}{% set lead = 'One stored security flaw: its scores, the sources that hold it, and its alert and reporting history.' %}{% endif %}
 {% call page_header(cve_id, lead) %}
   {{ link_button('Back to CVE explorer', url_for('watch.explorer'), kind='secondary') }}
-  {% if can_statement %}{{ link_button('Generate statement', url_for('watch.statement', cve_id=cve_id)) }}{% endif %}
+  {% if can_statement %}{{ link_button('Generate statement for all clients' if ticket_filters.client or ticket_filters.unassigned else 'Generate statement', url_for('watch.statement', cve_id=cve_id)) }}{% endif %}
 {% endcall %}
+{% if client_filter_warning %}{% call callout('warning', 'Results incomplete') %}Some reviews may come from a disabled source. Check the scan before using these counts or reporting to clients.{% endcall %}{% endif %}
 {% if banner %}{% call callout('success') %}{{ banner }}{% endcall %}{% endif %}
 {% if error %}{% call callout('danger', 'Could not update the report') %}{{ error }} Check the value and try again.{% endcall %}{% endif %}
 
@@ -24,6 +25,7 @@
 </div>
 </details>
 {% call card('What to do', id='next') %}
+{% if inventory_scan %}<p class="help">Last successful scan · {{ stamp(inventory_scan.completed_at) }}.{% if scan_stale %} Check the scan date and verify installed versions before acting.{% endif %} {{ scan_notice(inventory_scan, scan_attempt) }}</p>{% endif %}
 {% if ticket_filters.client or ticket_filters.unassigned %}<p>Selected clients only: {{ ((ticket_filters.client or ())|list + (['assets without a client'] if ticket_filters.unassigned else [])) | join(', ') }}. Clients outside this selection may also be affected.</p>{% endif %}
 {% if view.status != 'rejected' and (view.cisa_required_action or view.cisa_kev_due) %}<p>{% if view.cisa_required_action %}CISA required action: {{ view.cisa_required_action }}{% endif %}{% if view.cisa_kev_due %} CISA due date: {{ view.cisa_kev_due }}{% endif %}</p>{% endif %}
 {{ task_list(steps) }}
@@ -59,14 +61,14 @@
 {% call card('Clients with matching assets', 'Includes affected assets and assets needing review in the latest successful inventory scan.' if affected_clients else '', id='clients') %}
 {% if nav_can.view and (inventory_configured or affected_clients) %}<p><a href="{{ url_for('findings', exact_cve=cve_id) }}">View stored findings for all clients</a></p>{% endif %}
 {% if inventory_scan %}<p>Last successful scan · {{ stamp(inventory_scan.completed_at) }}</p>{% endif %}
-{% if scan_attempt and scan_attempt.status in ('running', 'failed') %}
+{% if scan_attempt and (not inventory_scan or scan_attempt.run_id != inventory_scan.run_id) and scan_attempt.status in ('running', 'failed') %}
 <p class="warning">{{ 'Scan or delivery failed' if scan_attempt.status == 'failed' else 'Scan may still be running' }} · {{ stamp(scan_attempt.stamp) }}</p>
 {% endif %}
 {% if inventory_configured %}<p><a href="{{ url_for('history', cve=cve_id) }}">See when findings first appeared in History</a></p>{% endif %}
 {% if affected_clients %}
 <ul>{% for item in affected_clients %}<li>
 {% set label = item.name ~ ' · ' ~ item.assets ~ ' matching asset' ~ ('' if item.assets == 1 else 's') %}
-{% if nav_can.view %}<a class="client-findings" href="{{ url_for('findings', scan_client=item.name, exact_cve=cve_id) }}">{{ label }}<span class="visually-hidden"> · Findings for {{ cve_id }}</span></a>{% else %}{{ label }}{% endif %}
+{% if nav_can.view %}<a class="client-findings" href="{{ url_for('findings', scan_client=item.name, exact_cve=cve_id, scan_run=inventory_scan.run_id) }}">{{ label }}<span class="visually-hidden"> · Findings for {{ cve_id }}</span></a>{% else %}{{ label }}{% endif %}
 {{ applicability_badge(item.status) }}
 </li>{% endfor %}</ul>
 {% if nav_can.view and (clients_page > 1 or more_clients) %}
@@ -77,8 +79,11 @@
 </div>
 {% endif %}
 <p class="help">“Needs review” means a person still has to decide whether this CVE applies. It is not a clean result.</p>
+{% elif match and match.ownership_unknown %}<p>Client ownership could not be verified.</p>
 {% elif inventory_scan %}
 <p>No client matched in the last successful scan. Exposure is still possible.</p>
+{% elif scan_unreadable %}
+<p>The inventory scan could not be read. Client exposure is unknown.</p>
 {% else %}
 <p>No successful inventory scan is available.</p>
 {% endif %}
@@ -89,7 +94,7 @@
 {% call table_wrap('Stored scan findings for this CVE', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset</th><th role="columnheader" scope="col">Software</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">Advisory</th><th role="columnheader" scope="col">{{ term('Applicability', 'whether the flaw applies to this asset') }}</th></tr></thead>
 <tbody role="rowgroup">
-{% for item in scan_findings %}<tr role="row"><td role="cell" data-label="Asset">{{ item.asset_id }}</td><td role="cell" data-label="Software">{{ software(finding_software[item.asset_id]) if item.asset_id in finding_software else 'Not recorded' }}</td><td role="cell" data-label="Client">{{ item.client if item.client | trim else 'No client' }}</td><td role="cell" data-label="Advisory">{{ item.advisory_id }}</td><td role="cell" data-label="Applicability">{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="5">{{ 'No findings for this CVE in the last successful scan.' if inventory_scan else 'No successful inventory scan is available.' }}</td></tr>{% endfor %}
+{% for item in scan_findings %}<tr role="row"><td role="cell" data-label="Asset">{{ item.asset_id }}</td><td role="cell" data-label="Software">{{ software(finding_software[item.asset_id]) if item.asset_id in finding_software else 'Not recorded' }}</td><td role="cell" data-label="Client">{{ 'Ownership unknown' if item.client is none else item.client | trim or 'No client' }}</td><td role="cell" data-label="Advisory">{{ item.advisory_id }}</td><td role="cell" data-label="Applicability">{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="5">{{ 'The inventory scan could not be read.' if scan_unreadable else 'No findings for this CVE in the last successful scan.' if inventory_scan else 'No successful inventory scan is available.' }}</td></tr>{% endfor %}
 </tbody>
 {% endcall %}
 <p class="help">“Needs review” and “Coverage unknown” are not the same as “not affected”. When a finding is missing, the scan has no stored result for that asset, so treat coverage as unknown.</p>
@@ -120,10 +125,14 @@
 {% else %}All clients and assets without a client
 {% endif %}{% if ticket_filters.client or ticket_filters.unassigned %}Clients outside this selection may also be affected.
 {% endif %}{% if inventory_scan %}Last successful scan · {{ stamp(inventory_scan.completed_at) }}
-{% for item in ticket_assets %}{{ item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
+{% if report_warning or ticket_assets %}{{ report_warning or owner_check }}
+{% endif %}{% if match and match.unverified %}Verify the source of the review. Some scan details are missing or unreadable. Run a complete scan before reporting these matches.
+{% endif %}{% if match and match.ownership_unknown %}Client ownership could not be verified. Run a complete scan before reporting.
+{% endif %}{% for item in ticket_assets %}{{ 'Ownership unknown' if item.client is none else item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
 {% else %}No matching assets. Exposure is still possible.
 {% endfor %}{% if ticket_assets and ticket_assets[0].total > 20 %}and {{ ticket_assets[0].total - 20 }} more
-{% endif %}{% else %}No successful inventory scan is available.
+{% endif %}{% elif scan_unreadable %}The inventory scan could not be read. Exposure is unknown.
+{% else %}No successful inventory scan is available.
 {% endif %}{% endif %}{% for row in evidence %}{{ row.source }} · {{ row.statement }}{% if row.date %} · {{ row.date }}{% endif %} · {{ row.url }}
 {% endfor %}{{ caution }}</pre>
 </details>
@@ -138,6 +147,7 @@
   <div class="form-actions">{{ button('Withdraw report for all clients', kind='danger', confirm='Withdraw the report for ' ~ cve_id ~ ' for all clients?') }}</div>
 </form>
 {% else %}
+{% if report_warning %}<p class="warning">{{ report_warning }}</p>{% elif inventory_scan %}<p class="help">{{ owner_check }}</p>{% endif %}
 <form method="post" class="stack" action="{{ url_for('watch.report_cve', cve_id=cve_id) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {{ field('Note for all clients', 'note', maxlength=500, optional=true, placeholder='Ticket reference') }}

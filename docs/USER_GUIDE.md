@@ -704,10 +704,10 @@ If a scan stops unexpectedly, the next inventory run or timer check that
 gets the scan lock marks the attempt as interrupted. A saved result stays
 in the scan history.
 
-If the clock was wrong and a stored scan is dated in the future, **Home**,
-`scan` and `run` show the stored time in UTC. **Home** and **Findings**
-can miss newer results until another scan is saved at or after that time.
-Check the server clock and run a scan then.
+If a stored scan is dated in the future, **Home**, `scan` and `run` show
+its time in UTC. Check the server clock and run a new scan. Current results
+follow the order scans were saved. Reports for specific dates and months
+use the recorded times, so a scan can appear in the wrong period.
 
 **Home** and **Findings** count one finding per asset and advisory. The same
 advisory on two assets counts twice. Open **Affected findings** or **Findings

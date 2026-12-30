@@ -102,6 +102,20 @@ def test_absent_database_empty_scan_and_oldest_offer(page):
     assert "No earlier successful scan" in body(browser, days=7)
 
 
+def test_clock_correction_keeps_calendar_reports_in_order(page):
+    path, _ = page
+    store = StateStore(path)
+    later_date = scan(store, NOW, result("a", "FUTURE"))
+    last_saved = scan(store, THEN, result("a", "CURRENT"))
+    october = datetime.fromisoformat(THEN).date()
+    for options in ({"oldest": True}, {"day": datetime.fromisoformat(NOW).date()}):
+        current = client_progress(path, **options)
+        assert current["latest"].run_id == last_saved
+        assert current["earlier"] is None and current["oldest"] is None
+    month = client_progress(path, month=october)
+    assert month["earlier"].run_id == last_saved and month["latest"].run_id == later_date
+
+
 def test_dates_ties_failed_attempts_and_input_validation(page):
     path, browser = page
     store = StateStore(path)
@@ -1046,7 +1060,7 @@ def test_current_month_shows_last_success_and_attempt_until_january(page, monkey
     for view in views[:2]:
         text = plain(december(**view))
         assert "This month is still in progress." in text and "Nothing to compare" in text
-        assert "No scan succeeded" in text and "The latest attempt is still running." in text
+        assert "No scan succeeded" in text and "The latest attempt has no recorded completion." in text
     store.finish_scan(attempt, successful=False)
     assert "The latest attempt failed." in december()
     attempt = store.start_scan()
@@ -1058,7 +1072,7 @@ def test_current_month_shows_last_success_and_attempt_until_january(page, monkey
     lower = replace(risk(score=5.0), discovery_inconclusive=True)
     scan(store, "2024-12-29T11:30:00+00:00", lower, result("b", client="Birch"))
     attempt = store.start_scan()
-    for status in ("is still running", "failed"):
+    for status in ("has no recorded completion", "failed"):
         if status == "failed":
             store.finish_scan(attempt, successful=False)
         for view in views:

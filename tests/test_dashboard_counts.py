@@ -286,6 +286,16 @@ def test_direct_coverage_link_ignores_finding_only_filters(setup):
     assert parse_qs(urlsplit(link_for(page, "Back to findings")).query) == {k: [v] for k, v in filters.items()}
 
 
+def test_exact_links_accept_a_long_inventory_identifier(setup):
+    config, store, client = setup
+    identifier = "a" * 257
+    inventory(config, [identifier])
+    store.record_scan([scan_row(identifier, (1234, A.AFFECTED))])
+    response = client.get("/findings", query_string={"exact_asset": identifier})
+    assert response.status_code == 200 and _finding_cves(response.text) == ["CVE-2026-1234"]
+    assert client.get("/asset", query_string={"asset_id": identifier}).status_code == 200
+
+
 def test_coverage_uses_asset_filters_and_returns_to_original_findings(ready):
     config, store, _, client = ready
     inventory(config, ["a", *(f"b{i}" for i in range(101))])
@@ -302,6 +312,22 @@ def test_coverage_uses_asset_filters_and_returns_to_original_findings(ready):
         back = link_for(page, "Back to findings")
         assert parse_qs(urlsplit(back).query) == {k: [v] for k, v in query.items()}
         assert _finding_cves(client.get(back).text) == ["CVE-2026-1234"]
+
+
+def test_coverage_names_and_clears_the_no_client_scope(setup):
+    config, store, client = setup
+    store.record_scan([scan_row("a", client="")])
+    config.inventory.path.write_text(
+        "asset_id,vendor,product,version,client\na,Acme,Widget,1,\nb,Acme,Mail,1,North\nc,Acme,Files,1,\n",
+        encoding="utf-8",
+    )
+    findings = client.get("/findings?successful=unassigned").text
+    page = client.get(link_for(findings, "Review 1 asset with unknown coverage")).text
+    assert "1 coverage record" in page and "North" not in page
+    chip = re.search(r'href="([^"]+)">Client: No client ', page)
+    assert chip
+    cleared = client.get(unescape(chip[1])).text
+    assert "2 coverage records" in cleared and "North" in cleared and "Coverage: Unknown" in cleared
 
 
 def test_incomplete_and_retained_explain_and_link_to_each_other(setup):

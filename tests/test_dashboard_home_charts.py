@@ -957,7 +957,7 @@ def test_coverage_chart_without_inventory_uses_the_home_inventory_state(tmp_path
 def test_coverage_chart_svg_ids_table_and_no_inline_markup(tmp_path):
     config, client = make_home(tmp_path)
     now = utc_now()
-    for weeks_ago, count in ((0, 3), (1, 2), (2, 1)):
+    for weeks_ago, count in ((2, 1), (1, 2), (0, 3)):
         insert_run(
             config.database_path,
             run_id=f"run-{weeks_ago}",

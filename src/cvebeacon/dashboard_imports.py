@@ -34,6 +34,8 @@ class ImportResults:
         self.lock = Lock()
         self.saves = OrderedDict()
         self.jobs = OrderedDict()
+        self.saving = set()
+        self.replays = OrderedDict()
 
     def save(self, sid, target, revision, assets):
         rows = frozenset(fingerprint(asset.to_dict()) for asset in assets)
@@ -44,11 +46,11 @@ class ImportResults:
                 self.saves.popitem(last=False)
         return token
 
-    def receipt(self, sid, key, revision):
+    def receipt(self, sid, key, revision, token):
         with self.lock:
-            for token, saved in reversed(self.saves.items()):
-                if saved.available(sid) and saved.target == key and saved.revision == revision:
-                    return token
+            saved = self.saves.get(token)
+            if saved and saved.available(sid) and saved.target == key and saved.revision == revision:
+                return token
 
     def split_revisions(self, sid, token):
         with self.lock:
@@ -57,21 +59,15 @@ class ImportResults:
                 return dict(zip(saved.target, saved.revision, strict=True))
         return {}
 
-    def attach(self, sid, token, job):
+    def attach(self, sid, token, job, run_id):
         with self.lock:
             saved = self.saves.get(token)
             if saved and saved.available(sid):
-                self.jobs[job] = (token, None)
+                self.jobs[job, run_id] = token
                 if len(self.jobs) > 32:
                     self.jobs.popitem(last=False)
 
-    def rows(self, sid, job, run_id, *, bind=False):
+    def rows(self, sid, job, run_id):
         with self.lock:
-            token, run = self.jobs.get(job, (None, None))
-            saved = self.saves.get(token)
-            if not saved or not saved.available(sid):
-                return None
-            if run is None and bind:
-                self.jobs[job] = (token, run_id)
-                run = run_id
-            return saved.rows if run and run == run_id else None
+            saved = self.saves.get(self.jobs.get((job, run_id)))
+            return saved.rows if run_id and saved and saved.available(sid) else None

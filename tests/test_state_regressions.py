@@ -108,6 +108,12 @@ def test_recovery_keeps_newer_product_epss_and_records_the_scan_answer(tmp_path,
     with store.reading() as db:
         raw, = db.execute("SELECT payload_json FROM scan_finding_details WHERE run_id=?", (recovery,)).fetchone()
     assert json.loads(raw)["vulnerability"]["epss_date"] == "2026-11-04"
+    with store.reading() as db:
+        data = store.dashboard_snapshot(db=db)
+        data["cvedb_on"] = True
+        pinned = store.client_scan_findings(db, data, "", identifier="CVE-2026-1234")
+        payload, = store.finding_payloads(db, pinned)
+        assert payload["vulnerability"]["epss_score"] == .1
     assert not scan(6, .05)[1]
     assert store.latest_findings()[0]["vulnerability"]["epss_score"] == .05
     scan(4, .1, target=replace(item, asset=replace(item.asset, version="2")))

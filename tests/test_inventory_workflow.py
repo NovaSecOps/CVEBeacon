@@ -62,7 +62,7 @@ def finish_scan(config, store, path, *, empty=False, failed=False, undelivered=F
     for asset in load_inventory(config.effective_inventory):
         finding = Finding(asset, Vulnerability("CVE-2026-1200"), Applicability.AFFECTED, "high", "Saved")
         results.append(QueryResult(asset, () if empty else (finding,), ()))
-    StateStore(config.database_path).record_scan(results, inventory_incomplete=failed)
+    StateStore(config.database_path).record_scan(results, inventory_incomplete=failed, run_id=store.get(job).scan_run_id)
     failed = failed or undelivered
     store.finish(job, "failed" if failed else "succeeded", exit_code=2 if failed else 0)
 
@@ -71,6 +71,21 @@ def result_link(page, label):
     link = re.search(r'<a [^>]*href="([^"]+)">' + re.escape(label) + "</a>", unescape(page))
     assert link
     return link[1]
+
+
+def test_failed_import_never_claims_an_independent_scan(import_scans):
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode(), new_client=NAME))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    job = int(urlsplit(path).path.rsplit("/", 1)[1])
+    assert store.mark_running(job)
+    asset, = load_inventory(config.effective_inventory)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])
+    store.finish(job, "failed", exit_code=2)
+    page = browser.get(path).text
+    assert "Findings for imported rows" not in page
+    assert "Results for " not in page and "Scan results are ready" not in page
+    assert browser.get(f"/findings?import_job={job}").status_code == 410
 
 
 def test_imported_results_keep_only_the_saved_rows_for_this_session_and_scan(import_scans):
@@ -84,6 +99,9 @@ def test_imported_results_keep_only_the_saved_rows_for_this_session_and_scan(imp
     label = "Findings for imported rows"
     link = result_link(browser.get(path).text, label)
     assert "asset-0" not in link and "older-device-42" not in link
+    run = store.get(1).scan_run_id
+    assert parse_qs(urlsplit(link).query)["scan_run"] == [run]
+    assert browser.get(link.replace(run, "different")).status_code == 410
     page = browser.get(link).text
     assert "asset-0" in page and "asset-1" in page and "older-device-42" not in page
     assert 'name="import_job"' in page and "Imported rows" in page
@@ -96,6 +114,160 @@ def test_imported_results_keep_only_the_saved_rows_for_this_session_and_scan(imp
     assert browser.get(link).status_code == 410
 
 
+@pytest.mark.parametrize("name", [NAME, ""])
+def test_identical_inventory_revisions_keep_each_save_separate(import_scans, name):
+    config, browser, _, store = import_scans
+    if name:
+        add(browser, name)
+
+    def publish(content, mode):
+        result = general_submit(browser, general_upload(browser, content.encode()), mode=mode)
+        assert result.status_code == 303
+        return result.location
+
+    publish(rows(name), "replace")
+    addition = publish(rows(name).replace("asset-0", "asset-1"), "add")
+    replacement = publish(rows(name, name), "replace")
+    form = scan_form(browser, addition)
+    assert form["import_receipt"] != scan_form(browser, replacement)["import_receipt"]
+    path = start_scan(browser, form)
+    finish_scan(config, store, path)
+    page = browser.get(result_link(browser.get(path).text, "Findings for imported rows")).text
+    assert "asset-1" in page and "asset-0" not in page
+
+
+def test_superseded_job_client_link_never_opens_a_different_scan(import_scans):
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode(), new_client=NAME))
+    form = scan_form(browser, saved.location)
+    path = start_scan(browser, form)
+    finish_scan(config, store, path)
+    link = result_link(browser.get(path).text, "Results for " + NAME)
+    finish_scan(config, store, start_scan(browser, form))
+    response = browser.get(link)
+    assert response.status_code == 410 and "A newer scan" in response.text
+
+
+def test_import_job_number_cannot_bind_to_another_run_before_first_view(import_scans, monkeypatch):
+    from dataclasses import replace
+
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    finish_scan(config, store, path)
+    original = store.get(1)
+    other = replace(original, created_at="2025-12-01T10:00:00+00:00")
+    assert original.scan_run_id != other.scan_run_id
+    monkeypatch.setattr(store, "get", lambda job_id: other)
+    asset, = load_inventory(config.effective_inventory)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())], run_id=other.scan_run_id)
+    page = browser.get(path)
+    assert page.status_code == 200 and "Findings for imported rows" not in page.text
+    assert browser.get("/findings?import_job=1").status_code == 410
+
+
+@pytest.mark.parametrize("name", [NAME, ""])
+def test_changed_single_import_cannot_confirm_or_offer_a_scan(import_scans, name):
+    _, browser, _, _ = import_scans
+    if name:
+        add(browser, name)
+    saved = general_submit(browser, general_upload(browser, rows(name).encode()))
+    assert "Inventory saved." in browser.get(saved.location).text
+    changed = rows(name).replace("Widget", "Changed").encode()
+    assert general_submit(browser, general_upload(browser, changed), mode="replace").status_code == 303
+    page = browser.get(saved.location).text
+    assert "Import confirmation expired or changed" in page
+    assert "Inventory saved." not in page and 'id="scan-inventory"' not in page
+
+
+def test_import_links_follow_continuing_sessions_only(import_scans):
+    from cvebeacon.dashboard import create_app
+
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    finish_scan(config, store, path)
+    link = result_link(browser.get(path).text, "Findings for imported rows")
+    prior = browser.application
+    reloaded = create_app(config, jobs=prior.extensions["dashboard_jobs"], session_app=prior)
+    tab = reloaded.test_client()
+    tab.set_cookie(ACCOUNT_COOKIE, browser.get_cookie(ACCOUNT_COOKIE).value)
+    assert tab.get(link).status_code == 200
+    assert create_app(config).extensions["import_results"] is not prior.extensions["import_results"]
+
+
+def test_import_job_keeps_status_and_log_when_inventory_is_unreadable(import_scans, monkeypatch):
+    from cvebeacon.errors import StateError
+
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    finish_scan(config, store, path)
+    label = "Findings for imported rows"
+    link = result_link(browser.get(path).text, label)
+
+    def unavailable(directory):
+        raise StateError("Private inventory details")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("cvebeacon.inventory_journal.pending_exists", unavailable)
+        patch.setattr(store, "log_tail", lambda job: "Saved scan log")
+        page = browser.get(path)
+        assert page.status_code == 200 and "Succeeded" in page.text and "Saved scan log" in page.text
+        assert result_link(page.text, "View latest findings") == "/findings?current=yes"
+        assert label not in page.text and "Private inventory details" not in page.text
+    assert result_link(browser.get(path).text, label) == link
+    assert browser.get(link).status_code == 200
+
+
+def test_job_skips_imported_results_when_the_scan_saw_different_rows(import_scans):
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    changed = rows("").replace("Widget", "Changed").encode()
+    assert general_submit(browser, general_upload(browser, changed), mode="replace").status_code == 303
+    finish_scan(config, store, path)
+    page = browser.get(path)
+    assert page.status_code == 200 and "View latest findings" in page.text
+    assert "Findings for imported rows" not in page.text
+
+
+def test_job_uses_saved_order_after_clock_correction(import_scans, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode(), new_client=NAME))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    asset, = load_inventory(config.effective_inventory)
+    now = datetime.now(timezone.utc) + timedelta(seconds=1)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: now.isoformat())
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])
+    now -= timedelta(seconds=1)
+    finish_scan(config, store, path)
+    page = browser.get(path).text
+    assert "Scan results are ready" in page and "A later scan is available" not in page
+    assert "Results for " + NAME in page and "Client progress" not in page
+    assert browser.get(result_link(page, "Findings for imported rows")).status_code == 200
+    now -= timedelta(seconds=1)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])
+    page = browser.get(path).text
+    assert "A later scan is available" in page and "Findings for imported rows" not in page
+
+
+def test_import_link_expires_on_a_later_save_even_if_the_clock_moves_back(import_scans, monkeypatch):
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    finish_scan(config, store, path)
+    label = "Findings for imported rows"
+    link = result_link(browser.get(path).text, label)
+    assert browser.get(link).status_code == 200
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-02-01T09:59:00+00:00")
+    asset, = load_inventory(config.effective_inventory)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())], inventory_incomplete=True)
+    assert browser.get(link).status_code == 410 and label not in browser.get(path).text
+
+
 def test_imported_results_reject_changed_assets_and_incomplete_scans(import_scans):
     config, browser, _, store = import_scans
     saved = general_submit(browser, general_upload(browser, rows("").encode()))
@@ -104,6 +276,8 @@ def test_imported_results_reject_changed_assets_and_incomplete_scans(import_scan
     finish_scan(config, store, path, failed=True)
     label = "Findings for imported rows"
     assert label not in browser.get(path).text
+    failed_run = store.get(1).scan_run_id
+    assert browser.get(f"/findings?import_job=1&scan_run={failed_run}").status_code == 410
     path = start_scan(browser, form)
     finish_scan(config, store, path)
     link = result_link(browser.get(path).text, label)
@@ -111,6 +285,7 @@ def test_imported_results_reject_changed_assets_and_incomplete_scans(import_scan
     changed = rows("").replace("Widget", "Changed").encode()
     assert general_submit(browser, general_upload(browser, changed), mode="replace").status_code == 303
     assert browser.get(link).status_code == 410
+    assert label not in browser.get(path).text
 
 
 def test_split_import_links_all_saved_clients_and_no_client(import_scans):
@@ -134,6 +309,22 @@ def test_split_import_links_all_saved_clients_and_no_client(import_scans):
     finish_scan(config, store, path)
     page = browser.get(result_link(browser.get(path).text, "Findings for imported rows")).text
     assert all(f"asset-{n}" in page for n in range(3)) and "prior" not in page
+
+
+def test_saved_split_replay_survives_a_session_preserving_reload(import_scans):
+    from cvebeacon.dashboard import create_app
+    from test_multi_client_import import split
+
+    config, browser, _, _ = import_scans
+    preview = general_upload(browser, rows("North", "South").encode())
+    saved = split(browser, preview, create_clients="yes")
+    prior = browser.application
+    reloaded = create_app(config, jobs=prior.extensions["dashboard_jobs"], session_app=prior)
+    tab = reloaded.test_client()
+    tab.set_cookie(ACCOUNT_COOKIE, browser.get_cookie(ACCOUNT_COOKIE).value)
+    replay = split(tab, preview, create_clients="yes")
+    assert replay.status_code == 303 and replay.location == saved.location
+    assert scan_form(tab, replay.location)["import_receipt"]
 
 
 def test_split_confirmations_belong_to_one_save_and_session(import_scans, monkeypatch):
@@ -168,6 +359,7 @@ def test_split_confirmations_belong_to_one_save_and_session(import_scans, monkey
     now = dashboard_imports.monotonic()
     monkeypatch.setattr(dashboard_imports, "monotonic", lambda: now + 3601)
     no_confirmation(browser, second.location)
+    assert "Import confirmation expired or changed" in browser.get(second.location).text
 
 
 def test_import_receipts_expire_and_evict_whole_saves(monkeypatch):
@@ -178,19 +370,18 @@ def test_import_receipts_expire_and_evict_whole_saves(monkeypatch):
     monkeypatch.setattr(dashboard_imports, "MAX_CONTRACT_ROWS", 2)
     cache = dashboard_imports.ImportResults()
     token = cache.save("session", "key", "revision", [Asset("first"), Asset("second")])
-    assert cache.receipt("session", "key", "stale") is None
-    cache.attach("other", token, 1)
-    assert cache.rows("other", 1, "run", bind=True) is None
-    cache.attach("session", token, 2)
-    assert not cache.rows("session", 2, "run")
-    assert len(cache.rows("session", 2, "run", bind=True)) == 2
-    assert cache.rows("session", 2, "another", bind=True) is None
+    assert cache.receipt("session", "key", "stale", token) is None
+    cache.attach("other", token, 1, "run")
+    assert cache.rows("other", 1, "run") is None
+    cache.attach("session", token, 2, "run")
+    assert cache.rows("session", 2, "another") is None
+    assert len(cache.rows("session", 2, "run")) == 2
     latest = cache.save("session", "new", "revision", [Asset("third")])
     assert cache.rows("session", 2, "run") is None
-    cache.attach("session", latest, 3)
-    assert cache.rows("session", 3, "run", bind=True)
+    cache.attach("session", latest, 3, "run")
+    assert cache.rows("session", 3, "run")
     monkeypatch.setattr(dashboard_imports, "monotonic", lambda: 3700)
-    assert cache.receipt("session", "new", "revision") is None
+    assert cache.receipt("session", "new", "revision", latest) is None
     assert cache.rows("session", 3, "run") is None
 
 
@@ -207,7 +398,7 @@ def test_import_filters_coverage_and_paged_findings(import_scans, monkeypatch):
     for asset in load_inventory(config.effective_inventory):
         finding = Finding(asset, Vulnerability("CVE-2026-1200"), Applicability.AFFECTED, "high", "Saved")
         results.append(QueryResult(asset, (finding,), (), coverage=Applicability.NEEDS_REVIEW))
-    StateStore(config.database_path).record_scan(results)
+    StateStore(config.database_path).record_scan(results, run_id=store.get(job).scan_run_id)
     store.finish(job, "succeeded", exit_code=0)
     link = result_link(browser.get(path).text, "Findings for imported rows")
     for suffix in ("", "&view=coverage"):
@@ -232,7 +423,7 @@ def test_client_scan_address_works_after_import_and_from_client_page(import_scan
     page = reader.get(path).text
     assert "Client progress" not in page and 'href="/findings?current=yes"' in page
     link = result_link(page, "Results for " + NAME)
-    assert parse_qs(urlsplit(link).query) == {"scan_client": [NAME]}
+    assert parse_qs(urlsplit(link).query) == {"scan_client": [NAME], "scan_run": [store.get(1).scan_run_id]}
     findings = reader.get(link).text
     assert "asset-0" in findings and "asset-1" in findings and "oak" not in findings
     assert "oak" in reader.get("/findings?current=yes").text

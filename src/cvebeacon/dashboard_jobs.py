@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from typing import Callable, Iterable
 
 from . import restore_marker
@@ -146,6 +147,13 @@ class Job:
     argv: tuple[str, ...] = ()
     audit_pending: str | None = None
     cancelled_by: str | None = None
+
+    @property
+    def scan_run_id(self) -> str | None:
+        """Keep the same run identity through queue retries and dashboard restarts."""
+        if self.operation in {"scan", "run"}:
+            return str(uuid.uuid5(uuid.NAMESPACE_URL, f"cvebeacon:scan:{self.created_at}:{self.id}"))
+        return None
 
     @property
     def label(self) -> str:
@@ -1152,10 +1160,14 @@ class JobManager(_JobLane):
             with self._condition:
                 if self._stopping:
                     return False  # The row is retained for restart recovery.
+                environment = child_environment(self.config)
+                environment["CVEBEACON_DASHBOARD_JOB"] = str(job.id)
+                if job.scan_run_id:
+                    environment["CVEBEACON_DASHBOARD_SCAN_ID"] = job.scan_run_id
                 process = subprocess.Popen(
                     argv,
                     cwd=sys.prefix,
-                    env={**child_environment(self.config), "CVEBEACON_DASHBOARD_JOB": str(job.id)},
+                    env=environment,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,

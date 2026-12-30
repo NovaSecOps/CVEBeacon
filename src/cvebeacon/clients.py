@@ -16,17 +16,20 @@ from __future__ import annotations
 
 import heapq
 import html
+import json
 import re
 import sqlite3
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
 
 from .optional_sources import CVEDB_ONLY_REASON
 from .watch.catalog import DEFAULT_LANGUAGE, catalog_for, translate
 
+OWNER_CHECK = "Verify current owners and installed versions before reporting."
 MAX_REQUESTED_CVES = 100
 MAX_IMPACT_CLIENTS = 100
 MAX_IMPACT_ROWS = MAX_REQUESTED_CVES * MAX_IMPACT_CLIENTS
@@ -103,6 +106,14 @@ class ClientSummary:
 class ScanInfo:
     run_id: str
     completed_at: str
+    coverage_unknown_count: int = 0
+
+    @property
+    def coverage_warning(self) -> str:
+        count = self.coverage_unknown_count
+        if not count:
+            return ""
+        return f"Across all clients, {count} asset{'s' if count != 1 else ''} could not be fully checked."
 
 
 def _connect(path: str | Path) -> sqlite3.Connection | None:
@@ -119,15 +130,44 @@ def _connect(path: str | Path) -> sqlite3.Connection | None:
         return None
 
 
-def _read(path: str | Path, operation, default):
+@contextmanager
+def inventory_snapshot(path: str | Path, *, status=None):
+    """Pin one read-only inventory view for all lookups on a page."""
     connection = _connect(path)
     if connection is None:
-        return default
-    try:
-        with closing(connection):
+        if status is not None:
+            try:
+                Path(path).stat()
+            except FileNotFoundError:
+                pass  # Watch can be used before the first inventory scan.
+            except OSError:
+                status["unreadable"] = True
+            else:
+                status["unreadable"] = True
+        yield None
+        return
+    with closing(connection):
+        try:
             connection.execute("BEGIN")
-            return operation(connection)
+        except sqlite3.Error:
+            if status is not None:
+                status["unreadable"] = True
+            yield None
+            return
+        yield connection
+
+
+def _read(path: str | Path | sqlite3.Connection | None, operation, default, *, status=None):
+    try:
+        if path is None:
+            return default
+        if isinstance(path, sqlite3.Connection):
+            return operation(path)
+        with inventory_snapshot(path, status=status) as db:
+            return operation(db) if db is not None else default
     except (sqlite3.Error, OSError, TypeError, ValueError, KeyError):
+        if status is not None:
+            status["unreadable"] = True
         return default
 
 
@@ -137,12 +177,38 @@ def _fetch(cursor: sqlite3.Cursor, limit: int) -> list[sqlite3.Row]:
 
 def _latest_successful_scan(db: sqlite3.Connection) -> ScanInfo | None:
     row = db.execute(
-        "SELECT run_id,completed_at FROM runs WHERE status='completed' "
-        "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+        "SELECT run_id,completed_at,coverage_unknown_count FROM runs WHERE status='completed' "
+        "ORDER BY rowid DESC LIMIT 1"
     ).fetchone()
     if row is None:
         return None
-    return ScanInfo(str(row["run_id"]), str(row["completed_at"]))
+    return ScanInfo(str(row["run_id"]), str(row["completed_at"]), row["coverage_unknown_count"])
+
+
+def scan_is_old(value: str | None, now: datetime) -> bool:
+    if not value:
+        return True
+    try:
+        timestamp = datetime.fromisoformat(value)
+        return timestamp.tzinfo is None or now - timestamp > timedelta(hours=24) or timestamp > now + timedelta(minutes=5)
+    except (TypeError, ValueError):
+        return True
+
+
+def scan_report_warning(scan, attempt):
+    """Keep the same ownership caveat in actions, tickets and statements."""
+    if not scan:
+        if attempt:
+            return "No successful inventory scan is available, so exposure is unknown. " + OWNER_CHECK
+        return ""
+    reasons = []
+    if scan.coverage_warning:
+        reasons.append(scan.coverage_warning)
+    if attempt and attempt["run_id"] != scan.run_id and attempt["status"] in {"running", "failed"}:
+        reasons.append("A newer scan has no recorded completion." if attempt["status"] == "running" else "A newer scan is incomplete.")
+    if scan_is_old(scan.completed_at, datetime.now(UTC)):
+        reasons.append("The last successful scan may be out of date.")
+    return " ".join([*reasons, OWNER_CHECK]) if reasons else ""
 
 
 def _display_name(names: Iterable[str]) -> str:
@@ -150,23 +216,28 @@ def _display_name(names: Iterable[str]) -> str:
     return min(values, key=lambda item: (item.casefold(), item)) if values else ""
 
 
-def latest_successful_scan(path: str | Path) -> ScanInfo | None:
+def latest_successful_scan(path: str | Path | sqlite3.Connection | None, *, status=None) -> ScanInfo | None:
     """Return the newest completed inventory run, if the state database exists."""
-    return _read(path, _latest_successful_scan, None)
+    return _read(path, _latest_successful_scan, None, status=status)
 
 
-def latest_recorded_scan(path: str | Path, client: str | None = None) -> dict | None:
+def latest_recorded_scan(path: str | Path, client: str | None = None, *, job_run=None) -> dict | None:
     """Include saved observations with incomplete coverage on the job page."""
     def read(db):
         scan = db.execute(
             "SELECT run_id, completed_at, status, coverage_unknown_count FROM runs "
-            "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+            "ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
         if not scan:
             return None
+        if job_run and job_run != scan["run_id"] and db.execute(
+                "SELECT 1 FROM runs WHERE run_id=?", (job_run,)).fetchone():
+            return dict(scan, superseded=True)
         if client and scan["status"] == "completed" and scan_client_name(db, scan["run_id"], client) == client:
-            earlier = db.execute("SELECT 1 FROM runs WHERE status='completed' AND run_id<>? LIMIT 1",
-                                 (scan["run_id"],)).fetchone()
+            earlier = db.execute(
+                "SELECT 1 FROM runs WHERE status='completed' AND run_id<>? AND completed_at<=? LIMIT 1",
+                (scan["run_id"], scan["completed_at"]),
+            ).fetchone()
             return dict(scan, client=client, progress=bool(earlier))
         return dict(scan)
 
@@ -191,28 +262,66 @@ class _ScanSource:
 _ALL_SCAN_ROWS = _ScanSource()
 
 
-def _scan_source(db, include_cvedb_only):
-    """Filter before counting, paging or sampling matches from an existing scan."""
-    if include_cvedb_only or not db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'"
-    ).fetchone():
+def _scan_source(db, include_cvedb_only, filter_status=None, *, bulk_run=None, clients=()):
+    """Keep unknown reviews visible and flag only the rows actually considered."""
+    if include_cvedb_only:
         return _ALL_SCAN_ROWS
-    # Use the full primary key for canonical IDs. Only fall back to a
-    # normalized lookup when the stored spelling differs or details are absent.
-    def reason(key):
-        return (
-            "(SELECT CASE WHEN json_valid(d.payload_json) "
-            "THEN coalesce(json_extract(d.payload_json,'$.reason'),'') ELSE '' END "
-            "FROM scan_finding_details d WHERE d.run_id=f.run_id AND d.asset_id=f.asset_id "
-            f"AND {key}=f.advisory_id)"
-        )
 
-    exact = reason("d.advisory_id")
-    normalized = reason("upper(trim(d.advisory_id))")
+    def unknown(identifier):
+        if filter_status is not None:
+            filter_status["incomplete"] = True
+            if bulk_run is None:
+                filter_status.setdefault("uncertain", set()).add(identifier)
+        return 1
+
+    db.create_function("unverified_source", 1, unknown)
+    warning = "unverified_source(f.identifier)"
+    if clients:
+        # SQLite can evaluate this predicate before joining the client table.
+        # Only a missing detail in the requested scope should raise a warning.
+        members = ",".join("?" for _ in clients)
+        column = "trim(client_key)" if "" in clients else "client_key"
+        scope = f"{column} IN ({members})"
+        warning = (
+            "CASE WHEN EXISTS (SELECT 1 FROM scan_asset_clients "
+            f"WHERE run_id=f.run_id AND asset_id=f.asset_id AND {scope}) THEN {warning} ELSE 1 END"
+        )
+    reason = "NULL"
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'").fetchone():
+        # Empty, non-text and unreadable reasons cannot establish the source.
+        value = (
+            "CASE WHEN json_valid(payload_json) THEN CASE WHEN json_type(payload_json,'$.reason')='text' "
+            "THEN trim(json_extract(payload_json,'$.reason')) END END"
+        )
+        if bulk_run is None or not clients:
+            # Try the primary key first. Older package aliases can differ in case.
+            def lookup(key):
+                return (
+                    f"(SELECT coalesce({value},'') FROM scan_finding_details d "
+                    f"WHERE d.run_id=f.run_id AND d.asset_id=f.asset_id AND {key}=f.advisory_id)"
+                )
+
+            reason = f"coalesce({lookup('d.advisory_id')},{lookup('upper(trim(d.advisory_id))')})"
+        else:
+            # SQLite builds each membership set once, even with missing details.
+            def known(condition):
+                return (
+                    "(f.asset_id,f.advisory_id) IN (SELECT asset_id,upper(trim(advisory_id)) "
+                    "FROM scan_finding_details WHERE run_id=? AND asset_id IN "
+                    f"(SELECT asset_id FROM scan_asset_clients WHERE run_id=? AND {scope}) AND {condition})"
+                )
+
+            hidden = known(f"{value} = ?")
+            verified = known(f"nullif({value},'') IS NOT NULL")
+            return _ScanSource(
+                "(SELECT f.* FROM scan_findings f WHERE f.applicability <> 'needs_review' "
+                f"OR CASE WHEN {hidden} THEN 0 WHEN {verified} THEN 1 ELSE {warning} END)",
+                (bulk_run, bulk_run, *clients, CVEDB_ONLY_REASON, bulk_run, bulk_run, *clients, *clients),
+            )
     return _ScanSource(
         "(SELECT f.* FROM scan_findings f WHERE f.applicability <> 'needs_review' "
-        f"OR coalesce({exact},{normalized},'') <> ?)",
-        (CVEDB_ONLY_REASON,),
+        f"OR coalesce(nullif({reason},'') <> ?,{warning}))",
+        (CVEDB_ONLY_REASON, *clients),
     )
 
 
@@ -361,8 +470,19 @@ def affected_clients(
     return _read(path, read, {})
 
 
+def missing_owners(db, run_id, identifiers, source):
+    """Distinguish a missing ownership record from an explicitly unassigned asset."""
+    return {row[0] for row in db.execute(
+        f"SELECT DISTINCT f.identifier FROM {source.table} f "
+        "WHERE f.run_id=? AND f.identifier IN (SELECT value FROM json_each(?)) "
+        "AND f.applicability IN ('affected','needs_review') AND NOT EXISTS ("
+        "SELECT 1 FROM scan_asset_clients c WHERE c.run_id=f.run_id AND c.asset_id=f.asset_id)",
+        (*source.parameters, run_id, json.dumps(list(identifiers))),
+    )}
+
+
 def affected_clients_and_unassigned(
-    path: str | Path, cve_ids: Iterable[str], *, include_cvedb_only: bool = True
+    path: str | Path, cve_ids: Iterable[str], *, include_cvedb_only: bool = True, filter_status=None
 ) -> tuple[dict[str, ClientImpacts], dict[str, UnassignedAssetImpacts]]:
     """Return client impacts and no-client counts from the same successful run."""
     requested = _requested_names(cve_ids)
@@ -371,15 +491,19 @@ def affected_clients_and_unassigned(
 
     def read(db: sqlite3.Connection):
         scan = _latest_successful_scan(db)
+        if filter_status is not None:
+            filter_status["report_warning"] = scan_report_warning(scan, newer_scan_attempt(db, scan))
         if scan is None:
             return {}, {}
-        source = _scan_source(db, include_cvedb_only)
+        source = _scan_source(db, include_cvedb_only, filter_status)
+        if filter_status is not None and missing_owners(db, scan.run_id, requested, source):
+            filter_status["incomplete"] = True
         return (
             _affected_from_run(db, scan.run_id, requested, source=source),
             _unassigned_from_run(db, scan.run_id, requested, source=source),
         )
 
-    return _read(path, read, ({}, {}))
+    return _read(path, read, ({}, {}), status=filter_status)
 
 
 def _client_cves_from_run(
@@ -395,37 +519,27 @@ def _client_cves_from_run(
     limit = 1 if cve_id else MAX_CLIENT_CVES + 1
     placeholders = ",".join("?" for _ in wanted)
 
-    def lookup(source, visibility="", parameters=()):
-        cursor = db.execute(
-            "SELECT DISTINCT sf.identifier FROM scan_asset_clients sac "
-            f"CROSS JOIN {source.table} sf "
-            "ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id "
-            f"WHERE sac.run_id=? AND sac.client_key IN ({placeholders}) "
-            "AND sf.applicability IN ('affected','needs_review') "
-            "AND sf.identifier LIKE 'CVE-%'" + exact + visibility + " ORDER BY sf.identifier LIMIT ?",
-            (*source.parameters, run_id, *wanted, *((cve_id.upper(),) if cve_id else ()), *parameters, limit),
-        )
-        return cursor.fetchmany(limit)
-
-    visibility, parameters = _client_visibility(db, run_id, wanted, include_cvedb_only)
-    try:
-        rows = lookup(_ALL_SCAN_ROWS, visibility, parameters)
-    except sqlite3.OperationalError as exc:
-        if not visibility or filter_status is None or "malformed JSON" not in str(exc):
-            raise
-        # The bulk lookup could not read every detail. Keep the indexed
-        # matches, checking each available reason separately, and warn.
-        filter_status["incomplete"] = True
-        rows = lookup(_scan_source(db, include_cvedb_only))
+    source = _scan_source(db, include_cvedb_only, filter_status,
+                          bulk_run=None if cve_id else run_id, clients=wanted)
+    rows = db.execute(
+        "SELECT DISTINCT sf.identifier FROM scan_asset_clients sac "
+        f"CROSS JOIN {source.table} sf "
+        "ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id "
+        f"WHERE sac.run_id=? AND sac.client_key IN ({placeholders}) "
+        "AND sf.applicability IN ('affected','needs_review') "
+        "AND sf.identifier LIKE 'CVE-%'" + exact + " ORDER BY sf.identifier LIMIT ?",
+        (*source.parameters, run_id, *wanted, *((cve_id.upper(),) if cve_id else ()), limit),
+    ).fetchmany(limit)
     return (tuple(str(row["identifier"]) for row in rows[:MAX_CLIENT_CVES]),
             not cve_id and len(rows) > MAX_CLIENT_CVES)
 
 
 def _unassigned_cves_from_run(
-    db: sqlite3.Connection, run_id: str, *, include_cvedb_only: bool = True
+    db: sqlite3.Connection, run_id: str, *, include_cvedb_only: bool = True, filter_status=None
 ) -> tuple[tuple[str, ...], bool]:
     rows = _unassigned_impact_rows(
-        db, run_id, cves_only=True, limit=MAX_CLIENT_CVES, source=_scan_source(db, include_cvedb_only)
+        db, run_id, cves_only=True, limit=MAX_CLIENT_CVES,
+        source=_scan_source(db, include_cvedb_only, filter_status, bulk_run=run_id, clients=("",))
     )
     identifiers = tuple(str(row["identifier"]) for row in rows[:MAX_CLIENT_CVES])
     return identifiers, len(rows) > MAX_CLIENT_CVES
@@ -569,10 +683,10 @@ def client_page(
             # Read the attempt and successful snapshot in the same transaction.
             row = db.execute(
                 "SELECT s.run_id, s.completed_at, "
-                "(SELECT status FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1) AS latest, "
-                "(SELECT status FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1) AS attempt "
+                "(SELECT status FROM runs ORDER BY rowid DESC LIMIT 1) AS latest, "
+                "(SELECT status FROM scan_attempts ORDER BY rowid DESC LIMIT 1) AS attempt "
                 "FROM (SELECT 1) LEFT JOIN (SELECT run_id, completed_at FROM runs "
-                "WHERE status='completed' ORDER BY completed_at DESC, rowid DESC LIMIT 1) s ON 1"
+                "WHERE status='completed' ORDER BY rowid DESC LIMIT 1) s ON 1"
             ).fetchone()
             scan_status.update(failed=row["latest"] == "failed" or row["attempt"] == "failed",
                                unfinished=row["attempt"] == "running")
@@ -694,7 +808,7 @@ def scan_client_name(db: sqlite3.Connection, run_id: str, name: str) -> str | No
     ).fetchone()[0]
 
 
-def client_name(path: str | Path, name: str) -> str | None:
+def client_name(path: str | Path, name: str, *, status=None) -> str | None:
     """Resolve a selected client by exact indexed membership, beyond the choices."""
     if not name.strip():
         return None
@@ -703,7 +817,24 @@ def client_name(path: str | Path, name: str) -> str | None:
         scan = _latest_successful_scan(db)
         return scan_client_name(db, scan.run_id, name) if scan else None
 
-    return _read(path, read, None)
+    return _read(path, read, None, status=status)
+
+
+def _check_filter_ownership(db, run_id, status, *, cve_id=None):
+    """Warn when missing client mappings could hide matches before filtering."""
+    if status is None:
+        return
+    if cve_id:
+        missing = missing_owners(db, run_id, (cve_id.upper(),), _ALL_SCAN_ROWS)
+    else:
+        # Every saved asset, even one without a client, has an ownership row.
+        missing = db.execute(
+            "SELECT 1 FROM runs WHERE run_id=? AND asset_count > "
+            "(SELECT count(*) FROM scan_asset_clients WHERE run_id=?)", (run_id, run_id)
+        ).fetchone()
+    if missing:
+        status["ownership_unknown"] = True
+        status["incomplete"] = True
 
 
 def client_cve_filter(
@@ -720,10 +851,11 @@ def client_cve_filter(
         scan = _latest_successful_scan(db)
         if scan is None:
             return (), False
+        _check_filter_ownership(db, scan.run_id, filter_status, cve_id=cve_id)
         return _client_cves_from_run(db, scan.run_id, wanted, cve_id=cve_id,
                                      include_cvedb_only=include_cvedb_only, filter_status=filter_status)
 
-    return _read(path, read, ((), True))
+    return _read(path, read, ((), True), status=filter_status)
 
 
 def explorer_cve_filter(
@@ -748,7 +880,8 @@ def explorer_cve_filter(
     def read(db: sqlite3.Connection):
         scan = _latest_successful_scan(db)
         if scan is None:
-            return (), False
+            return None
+        _check_filter_ownership(db, scan.run_id, filter_status)
         selected: set[str] = set()
         if wanted:
             identifiers, overflow = _client_cves_from_run(
@@ -758,7 +891,7 @@ def explorer_cve_filter(
             selected.update(identifiers)
         if unassigned:
             identifiers, overflow = _unassigned_cves_from_run(
-                db, scan.run_id, include_cvedb_only=include_cvedb_only)
+                db, scan.run_id, include_cvedb_only=include_cvedb_only, filter_status=filter_status)
             if overflow:
                 return (), True
             selected.update(identifiers)
@@ -766,7 +899,12 @@ def explorer_cve_filter(
             return (), True
         return tuple(sorted(selected)), False
 
-    return _read(path, read, ((), False))
+    result = _read(path, read, None, status=filter_status)
+    if result is None:
+        if filter_status is not None:
+            filter_status["incomplete" if filter_status.get("unreadable") else "no_scan"] = True
+        return (), False
+    return result
 
 
 def client_cves(path: str | Path, name: str) -> tuple[str, ...]:
@@ -871,25 +1009,44 @@ def unassigned_impacts_for(
     )
 
 
+def newer_scan_attempt(db, scan):
+    """Distinguish a newer attempt from a failure after this run was saved."""
+    # Compare insertion order within each table. Use the clock only when
+    # the saved run was recorded without a corresponding attempt.
+    run = db.execute("""
+        SELECT status, completed_at AS stamp, run_id FROM runs
+        WHERE rowid > coalesce((SELECT rowid FROM runs WHERE run_id=?), 0)
+        ORDER BY rowid DESC LIMIT 1""", (scan.run_id if scan else None,)).fetchone()
+    since = max(run["stamp"] if run else "", scan.completed_at if scan else "")
+    anchor = run["run_id"] if run else scan.run_id if scan else None
+    attempt = db.execute("""
+        SELECT status, coalesce(completed_at,started_at) AS stamp, run_id FROM scan_attempts
+        WHERE run_id IS NULL AND coalesce(
+            rowid > (SELECT max(rowid) FROM scan_attempts WHERE run_id=?),
+            coalesce(completed_at,started_at) > ?)
+        ORDER BY rowid DESC LIMIT 1""", (anchor, since)).fetchone()
+    if attempt or run or not scan:
+        return attempt or run
+    return db.execute("""
+        SELECT status, completed_at AS stamp, run_id FROM scan_attempts
+        WHERE run_id=? AND status='failed' ORDER BY rowid DESC LIMIT 1""", (scan.run_id,)).fetchone()
+
+
 def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(), unassigned=False,
-             client_offset: int = 0, include_cvedb_only: bool = True):
+             client_offset: int = 0, include_cvedb_only: bool = True, filter_status=None):
     """Keep the scan time, newer attempt and all lists on one snapshot."""
     keys = [*(name.casefold() for name in clients), *([""] if unassigned else ())]
 
     def read(db):
         scan = _latest_successful_scan(db)
-        attempt = db.execute("""
-            SELECT status, stamp FROM (
-                SELECT status, coalesce(completed_at,started_at) AS stamp FROM scan_attempts
-                UNION ALL SELECT status, completed_at FROM runs
-            ) WHERE stamp > ? ORDER BY stamp DESC LIMIT 1""", (scan.completed_at if scan else "",)).fetchone()
+        attempt = newer_scan_attempt(db, scan)
         if scan is None:
             return scan, attempt, (), (), ()
-        source = _scan_source(db, include_cvedb_only)
+        source = _scan_source(db, include_cvedb_only, filter_status)
         impacts = _affected_from_run(db, scan.run_id, {identifier: identifier},
                                      offset=client_offset, source=source).get(identifier, ())
         rows = db.execute(
-            "SELECT sf.asset_id,sf.advisory_id,sf.applicability,coalesce(sac.client,'') AS client "
+            "SELECT sf.asset_id,sf.advisory_id,sf.applicability,sac.client AS client "
             f"FROM {source.table} sf LEFT JOIN scan_asset_clients sac "
             "ON sac.run_id=sf.run_id AND sac.asset_id=sf.asset_id "
             "WHERE sf.run_id=? AND sf.identifier=? ORDER BY sf.asset_id LIMIT ?",
@@ -897,15 +1054,15 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
         ).fetchall()
         # Select the clients here. The list above can end before their first asset.
         matching = db.execute(
-            "SELECT sf.asset_id,sf.applicability,coalesce(sac.client,'') AS client,COUNT(*) OVER () AS total "
+            "SELECT sf.asset_id,sf.applicability,sac.client AS client,COUNT(*) OVER () AS total "
             f"FROM {source.table} sf LEFT JOIN scan_asset_clients sac "
             "ON sac.run_id=sf.run_id AND sac.asset_id=sf.asset_id "
             "WHERE sf.run_id=? AND sf.identifier=? AND sf.applicability IN ('affected','needs_review') "
-            + ("AND trim(coalesce(sac.client_key,'')) IN (" + ",".join("?" for _ in keys) + ") " if keys else "")
+            + ("AND trim(sac.client_key) IN (" + ",".join("?" for _ in keys) + ") " if keys else "")
             + "ORDER BY sf.asset_id LIMIT 20", (*source.parameters, scan.run_id, identifier, *keys),
         ).fetchall()
         return scan, attempt, impacts, tuple(map(dict, rows)), tuple(map(dict, matching))
-    return _read(path, read, (None, None, (), (), ()))
+    return _read(path, read, (None, None, (), (), ()), status=filter_status)
 
 
 def cve_findings(path: str | Path, identifier: str, *, limit: int = 100):

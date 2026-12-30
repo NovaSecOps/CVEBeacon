@@ -73,6 +73,13 @@ def dashboard_job_id() -> int | None:
     return int(value) if value.isascii() and value.isdecimal() and 0 < len(value) <= 18 and int(value) > 0 else None
 
 
+def dashboard_scan_id() -> str | None:
+    value = os.environ.get("CVEBEACON_DASHBOARD_SCAN_ID", "")
+    if dashboard_job_id() and re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", value):
+        return value
+    return None
+
+
 class RunInProgress(CVEBeaconError):
     """Another process or dashboard job holds the shared run lock."""
 

@@ -104,13 +104,14 @@ def _connect_readonly(path: Path) -> sqlite3.Connection:
 def _latest_run(db: sqlite3.Connection) -> sqlite3.Row | None:
     return db.execute(
         "SELECT run_id,completed_at FROM runs WHERE status='completed' "
-        "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+        "ORDER BY rowid DESC LIMIT 1"
     ).fetchone()
 
 
 def _detail_rows(
     db: sqlite3.Connection, run_id: str
-) -> Iterable[sqlite3.Row]:
+) -> Iterable[sqlite3.Row] | None:
+    """Only a database without this table can use the legacy cache."""
     try:
         return db.execute(
             "SELECT asset_id,advisory_id,first_seen,last_seen,payload_json "
@@ -120,7 +121,7 @@ def _detail_rows(
         )
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
-            return ()
+            return None
         raise
 
 
@@ -130,8 +131,8 @@ def _fallback_rows(
     """Read a run written before run-scoped finding details existed.
 
     The current-findings cache is only accepted when its ``last_seen`` is the
-    exact completion time of the selected successful run. A later failed run
-    therefore cannot leak newer observations into the export.
+    exact completion time of the selected successful run. The caller also
+    checks for a later save with the same timestamp.
     """
     try:
         return db.execute(
@@ -243,9 +244,7 @@ def _run_history(
         clean_asset = {
             key: value for key, value in asset.items() if key != "client"
         }
-        client = clients.get((run_id, asset_id), "") or str(
-            asset.get("client") or ""
-        )
+        client = clients.get((run_id, asset_id), str(asset.get("client") or ""))
         by_advisory: dict[str, dict[str, object]] = {}
         for item in grouped.get((run_id, asset_id), ()):
             identifier = str(item["identifier"]).strip().upper()
@@ -301,12 +300,11 @@ def _run_clients(db: sqlite3.Connection, run_id: str) -> dict[str, str]:
     return {
         str(row["asset_id"]): str(row["client"])
         for row in rows
-        if str(row["client"]).strip()
     }
 
 
 def _export_finding(
-    row: sqlite3.Row, clients: Mapping[str, str]
+    row: sqlite3.Row, clients: Mapping[str, str], *, legacy: bool = False
 ) -> ExportFinding:
     try:
         payload = json.loads(row["payload_json"])
@@ -314,6 +312,11 @@ def _export_finding(
         raise StateError("state database contains an invalid finding") from exc
     if not isinstance(payload, dict):
         raise StateError("state database contains an invalid finding")
+    if legacy and (payload.get("_outage") or payload.get("_unanswered")):
+        raise StateError(
+            "STIX export cannot verify retained evidence. "
+            "Check the system clock and run a successful scan before exporting again."
+        )
     asset = payload.get("asset")
     if not isinstance(asset, dict):
         raise StateError("state database contains an invalid finding")
@@ -342,9 +345,8 @@ def _export_finding(
             if isinstance(item, dict)
         ]
     asset_id = str(row["asset_id"])
-    client = clients.get(asset_id, "")
-    if not client:
-        client = str(asset.get("client") or "")
+    # An explicitly unassigned asset must never inherit an earlier client.
+    client = clients.get(asset_id, str(asset.get("client") or ""))
     return ExportFinding(
         asset=clean_asset,
         finding=finding,
@@ -355,9 +357,48 @@ def _export_finding(
 
 
 def _export_findings(
-    rows: Iterable[sqlite3.Row], clients: Mapping[str, str]
+    db: sqlite3.Connection, run_id: str, completed_at: str, clients: Mapping[str, str]
 ) -> tuple[ExportFinding, ...]:
-    return tuple(_export_finding(row, clients) for row in rows)
+    """Require evidence for each exportable asset and advisory before applying filters."""
+    try:
+        # Several aliases can point to the same observation.
+        missing = {tuple(row) for row in db.execute(
+            "SELECT asset_id,advisory_id,applicability FROM scan_findings "
+            "WHERE run_id=? AND applicability IN (?,?)", (run_id, *EXPORTED_STATES)
+        )}
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        missing = None  # Databases predating run membership have only the cache.
+
+    rows = _detail_rows(db, run_id)
+    legacy = rows is None
+    if legacy:
+        if missing is not None and not missing:
+            return ()
+        # A later partial save with the same timestamp can overwrite the cache.
+        if db.execute(
+            "SELECT 1 FROM runs WHERE completed_at=? "
+            "AND rowid>(SELECT rowid FROM runs WHERE run_id=?) LIMIT 1", (completed_at, run_id)
+        ).fetchone():
+            raise StateError(
+                "STIX export cannot distinguish scans with the same timestamp. "
+                "Check the system clock and run a successful scan before exporting again."
+            )
+        rows = _fallback_rows(db, run_id, completed_at)
+
+    findings = []
+    for row in rows:
+        item = _export_finding(row, clients, legacy=legacy)
+        if missing:
+            missing.discard((row["asset_id"], row["advisory_id"].strip().upper(), item.applicability))
+        findings.append(item)
+    if missing:
+        raise StateError(
+            "STIX export cannot verify all findings from the last successful scan. "
+            "Check scan coverage and the system clock, then run a successful scan before exporting again."
+        )
+    return tuple(findings)
 
 
 def _history_findings(
@@ -393,11 +434,7 @@ def read_latest_successful_scan(path: str | Path) -> ScanSnapshot:
             run_id = str(run["run_id"])
             completed_at = str(run["completed_at"])
             clients = _run_clients(db, run_id)
-            findings = _export_findings(_detail_rows(db, run_id), clients)
-            if not findings:
-                findings = _export_findings(
-                    _fallback_rows(db, run_id, completed_at), clients
-                )
+            findings = _export_findings(db, run_id, completed_at, clients)
             history, history_skipped = _history_findings(
                 _current_rows(db), clients
             )

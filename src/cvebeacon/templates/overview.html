@@ -98,7 +98,7 @@
 <ol class="attention-list">
 {% for item in queue.items %}
 {% set a = item.asset %}
-<li><a class="attention-item" href="{{ url_for('findings', exact_asset=a.asset_id, exact_advisory=item.advisory, current='yes') }}">
+<li><a class="attention-item" href="{{ url_for('findings', exact_asset=a.asset_id, exact_advisory=item.advisory, current='yes', home_run=data.latest.run_id) }}">
 <span class="attention-target"><strong>{{ asset_name(a) }}{% if a.version %} · {{ a.version }}{% endif %}</strong>
 <span>{{ a.client or 'No client' }}{% if a.system_id %} · {{ system_name(a) }}{% elif a.asset_id != asset_name(a) %} · ID {{ a.asset_id }}{% endif %}</span></span>
 <span class="attention-risk"><span>{{ applicability_badge(item.status) }}{% if item.exploited %} {{ badge('Known exploitation', 'exploited') }}{% endif %}</span>

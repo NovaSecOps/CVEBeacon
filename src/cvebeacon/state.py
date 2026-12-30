@@ -55,7 +55,7 @@ def scan_clock_warning(completed: str | None, now: datetime) -> str | None:
         if completed and datetime.fromisoformat(completed) > now:
             stamp = format_timestamp(completed, seconds=True)
             return (f"The clock was wrong. A scan is dated {stamp}. "
-                    "Home and Findings won't show newer scans until a scan is saved at or after that time.")
+                    "Check the server clock. Date-based reports may use the wrong period.")
     except (TypeError, ValueError, OverflowError):
         pass
     return None
@@ -777,9 +777,10 @@ class StateStore:
         return None
 
     def record_scan(self, results: Sequence[QueryResult], *, channels: Sequence[str] = (),
-                    attempt_id: str | None = None, inventory_incomplete: bool = False) -> tuple[str, list[int]]:
+                    attempt_id: str | None = None, inventory_incomplete: bool = False,
+                    run_id: str | None = None) -> tuple[str, list[int]]:
         self.initialize()
-        run_id = str(uuid.uuid4())
+        run_id = run_id or str(uuid.uuid4())
         started = completed = _timestamp()
         event_ids: list[int] = []
         try:
@@ -1058,17 +1059,16 @@ class StateStore:
                 flush_batches()
                 db.execute("INSERT OR REPLACE INTO review_changes VALUES ('','',?,?)",
                            (run_id, _compact_json(retained_at_completion)))
-                latest = db.execute(
-                    "SELECT run_id FROM runs WHERE status='completed' "
-                    "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
-                ).fetchone()
-                # The export only reads the newest successful run. Keep that
-                # snapshot and drop detail rows for every other run so the
-                # table stays bounded to one run's findings.
-                db.execute(
-                    "DELETE FROM scan_finding_details WHERE run_id<>?",
-                    (str(latest[0]) if latest is not None else "",),
-                )
+                # Current views use save order. After a clock correction, 0.6.0
+                # can select a different successful scan on return. Keep both
+                # until their selections agree, including across partial saves.
+                db.execute("""
+                    DELETE FROM scan_finding_details
+                    WHERE run_id IS NOT (SELECT run_id FROM runs WHERE status='completed'
+                                         ORDER BY rowid DESC LIMIT 1)
+                      AND run_id IS NOT (SELECT run_id FROM runs WHERE status='completed'
+                                         ORDER BY completed_at DESC, rowid DESC LIMIT 1)
+                """)
                 if attempt_id:
                     db.execute("UPDATE scan_attempts SET run_id=? WHERE attempt_id=?", (run_id, attempt_id))
                 else:
@@ -1077,7 +1077,7 @@ class StateStore:
                     db.execute(
                         "INSERT INTO scan_attempts SELECT ?, ?, ?, ?, ?, 'Scan result saved' "
                         "WHERE (SELECT status='failed' AND run_id IS NULL FROM scan_attempts "
-                        "ORDER BY started_at DESC, rowid DESC LIMIT 1)",
+                        "ORDER BY rowid DESC LIMIT 1)",
                         (str(uuid.uuid4()), started, completed, status, run_id),
                     )
         except (sqlite3.Error, OSError) as exc:
@@ -1177,7 +1177,7 @@ class StateStore:
                 return _recent_alerts(iter(rows), vulncheck=include_vulncheck, cvedb=include_cvedb_only,
                                       newest_scan_first=part == "events")
 
-            latest = one("SELECT * FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1")
+            latest = one("SELECT * FROM runs ORDER BY rowid DESC LIMIT 1")
             run_id = latest["run_id"] if latest else ""
             only_asset = "" if asset_id is None else " AND asset_id=?"
             asset_values = () if asset_id is None else (asset_id,)
@@ -1238,10 +1238,7 @@ class StateStore:
 
             reuse = summarize_findings and asset_id is None and "findings" in parts and summary_cache
             if reuse:
-                # Each scan that changes findings adds a run, even if a clock
-                # change keeps an older run as the latest.
-                saved = one("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1")
-                records_for_page = summary_cache(saved and saved["run_id"], records)
+                records_for_page = summary_cache(run_id or None, records)
             else:
                 records_for_page = records()
             findings = []
@@ -1269,8 +1266,8 @@ class StateStore:
                 raise StateError("No readable findings")
             snapshot = {
                 "latest": latest,
-                "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY completed_at DESC, rowid DESC LIMIT 1"),
-                "attempt": one("SELECT * FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1"),
+                "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY rowid DESC LIMIT 1"),
+                "attempt": one("SELECT * FROM scan_attempts ORDER BY rowid DESC LIMIT 1"),
                 "findings": findings,
                 "findings_incomplete": incomplete,
                 "runs": {r[0]: r[1:] for r in read("reviews", "SELECT run_id,rowid,completed_at FROM runs ORDER BY rowid")},
@@ -1297,6 +1294,7 @@ class StateStore:
                     {counts_filter} GROUP BY channel,state""", params)],
             }
             if include_coverage_weeks:
+                snapshot["latest_scan_time"] = db.execute("SELECT max(completed_at) FROM runs").fetchone()[0]
                 # Group by the UTC Monday that starts each week so a week that
                 # spans 31 December and 1 January stays in one bucket.
                 week_start = "date(completed_at, '-6 days', 'weekday 1')"
@@ -1332,36 +1330,49 @@ class StateStore:
                 ]
             return snapshot
 
-    def client_scan_findings(self, db, data, client):
-        """Select the successful scan's observations, even after a later partial write."""
-        def identity(item):
-            return binding(Asset(**item["asset"]), item["vulnerability"])
-
+    def client_scan_findings(self, db, data, client, *, identifier=""):
+        """Read only the successful scan's saved evidence, never the mutable alert baseline."""
         scan = data["successful"]
         if not scan:
             return []
-        args = scan["run_id"], client.casefold()
-        keys = {(r[0], r[1]): r[2] for r in db.execute("""
-            SELECT DISTINCT asset_id, advisory_id, applicability FROM scan_asset_clients
-            JOIN scan_findings USING (run_id, asset_id) WHERE run_id=? AND client_key=?""", args)}
-        results, later = [], {}
-        for row in data["findings"]:
-            asset, advisory = row["key"]
-            key = asset, advisory.strip().upper()
-            finding = row["finding"]
-            if keys.get(key) != finding["applicability"] or finding["asset"].get("client", "").casefold() != args[1]:
-                continue
-            if data["latest"]["run_id"] == scan["run_id"] and row["last_seen"] == scan["completed_at"]:
-                row["display_client"] = client
-                results.append(row)
-                del keys[key]
+        scope = " AND client_key=?" if client else ""
+        args = (scan["run_id"], client.casefold()) if client else (scan["run_id"],)
+        # The run records known aliases even if the latest source omits one.
+        exact = " AND identifier=?" if identifier else ""
+        membership = (*args, identifier.upper()) if identifier else args
+        keys = {}
+        # A missing ownership record must not look like a known blank client.
+        selected = " AND (client_key=? OR client_key IS NULL)" if client else scope
+        for asset, advisory, status, owner in db.execute(f"""
+                SELECT DISTINCT asset_id, advisory_id, applicability, client_key FROM scan_findings
+                LEFT JOIN scan_asset_clients USING (run_id, asset_id) WHERE run_id=?{selected}{exact}""", membership):
+            if owner is None:
+                data["findings_incomplete"] = True
             else:
-                later[key] = row
+                keys[asset, advisory] = status
+        results = []
         if keys:
             # A partial scan may have changed the evidence, even on a tied clock.
-            for asset, advisory, stamp, encoded, payload in db.execute(f"""
+            if identifier:
+                # Look up only the selected evidence. Some package keys preserve
+                # their original case while membership uses upper-case aliases.
+                details = db.execute(f"""
+                    SELECT d.asset_id, d.advisory_id, d.last_seen, {_SUMMARY_PAYLOAD}
+                    FROM json_each(?) k CROSS JOIN scan_finding_details d
+                    WHERE d.run_id=? AND d.asset_id=json_extract(k.value,'$[0]')
+                    AND d.advisory_id=coalesce(
+                        (SELECT advisory_id FROM scan_finding_details
+                         WHERE run_id=? AND asset_id=json_extract(k.value,'$[0]')
+                         AND advisory_id=json_extract(k.value,'$[1]')),
+                        (SELECT advisory_id FROM scan_finding_details
+                         WHERE run_id=? AND asset_id=json_extract(k.value,'$[0]')
+                         AND upper(trim(advisory_id))=json_extract(k.value,'$[1]')))""",
+                    (json.dumps(list(keys)), scan["run_id"], scan["run_id"], scan["run_id"]))
+            else:
+                details = db.execute(f"""
                     SELECT asset_id, advisory_id, last_seen, {_SUMMARY_PAYLOAD} FROM scan_asset_clients
-                    JOIN scan_finding_details USING (run_id, asset_id) WHERE run_id=? AND client_key=?""", args):
+                    JOIN scan_finding_details USING (run_id, asset_id) WHERE run_id=?{scope}""", args)
+            for asset, advisory, stamp, encoded, payload in details:
                 key = asset, advisory.strip().upper()
                 if key not in keys:
                     continue
@@ -1372,29 +1383,47 @@ class StateStore:
                 del keys[key]
                 if not data["cvedb_on"] and is_cvedb_only(finding):
                     continue
-                current = later.get(key)
-                if current and identity(current["finding"]) == identity(finding):
-                    # The same assessment. Show its latest date, evidence and decision.
-                    item = current
-                else:
-                    item = dict(key=(asset, advisory), current_inventory=False, superseded=True,
-                                last_seen=stamp, finding=finding, scan_run=scan["run_id"])
-                item["display_client"] = client
+                item = dict(key=(asset, advisory), current_inventory=False,
+                            superseded=data["latest"]["run_id"] != scan["run_id"],
+                            last_seen=stamp, finding=finding, scan_run=scan["run_id"])
+                item["display_client"] = client or finding["asset"].get("client", "")
                 results.append(item)
             if keys:
                 data["findings_incomplete"] = True
         return results
 
+    def saved_review(self, db, row):
+        """Show the saved evidence, but evaluate the decision on the current finding."""
+        saved = next(self.finding_payloads(db, [row]))
+        if not saved:
+            return None
+        current = db.execute(
+            """SELECT payload_json, last_seen FROM current_findings f
+               WHERE asset_id=? AND cve_id=? AND NOT EXISTS (
+                   SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id
+                   AND a.alias=f.cve_id AND a.primary_id!=f.cve_id)""", row["key"],
+        ).fetchone()
+        baseline = current and _display_finding(current[0], row)
+        if (baseline and binding(Asset(**baseline["asset"]), baseline["vulnerability"])
+                == binding(Asset(**saved["asset"]), saved["vulnerability"])):
+            row["decision_finding"] = baseline
+            row["decision_seen"] = current[1]
+        else:
+            row["review_unknown"] = True
+        return saved
+
     def finding_payloads(self, db: sqlite3.Connection, rows: Sequence[dict]) -> Iterator[dict | None]:
         """Reuse full findings already read for decisions, preserving row order."""
         query = "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?"
         for row in rows:
-            if "scan_run" in row:
+            if row.get("stored") is not None:
+                yield row["stored"]
+            elif "scan_run" in row:
                 saved = db.execute("SELECT payload_json FROM scan_finding_details WHERE run_id=? AND asset_id=? "
                                    "AND advisory_id=?", (row["scan_run"], *row["key"])).fetchone()
-                yield _display_finding(saved[0]) if saved else None
+                yield _display_finding(saved[0], row) if saved else None
             else:
-                yield row.get("stored") or _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
+                yield _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
 
     def pending_events(self, channel: str) -> list[sqlite3.Row]:
         self.initialize()

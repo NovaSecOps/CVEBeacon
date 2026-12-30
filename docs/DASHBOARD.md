@@ -133,9 +133,11 @@ Home also says whether the scan saved a result. Use one path for the state
 database. If it has multiple hard links, CVEBeacon skips automatic recovery
 because another scan could be using a different lock.
 
-If a scan is dated in the future, Home shows its time in UTC. Home and
-Findings can miss newer results while that scan has the latest date.
-Check the server clock and run a scan at or after the time shown.
+Current results follow the order scans were saved. If the server clock
+moves back, a newly saved scan still replaces the previous result. Views
+that require a successful scan keep the last successful result until
+another succeeds. Home warns about future timestamps. Check the server
+clock before using reports for specific dates or months.
 
 **Last Watch sync** shows when the last recorded sync started. If a source fails,
 Home names the sources that failed and those that updated. **Check sources** opens
@@ -1320,6 +1322,13 @@ change scan or delivery state.
   an exact CVE filter checks membership directly without that cap.
   Each row explains what triggered the alert and what to check next.
   Inventory counts refer to the latest successful scan for the selected clients.
+  **Open findings** uses that scan even if a newer incomplete scan changed a result.
+  When a newer successful scan replaces it, reopen the alert for current results.
+  Findings identifies matches based on a previously recorded advisory alias.
+  **Review scanned assets** lists affected assets without a client across all pages.
+  If saved details cannot confirm which source reported a review, **Results incomplete**
+  warns that a disabled source may be included. Run a complete scan before generating
+  a statement for that CVE.
   Software names and versions come from up to 100 matching assets per CVE.
   Products named only in the CVE record do not confirm a local match.
   Each row shows all available CVSS scores with versions and providers, the
@@ -1479,8 +1488,10 @@ only by Shodan are hidden on both sides.
 **CISA or EU KEV** counts affected advisories on either list. The label
 names the lists used in the comparison. CISA and EU each count if enabled in either scan. VulnCheck
 counts when currently enabled. With no lists, a dash replaces the count.
-Only the latest successful scan keeps full details. Monthly reports use
-saved events for both scans so the next scan cannot change the comparison.
+The latest successful scan keeps full details. After a clock correction,
+CVEBeacon may also keep the scan that 0.6.0 would select by time. Monthly
+reports use saved events for both scans so the next scan cannot change
+the comparison.
 After a search returns no results, a lower score or a removed KEV listing
 is not saved as a change, so the month can show the earlier value.
 Other views use events when earlier details are missing. The last matching
@@ -1627,18 +1638,21 @@ After saving an import, choose **Run a scan now for all clients** on the
 confirmation page. If you split a file across clients, you can refresh
 that page or repeat the same save in another tab to return to the same
 confirmation while the session and import link remain valid and the saved
-lists are unchanged. The full inventory is scanned. On the finished job,
-**Findings for imported rows** limits the findings and coverage to rows in
+lists are unchanged. The full inventory is scanned. Return to the job in
+the importing session. If its scan succeeded, is still the latest scan and
+the import confirmation is still valid, **Findings for imported rows**
+limits the findings and coverage to rows in
 that file, including rows saved to multiple clients or without a client.
-The link belongs to the importing session. It expires after an hour and can
+The link expires an hour after saving the import and can
 expire sooner after another scan, changes to those assets, a dashboard
 restart or many imports. Open **View latest findings** for the wider list.
 
 Starting a scan from a named client's inventory page checks the whole
 inventory. The job address includes the client name. Anyone with `view`
-can open that address. If the latest scan completed during the job and
-included that client, **Results for** opens their findings. This link
-still works if the scan succeeded but alert delivery failed.
+can open that address. **Results for** opens the client’s findings when
+this job produced the latest scan and that scan completed successfully
+with the client included. The link still works if alert delivery failed.
+After another successful scan, reopen the job to find the latest results.
 **Client progress** compares the latest two successful scans when both
 exist. **View latest findings** opens results for the whole inventory.
 
@@ -2420,6 +2434,13 @@ public links. The text lists up to 20 affected or needs-review matches and
 counts any others. An empty list cannot rule out exposure.
 Client filters limit this list. Other clients may also be affected.
 Check the names before sharing the text. The rest of the CVE page covers all clients.
+Verify current owners and installed versions before reporting, even if
+the scan is recent. Inventory changes since the scan can affect who needs
+to hear from you. Ticket text and statements identify client names as
+saved scan results. A coverage gap, a newer unfinished scan or an old scan adds a warning
+to the ticket and to dashboard statement fields for clients and unassigned
+assets. If a review source cannot be verified, the ticket says so and the
+dashboard asks for a complete scan before generating a statement.
 
 The existing detail page adds presence (present, absent or not synced), source
 update and check times, retained provider containers, current rule matches and

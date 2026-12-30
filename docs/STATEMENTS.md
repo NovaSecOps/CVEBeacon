@@ -57,6 +57,13 @@ field does not apply to the CVE, for example `kev_due_date` when CISA KEV has no
 entry. The reported-to-clients fields use the current stored mark from `watch report`.
 After `watch unreport`, or without a mark, all three render `not reported`.
 
+The client and unassigned asset fields cover the whole inventory, even
+when you open the statement from a filtered CVE page. Named clients reflect
+the last successful scan. Verify who owns the assets before contacting
+anyone. Both fields warn about coverage gaps, an outdated scan or a
+newer unfinished scan. If a scan was attempted but none succeeded, each
+field says exposure is unknown. A template can use either field alone.
+
 The default statement shows publication, first-seen and last-modified dates as
 `YYYY-MM-DD` in UTC. Custom templates can use either the date-only fields or the
 original full timestamps. Timestamps without a time-zone offset are treated as
@@ -96,8 +103,8 @@ Unknown-name diagnostics list every unique unknown name up to 128 names and
 | `ssvc_exploitation` | Strongest stored SSVC assessment from NVD or CISA Vulnrichment via CVE List. Values are `none`, `poc` or `active`. |
 | `cwes` | Comma-separated CWE identifiers, for example `CWE-79, CWE-89`. |
 | `affected_products` | One line per product. When the stored view has exactly one vendor, each line is prefixed with that vendor, for example `acme widget`. With several vendors only product names are listed; with no products the vendor names are listed. |
-| `affected_clients` | Comma-separated clients affected by the CVE in the latest successful inventory scan, for example `Acme, Globex (review)`. Needs-review findings carry `(review)`. Uses `not available` when no successful scan or affected client exists. |
-| `unassigned_assets` | Counts of assets with no client in the latest successful inventory scan, for example `2 affected, 1 needs review`. Empty when there are no such findings. It never includes asset IDs; `${affected_clients}` remains limited to named clients. |
+| `affected_clients` | Comma-separated clients affected by the CVE in the latest successful inventory scan, for example `Acme, Globex (review) (Last successful scan. Verify current owners and installed versions before reporting.)`. Needs-review findings carry `(review)`. A scan warning replaces the reminder when results may be incomplete. Uses `not available` when no successful scan or affected client exists. |
+| `unassigned_assets` | Counts of assets with no client in the latest successful inventory scan, for example `2 affected, 1 needs review`. A scan warning appears even when there are no unassigned findings. Empty when there are no such findings or warnings. It never includes asset IDs. `${affected_clients}` remains limited to named clients. |
 | `references` | Reference URLs, one per line, for example `https://example.invalid/advisory`. |
 | `nvd_url` | `https://nvd.nist.gov/vuln/detail/<cve_id>`. |
 | `cve_org_url` | `https://www.cve.org/CVERecord?id=<cve_id>`. |

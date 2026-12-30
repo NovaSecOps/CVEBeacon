@@ -298,20 +298,22 @@ def _scan_client(values) -> str | None:
         return None
 
 
-def _scan_since(config: AppConfig, job):
+def _scan_since(config: AppConfig, job, imported_assets):
     """A combined job can fail after its scan has stored findings."""
     if job.operation not in {"scan", "run"} or job.status not in {"succeeded", "failed"}:
         return None
     client = _scan_client(request.args) if job.operation == "scan" else None
-    scan = latest_recorded_scan(config.database_path, client)
+    scan = latest_recorded_scan(config.database_path, client, job_run=job.scan_run_id)
     try:
         if scan:
-            completed = datetime.fromisoformat(scan["completed_at"])
-            if completed >= datetime.fromisoformat(job.started_at):
-                later = completed > datetime.fromisoformat(job.ended_at)
-                imported = (not later and job.operation == "scan" and scan["status"] == "completed"
-                            and current_app.extensions["import_results"].rows(g.sid, job.id, scan["run_id"], bind=True))
-                return dict(scan, later=later, imported=bool(imported))
+            later = scan["run_id"] != job.scan_run_id
+            if later and not scan.get("superseded"):
+                # No result is tied to this job. Only offer a separate, newer timestamp.
+                if datetime.fromisoformat(scan["completed_at"]) <= datetime.fromisoformat(job.ended_at):
+                    return None
+            imported = (not later and job.operation == "scan" and scan["status"] == "completed"
+                        and imported_assets(job.id, scan["run_id"]))
+            return dict(scan, later=later, imported=bool(imported))
     except (AttributeError, TypeError, ValueError):
         return None
 
@@ -624,7 +626,7 @@ def _timer_schedule_confirmation(config: AppConfig):
     )
 
 
-def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
+def create_blueprint(config: AppConfig, *, imported_assets, job_manager=None) -> Blueprint:
     blueprint = Blueprint("operations", __name__, url_prefix="/operations")
 
     @blueprint.record_once
@@ -671,7 +673,7 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
         if job is None:
             abort(404)
         return render_template(
-            "job.html", job=job, scan=_scan_since(config, job), show_output=show_output(job),
+            "job.html", job=job, scan=_scan_since(config, job, imported_assets), show_output=show_output(job),
             log=_manager().store.log_tail(job) if show_output(job) else "",
             queue_detail=_manager().queue_details().get(job.id) if show_output(job) else None,
         )
@@ -711,7 +713,7 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
         client = _scan_client(request.form) if operation == "scan" else None
         receipts = request.form.getlist("import_receipt")
         if operation == "scan" and len(receipts) == 1 and len(receipts[0]) == 32:
-            current_app.extensions["import_results"].attach(g.sid, receipts[0], job.id)
+            current_app.extensions["import_results"].attach(g.sid, receipts[0], job.id, job.scan_run_id)
         return redirect(url_for("operations.job_detail", job_id=job.id, client=client), code=303)
 
     @blueprint.post("/retry")

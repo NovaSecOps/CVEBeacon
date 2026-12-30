@@ -9,7 +9,7 @@
 {{ status(data) }}
 {% if data.decision_error %}{% call callout('warning') %}{{ data.decision_error }}{% endcall %}{% endif %}
 {% macro results_list() %}
-<h2 class="section-heading{{ ' visually-hidden' if focused }}" id="results">Latest known findings</h2>
+<h2 class="section-heading{{ ' visually-hidden' if focused }}" id="results">{{ 'Findings from the last successful scan' if filters.scan_run or filters.scan_client or filters.successful else 'Latest known findings' }}</h2>
 {% if has_endpoint('contact') and accounts and rows %}<p class="client-call">For each CVE, <strong>Contacted</strong> covers one client and <strong>Reported</strong> covers all clients. Refresh before contacting anyone.{% if can('report') %} After choosing <strong>I'll contact the client</strong>, wait for your name. Record a contact only once the client has been told, by phone or email.{% if data.unfinished %} A scan is running or was interrupted. The contact buttons return after the next completed scan.{% endif %}{% endif %}</p>{% endif -%}
 {% if data.waiting and data.waiting > 1 %}<p class="summary-line">{{ data.waiting }} dismissed findings are open because an enabled list had no answer when they were last confirmed. {% for name, count in data.missing_lists.items() %}No answer from {{ name }} for {{ count }} finding{{ '' if count == 1 else 's' }}. {% endfor %}Dismissals return automatically once a scan confirms the finding and all enabled lists answer no.</p>{% endif %}
 
@@ -26,8 +26,9 @@
 {% endfor %}
 </nav>
 {% endif %}
-{% if data.ended %}<p><a href="{{ url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
-{% if hidden %}<p class="summary-line">{{ hidden }} dismissed hidden by filters. <a href="{{ url_for('findings', work='dismissed') }}">Show all dismissed</a></p>{% endif %}
+{% set saved_scan = filters.scan_run or filters.scan_client or filters.successful %}
+{% if data.ended %}<p><a href="{{ findings_url(work='ended') if saved_scan else url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
+{% if hidden %}<p class="summary-line">{{ hidden }} dismissed hidden by filters. <a href="{{ findings_url(work='dismissed') if saved_scan else url_for('findings', work='dismissed') }}">Show {{ 'matching' if saved_scan else 'all' }} dismissed</a></p>{% endif %}
 {% if not data.findings_incomplete and (not data.inventory_error or total_findings) %}
 <details class="disclosure finding-totals">
 <summary>{{ 'Exposure across all work lists' if filters.work else 'Findings matching all active filters' if active_filter_count else 'Exposure totals' }} · {{ summary[0].value }} affected · {{ summary[1].value }} to review</summary>
@@ -46,7 +47,7 @@
 <details class="filter-panel findings-filter-panel" data-filter-panel{% if active_filter_count %} data-active-filters{% endif %}>
 <summary>Filters{% if active_filter_count %} ({{ active_filter_count }} active){% endif %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <form method="get" class="filter-bar" action="{{ url_for('findings') }}" role="search" aria-label="Filter findings">
-{% for key in ['work', 'review_event', 'current', 'scan_client', 'import_job', 'exact_asset', 'exact_advisory', 'exact_cve'] %}{% if filters[key] %}<input type="hidden" name="{{ key }}" value="{{ filters[key] }}">{% endif %}{% endfor %}
+{% for key in ['work', 'review_event', 'current', 'successful', 'scan_client', 'scan_run', 'import_job', 'exact_asset', 'exact_advisory', 'exact_cve'] %}{% if filters[key] %}<input type="hidden" name="{{ key }}" value="{{ filters[key] }}">{% endif %}{% endfor %}
 <div class="filter-fields">
 {% for key, label in [('q','Search all fields'),('client','Exact client'),('asset','Asset ID'),('vendor','Vendor'),('product','Product'),('version','Version'),('category','Category'),('system_id','System'),('ecosystem','Ecosystem'),('purl','PURL (software package)'),('advisory','Advisory or alias'),('cve','CVE alias'),('cvss','Minimum severity score (CVSS 0-10)')] %}<div class="field"><label for="f-{{ key }}">{{ label }}</label><input id="f-{{ key }}" name="{{ key }}" value="{{ filters[key] }}" maxlength="256"></div>{% endfor %}
 <div class="field"><label for="f-observation">Observation</label><select id="f-observation" name="observation">{% for value, label in [('', 'All'), ('latest', 'Latest scan'), ('retained', 'Retained'), ('incomplete', 'Incomplete')] %}<option value="{{ value }}"{% if filters.observation == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
