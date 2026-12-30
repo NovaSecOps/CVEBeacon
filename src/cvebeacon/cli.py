@@ -786,9 +786,9 @@ def _run_watch(args, config: AppConfig) -> int:
         client_impacts, unassigned = affected_clients_and_unassigned(
             config.database_path, (args.cve_id,), filter_status=status
         )
-        warning = status.get("coverage_warning", "")
+        warning = status.get("report_warning", "")
         if status.get("incomplete") or status.get("unreadable"):
-            warning = "The inventory scan could not be verified."
+            warning = "The inventory scan could not be verified. " + OWNER_CHECK
         print(
             write_statement(
                 store,
@@ -797,7 +797,7 @@ def _run_watch(args, config: AppConfig) -> int:
                 template=args.template,
                 out=args.out,
                 force=args.force,
-                inventory_warning=warning + " " + OWNER_CHECK if warning else "",
+                inventory_warning=warning,
                 client_impacts=client_impacts.get(args.cve_id.upper(), ()),
                 unassigned_impacts=unassigned_impacts_for(unassigned, args.cve_id),
             )
@@ -1035,7 +1035,7 @@ def _run_stix_export(args, config: AppConfig) -> int:
 
 def _source_status(store: StateStore) -> list[dict[str, object]]:
     with store.reading() as db:
-        row = db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1").fetchone()
+        row = db.execute("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
         return [] if row is None else [dict(x) for x in db.execute("SELECT asset_id,source,status,checked_at,message,freshness_at FROM source_health WHERE run_id=? ORDER BY asset_id,source", (row[0],))]
 
 

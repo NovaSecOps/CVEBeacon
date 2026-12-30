@@ -14,6 +14,7 @@ from cvebeacon import dashboard, dashboard_watch
 from cvebeacon.dashboard_watch import _alert_reason, _match_asset, _software
 from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
 from cvebeacon.state import StateStore
+from cvebeacon.stix import read_latest_successful_scan
 from cvebeacon.watch.records import EUVDUpdate, KEVFields
 from test_cve_explorer import official
 from test_dashboard_clients import with_scan
@@ -370,6 +371,42 @@ def test_partial_scan_order_does_not_depend_on_the_clock(scanned, monkeypatch, s
         assert "A newer scan is incomplete" in browser.get(route).text
 
 
+@pytest.mark.parametrize("field", ["affected_clients", "unassigned_assets"])
+def test_first_partial_scan_warns_in_each_statement_field(tmp_path, field):
+    config, _, _, _, browser = seeded(tmp_path)
+    login(browser, "ops")
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())], inventory_incomplete=True)
+    path = f"/watch/cve/{CVE}/statement"
+    statement = browser.post(path, data={"csrf": csrf(browser, path), "template": "upload",
+        "template_file": (BytesIO(("${" + field + "}").encode()), "clients.md")})
+    assert statement.status_code == 200
+    assert "No successful inventory scan" in statement.text and "exposure is unknown" in statement.text
+
+
+def test_latest_saved_client_and_evidence_survive_clock_correction(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    config, _, _, _, browser = seeded(tmp_path)
+    login(browser, "ops")
+    state = StateStore(config.database_path)
+    now = datetime.now(UTC)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: now.isoformat())
+    for owner in ("North", "South"):
+        asset = Asset("a", "Acme", "Mail", "1", client=owner)
+        item = Finding(asset, Vulnerability(CVE), Applicability.AFFECTED, "high", owner + " result")
+        run, _ = state.record_scan([QueryResult(asset, (item,), ())])
+        now -= timedelta(milliseconds=400)
+    ticket = plain(browser.get(f"/watch/cve/{CVE}").text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    assert "South" in ticket and "North" not in ticket
+    data = state.dashboard_snapshot()
+    assert data["latest"]["run_id"] == data["successful"]["run_id"] == run
+    page = browser.get("/findings", query_string=dict(scan_client="South", scan_run=run))
+    assert page.status_code == 200 and "South result" in page.text
+    exported = read_latest_successful_scan(config.database_path)
+    assert exported.run_id == run and len(exported.findings) == 1
+
+
 def test_alert_opens_advisory_matched_through_a_saved_alias(scanned):
     config, _, browser = scanned
     asset = Asset("a", "Acme", "Original", "1", client="North")
@@ -674,6 +711,8 @@ def test_cve_page_scope_follows_the_selected_clients(scanned):
     assert "Confirm 1 asset" in todo and "affected asset<" not in todo and "scan_client=Globex" in todo
     both = block(client, f"/watch/cve/{CVE}?client=Globex&client=Acme", "next")
     assert "Open findings for all clients" in both and "scan_client" not in both
+    no_match = block(client, f"/watch/cve/{CVE}?unassigned=yes", "next")
+    assert "Search older findings for all clients" in no_match
 
 
 @pytest.mark.parametrize("surface", ["action", "ticket", "affected_clients", "unassigned_assets"])

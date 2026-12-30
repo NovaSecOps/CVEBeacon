@@ -22,6 +22,7 @@ import sqlite3
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
 
@@ -177,11 +178,37 @@ def _fetch(cursor: sqlite3.Cursor, limit: int) -> list[sqlite3.Row]:
 def _latest_successful_scan(db: sqlite3.Connection) -> ScanInfo | None:
     row = db.execute(
         "SELECT run_id,completed_at,coverage_unknown_count FROM runs WHERE status='completed' "
-        "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+        "ORDER BY rowid DESC LIMIT 1"
     ).fetchone()
     if row is None:
         return None
     return ScanInfo(str(row["run_id"]), str(row["completed_at"]), row["coverage_unknown_count"])
+
+
+def scan_is_old(value: str | None, now: datetime) -> bool:
+    if not value:
+        return True
+    try:
+        timestamp = datetime.fromisoformat(value)
+        return timestamp.tzinfo is None or now - timestamp > timedelta(hours=24) or timestamp > now + timedelta(minutes=5)
+    except (TypeError, ValueError):
+        return True
+
+
+def scan_report_warning(scan, attempt):
+    """Keep the same ownership caveat in actions, tickets and statements."""
+    if not scan:
+        if attempt:
+            return "No successful inventory scan is available, so exposure is unknown. " + OWNER_CHECK
+        return ""
+    reasons = []
+    if scan.coverage_warning:
+        reasons.append(scan.coverage_warning)
+    if attempt and attempt["run_id"] != scan.run_id and attempt["status"] in {"running", "failed"}:
+        reasons.append("A newer scan is still running." if attempt["status"] == "running" else "A newer scan is incomplete.")
+    if scan_is_old(scan.completed_at, datetime.now(UTC)):
+        reasons.append("The last successful scan may be out of date.")
+    return " ".join([*reasons, OWNER_CHECK]) if reasons else ""
 
 
 def _display_name(names: Iterable[str]) -> str:
@@ -194,15 +221,18 @@ def latest_successful_scan(path: str | Path | sqlite3.Connection | None, *, stat
     return _read(path, _latest_successful_scan, None, status=status)
 
 
-def latest_recorded_scan(path: str | Path, client: str | None = None) -> dict | None:
+def latest_recorded_scan(path: str | Path, client: str | None = None, *, job_run=None) -> dict | None:
     """Include saved observations with incomplete coverage on the job page."""
     def read(db):
         scan = db.execute(
             "SELECT run_id, completed_at, status, coverage_unknown_count FROM runs "
-            "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+            "ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
         if not scan:
             return None
+        if job_run and job_run != scan["run_id"] and db.execute(
+                "SELECT 1 FROM runs WHERE run_id=?", (job_run,)).fetchone():
+            return dict(scan, superseded=True)
         if client and scan["status"] == "completed" and scan_client_name(db, scan["run_id"], client) == client:
             earlier = db.execute("SELECT 1 FROM runs WHERE status='completed' AND run_id<>? LIMIT 1",
                                  (scan["run_id"],)).fetchone()
@@ -459,14 +489,13 @@ def affected_clients_and_unassigned(
 
     def read(db: sqlite3.Connection):
         scan = _latest_successful_scan(db)
+        if filter_status is not None:
+            filter_status["report_warning"] = scan_report_warning(scan, newer_scan_attempt(db, scan))
         if scan is None:
             return {}, {}
         source = _scan_source(db, include_cvedb_only, filter_status)
-        if filter_status is not None:
-            if scan.coverage_warning:
-                filter_status["coverage_warning"] = scan.coverage_warning
-            if missing_owners(db, scan.run_id, requested, source):
-                filter_status["incomplete"] = True
+        if filter_status is not None and missing_owners(db, scan.run_id, requested, source):
+            filter_status["incomplete"] = True
         return (
             _affected_from_run(db, scan.run_id, requested, source=source),
             _unassigned_from_run(db, scan.run_id, requested, source=source),
@@ -652,10 +681,10 @@ def client_page(
             # Read the attempt and successful snapshot in the same transaction.
             row = db.execute(
                 "SELECT s.run_id, s.completed_at, "
-                "(SELECT status FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1) AS latest, "
-                "(SELECT status FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1) AS attempt "
+                "(SELECT status FROM runs ORDER BY rowid DESC LIMIT 1) AS latest, "
+                "(SELECT status FROM scan_attempts ORDER BY rowid DESC LIMIT 1) AS attempt "
                 "FROM (SELECT 1) LEFT JOIN (SELECT run_id, completed_at FROM runs "
-                "WHERE status='completed' ORDER BY completed_at DESC, rowid DESC LIMIT 1) s ON 1"
+                "WHERE status='completed' ORDER BY rowid DESC LIMIT 1) s ON 1"
             ).fetchone()
             scan_status.update(failed=row["latest"] == "failed" or row["attempt"] == "failed",
                                unfinished=row["attempt"] == "running")

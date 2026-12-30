@@ -60,8 +60,9 @@ After `watch unreport`, or without a mark, all three render `not reported`.
 The client and unassigned asset fields cover the whole inventory, even
 when you open the statement from a filtered CVE page. Named clients reflect
 the last successful scan. Verify who owns the assets before contacting
-anyone. If coverage was incomplete, both fields include a warning, even
-when the template uses only one of them.
+anyone. Both fields warn about coverage gaps, an outdated scan or a
+newer unfinished scan. If a scan was attempted but none succeeded, each
+field says exposure is unknown. A template can use either field alone.
 
 The default statement shows publication, first-seen and last-modified dates as
 `YYYY-MM-DD` in UTC. Custom templates can use either the date-only fields or the

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from functools import lru_cache
 from io import BytesIO
 from importlib.metadata import version as package_version
@@ -27,7 +27,7 @@ from .inventory_journal import InventoryUnavailable, pending_exists
 from .alert_groups import VersionSummary, version_group, version_product
 from .applicability import VERSION_UNKNOWN_REASON
 from .client_calls import finding_ids
-from .clients import scanned_client_keys
+from .clients import scan_is_old as _old, scanned_client_keys
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
@@ -48,7 +48,6 @@ from .watch.users import BOOTSTRAP, UserStore
 from .watch.permissions import PERMISSIONS
 
 LOG = logging.getLogger("cvebeacon")
-STALE_AFTER = timedelta(hours=24)
 ACCOUNT_COOKIE = "cvebeacon_account"
 _QUERY_SLOT = Lock()
 _QUERY_FIELDS = {
@@ -74,16 +73,6 @@ def _loopback(address):
         return ipaddress.ip_address(address or "").is_loopback
     except ValueError:
         return False
-
-
-def _old(value: str | None, now: datetime) -> bool:
-    if not value:
-        return True
-    try:
-        timestamp = datetime.fromisoformat(value)
-        return timestamp.tzinfo is None or now - timestamp > STALE_AFTER or timestamp > now + timedelta(minutes=5)
-    except (TypeError, ValueError):
-        return True
 
 
 def _text(values, name: str, *, required=False, limit=256) -> str:
@@ -290,9 +279,9 @@ def _observation_check(data, db, *, bulk):
     # Starting a retry does not restore coverage lost in a failed attempt.
     if attempt and attempt["status"] == "running" and not attempt["run_id"]:
         attempt = db.execute("SELECT * FROM scan_attempts WHERE status<>'running' OR run_id IS NOT NULL "
-                             "ORDER BY started_at DESC, rowid DESC LIMIT 1").fetchone()
+                             "ORDER BY rowid DESC LIMIT 1").fetchone()
     lost = (attempt and attempt["status"] == "failed" and not attempt["run_id"]
-            and latest and attempt["completed_at"] >= latest["completed_at"])
+            and latest)
     keys = None
     if bulk:
         keys = {asset: set(json.loads(ids)) for asset, ids in db.execute(
@@ -1114,38 +1103,34 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "overview.html",
             data=data,
             interrupted=data["attempt"] and data["attempt"]["message"] == INTERRUPTED_SCAN,
-            clock_warning=scan_clock_warning(data["latest"] and data["latest"]["completed_at"], datetime.now(timezone.utc)),
+            clock_warning=scan_clock_warning(data.get("latest_scan_time"), datetime.now(timezone.utc)),
             home=home,
             setup=gather(config, viewer=Viewer.from_flask(app)),
         )
 
-    def imported_assets(job_id, run_id, data=None, db=None):
+    def imported_assets(job_id, run_id, data=None):
         """Offer the job link only when Findings can verify every imported row."""
         from .dashboard_imports import fingerprint
 
         saved = app.extensions["import_results"].rows(g.sid, job_id, run_id)
         if not saved:
             return set()
-        from .clients import _read
+        if data is None:
+            from .clients import _read
 
-        def matching_assets(connection):
-            # A later save invalidates the receipt even if the system clock moved back.
-            latest = connection.execute("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
-            if not latest or latest[0] != run_id:
+            data = _read(config.database_path, lambda db: snapshot(parts={"assets"}, db=db), None)
+            if data is None:
                 return set()
-            current_scan = data if data is not None else snapshot(parts={"assets"}, db=connection)
-            run = current_scan["latest"]
-            if not run or run["run_id"] != run_id or run["status"] != "completed":
-                return set()
-            imported = set()
-            for check in current_scan["assets"]:
-                asset = check["asset"]
-                current = current_scan["inventory"].get(asset["asset_id"])
-                if current and current.to_dict() == asset and fingerprint(asset) in saved:
-                    imported.add(asset["asset_id"])
-            return imported if len(imported) == len(saved) else set()
-
-        return _read(db if db is not None else config.database_path, matching_assets, set())
+        run = data["latest"]
+        if not run or run["run_id"] != run_id or run["status"] != "completed":
+            return set()
+        imported = set()
+        for check in data["assets"]:
+            asset = check["asset"]
+            current = data["inventory"].get(asset["asset_id"])
+            if current and current.to_dict() == asset and fingerprint(asset) in saved:
+                imported.add(asset["asset_id"])
+        return imported if len(imported) == len(saved) else set()
 
     @app.get("/findings")
     @requires("view")
@@ -1317,7 +1302,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             source = data["findings"]
             imported = None
             if import_job:
-                imported = imported_assets(int(import_job), scan_run, data, db)
+                imported = imported_assets(int(import_job), scan_run, data)
                 if not imported:
                     abort(410)
                 source = [row for row in source if row["key"][0] in imported]

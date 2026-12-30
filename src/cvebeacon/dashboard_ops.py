@@ -303,12 +303,14 @@ def _scan_since(config: AppConfig, job, imported_assets):
     if job.operation not in {"scan", "run"} or job.status not in {"succeeded", "failed"}:
         return None
     client = _scan_client(request.args) if job.operation == "scan" else None
-    scan = latest_recorded_scan(config.database_path, client)
+    scan = latest_recorded_scan(config.database_path, client, job_run=job.scan_run_id)
     try:
         if scan:
             later = scan["run_id"] != job.scan_run_id
-            if later and datetime.fromisoformat(scan["completed_at"]) <= datetime.fromisoformat(job.ended_at):
-                return None
+            if later and not scan.get("superseded"):
+                # No result is tied to this job. Only offer a separate, newer timestamp.
+                if datetime.fromisoformat(scan["completed_at"]) <= datetime.fromisoformat(job.ended_at):
+                    return None
             imported = (not later and job.operation == "scan" and scan["status"] == "completed"
                         and imported_assets(job.id, scan["run_id"]))
             return dict(scan, later=later, imported=bool(imported))

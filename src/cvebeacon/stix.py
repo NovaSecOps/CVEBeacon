@@ -104,7 +104,7 @@ def _connect_readonly(path: Path) -> sqlite3.Connection:
 def _latest_run(db: sqlite3.Connection) -> sqlite3.Row | None:
     return db.execute(
         "SELECT run_id,completed_at FROM runs WHERE status='completed' "
-        "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+        "ORDER BY rowid DESC LIMIT 1"
     ).fetchone()
 
 

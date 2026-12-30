@@ -648,8 +648,8 @@ def _known_client(db, client):
 
 
 def _attempt_status(db):
-    run = db.execute("SELECT status FROM runs ORDER BY completed_at DESC,rowid DESC LIMIT 1").fetchone()
-    attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC,rowid DESC LIMIT 1").fetchone()
+    run = db.execute("SELECT status FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
+    attempt = db.execute("SELECT status FROM scan_attempts ORDER BY rowid DESC LIMIT 1").fetchone()
     return dict(failed=bool((run and run[0] == "failed") or (attempt and attempt[0] == "failed")),
                 running=bool(attempt and attempt[0] == "running"))
 
@@ -675,14 +675,14 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30, mont
             if not latest:
                 return {}
             target = day or date.fromisoformat(latest.completed_at[:10]) - timedelta(days=days)
-            first = db.execute(
-                "SELECT run_id,completed_at FROM runs WHERE status='completed' AND run_id<>? "
-                "ORDER BY completed_at,rowid LIMIT 1", (latest.run_id,)
-            ).fetchone()
+            # A clock correction can put a previous save after the comparison endpoint.
+            baseline = ("SELECT run_id,completed_at FROM runs WHERE status='completed' "
+                        "AND run_id<>? AND completed_at<=? ")
+            bounds = (latest.run_id, latest.completed_at)
+            first = db.execute(baseline + "ORDER BY completed_at,rowid LIMIT 1", bounds).fetchone()
             row = first if oldest else db.execute(
-                "SELECT run_id,completed_at FROM runs WHERE status='completed' AND run_id<>? "
-                "AND completed_at<? ORDER BY completed_at DESC,rowid DESC LIMIT 1",
-                (latest.run_id, (target + timedelta(days=1)).isoformat()),
+                baseline + "AND completed_at<? ORDER BY completed_at DESC,rowid DESC LIMIT 1",
+                (*bounds, (target + timedelta(days=1)).isoformat()),
             ).fetchone()
             earlier = ScanInfo(*row) if row else None
             if oldest and earlier:

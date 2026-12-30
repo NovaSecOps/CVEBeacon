@@ -330,7 +330,7 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None, summa
             for record in db.execute(
                 "SELECT asset_id, "
                 "json_type(payload_json, '$.coverage') = 'null' AS checked "
-                "FROM scan_assets WHERE run_id=(SELECT run_id FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1) "
+                "FROM scan_assets WHERE run_id=(SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1) "
                 f"AND asset_id IN ({placeholders}) AND report_matches(asset_id, json_extract(payload_json, '$.asset'))",
                 chunk,
             ):

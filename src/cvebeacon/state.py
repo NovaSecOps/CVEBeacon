@@ -55,7 +55,7 @@ def scan_clock_warning(completed: str | None, now: datetime) -> str | None:
         if completed and datetime.fromisoformat(completed) > now:
             stamp = format_timestamp(completed, seconds=True)
             return (f"The clock was wrong. A scan is dated {stamp}. "
-                    "Home and Findings won't show newer scans until a scan is saved at or after that time.")
+                    "Check the server clock. Date-based reports may use the wrong period.")
     except (TypeError, ValueError, OverflowError):
         pass
     return None
@@ -1059,9 +1059,11 @@ class StateStore:
                 flush_batches()
                 db.execute("INSERT OR REPLACE INTO review_changes VALUES ('','',?,?)",
                            (run_id, _compact_json(retained_at_completion)))
+                # Save order also governs current client lists, reports and jobs.
+                # A corrected clock must not discard the result just written.
                 latest = db.execute(
                     "SELECT run_id FROM runs WHERE status='completed' "
-                    "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+                    "ORDER BY rowid DESC LIMIT 1"
                 ).fetchone()
                 # The export only reads the newest successful run. Keep that
                 # snapshot and drop detail rows for every other run so the
@@ -1078,7 +1080,7 @@ class StateStore:
                     db.execute(
                         "INSERT INTO scan_attempts SELECT ?, ?, ?, ?, ?, 'Scan result saved' "
                         "WHERE (SELECT status='failed' AND run_id IS NULL FROM scan_attempts "
-                        "ORDER BY started_at DESC, rowid DESC LIMIT 1)",
+                        "ORDER BY rowid DESC LIMIT 1)",
                         (str(uuid.uuid4()), started, completed, status, run_id),
                     )
         except (sqlite3.Error, OSError) as exc:
@@ -1178,7 +1180,7 @@ class StateStore:
                 return _recent_alerts(iter(rows), vulncheck=include_vulncheck, cvedb=include_cvedb_only,
                                       newest_scan_first=part == "events")
 
-            latest = one("SELECT * FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1")
+            latest = one("SELECT * FROM runs ORDER BY rowid DESC LIMIT 1")
             run_id = latest["run_id"] if latest else ""
             only_asset = "" if asset_id is None else " AND asset_id=?"
             asset_values = () if asset_id is None else (asset_id,)
@@ -1239,10 +1241,7 @@ class StateStore:
 
             reuse = summarize_findings and asset_id is None and "findings" in parts and summary_cache
             if reuse:
-                # Each scan that changes findings adds a run, even if a clock
-                # change keeps an older run as the latest.
-                saved = one("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1")
-                records_for_page = summary_cache(saved and saved["run_id"], records)
+                records_for_page = summary_cache(run_id or None, records)
             else:
                 records_for_page = records()
             findings = []
@@ -1270,8 +1269,8 @@ class StateStore:
                 raise StateError("No readable findings")
             snapshot = {
                 "latest": latest,
-                "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY completed_at DESC, rowid DESC LIMIT 1"),
-                "attempt": one("SELECT * FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1"),
+                "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY rowid DESC LIMIT 1"),
+                "attempt": one("SELECT * FROM scan_attempts ORDER BY rowid DESC LIMIT 1"),
                 "findings": findings,
                 "findings_incomplete": incomplete,
                 "runs": {r[0]: r[1:] for r in read("reviews", "SELECT run_id,rowid,completed_at FROM runs ORDER BY rowid")},
@@ -1298,6 +1297,7 @@ class StateStore:
                     {counts_filter} GROUP BY channel,state""", params)],
             }
             if include_coverage_weeks:
+                snapshot["latest_scan_time"] = db.execute("SELECT max(completed_at) FROM runs").fetchone()[0]
                 # Group by the UTC Monday that starts each week so a week that
                 # spans 31 December and 1 January stays in one bucket.
                 week_start = "date(completed_at, '-6 days', 'weekday 1')"

@@ -102,6 +102,20 @@ def test_absent_database_empty_scan_and_oldest_offer(page):
     assert "No earlier successful scan" in body(browser, days=7)
 
 
+def test_clock_correction_keeps_calendar_reports_in_order(page):
+    path, _ = page
+    store = StateStore(path)
+    later_date = scan(store, NOW, result("a", "FUTURE"))
+    last_saved = scan(store, THEN, result("a", "CURRENT"))
+    october = datetime.fromisoformat(THEN).date()
+    for options in ({"oldest": True}, {"day": datetime.fromisoformat(NOW).date()}):
+        current = client_progress(path, **options)
+        assert current["latest"].run_id == last_saved
+        assert current["earlier"] is None and current["oldest"] is None
+    month = client_progress(path, month=october)
+    assert month["earlier"].run_id == last_saved and month["latest"].run_id == later_date
+
+
 def test_dates_ties_failed_attempts_and_input_validation(page):
     path, browser = page
     store = StateStore(path)

@@ -51,8 +51,7 @@ def scopes(scan, data, pairs, config):
     latest, attempt = data["latest"], data["attempt"]
     if (not latest or latest["status"] != "completed" or data["inventory_incomplete"]
             or data["findings_incomplete"] or StateStore._tracked_run(scan) is None
-            or (attempt and attempt["status"] == "failed" and not attempt["run_id"]
-                and attempt["completed_at"] >= latest["completed_at"])):
+            or (attempt and attempt["status"] == "failed" and not attempt["run_id"])):
         return {}
     run = latest["run_id"]
     if scan.execute("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()[0] != run:

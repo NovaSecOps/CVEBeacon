@@ -1804,6 +1804,29 @@ def test_statement_includes_supplemental_provider_scores():
     assert fields["cvss_all"] == "9.6 v4.0 (CISA-ADP)\n7 v3.1 (NVD)"
 
 
+@pytest.mark.parametrize("previous", [False, True])
+def test_cli_statement_warns_after_incomplete_scan(tmp_path, previous):
+    from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
+    from cvebeacon.state import StateStore
+
+    config = write_config(tmp_path, sources=("nvd",))
+    populate(WatchStore(config.watch.database, clock=lambda: NOW))
+    state = StateStore(config.database_path)
+    asset = Asset("a", "Acme", "Widget", "1", client="North")
+    if previous:
+        item = Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "Saved")
+        state.record_scan([QueryResult(asset, (item,), ())])
+    state.record_scan([QueryResult(asset, (), ())], inventory_incomplete=True)
+    template = tmp_path / "fields.md"
+    template.write_text("${affected_clients}\n${unassigned_assets}", encoding="utf-8")
+    out = tmp_path / "statement.md"
+    assert cli.main(["--config", str(config.config_path), "watch", "statement", "CVE-2026-0001",
+                     "--template", str(template), "--out", str(out)]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert ("North" in text) is previous
+    assert text.count("A newer scan is incomplete" if previous else "No successful inventory scan") == 2
+
+
 @pytest.mark.parametrize("gap", [False, True])
 def test_cli_statement_includes_assets_with_no_client(tmp_path, gap):
     from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability

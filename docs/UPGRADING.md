@@ -425,6 +425,10 @@ allow `CVEBeacon/0.7.0`, `CVEBeacon-web-detect/0.7.0` and
 - On Home, open **Needs attention** to check the client, software and reason for
   a finding. Dismissed findings stay in the totals. Check the scan date and
   coverage before treating a short list as a complete picture.
+- Current scan results follow save order, even after a clock correction.
+  If scans were saved with incorrect times on 0.6.x, check the clock and
+  run a successful scan to refresh the saved evidence. Date and month
+  comparisons still use recorded UTC times.
 - **Assets** and **Findings** accept saved site names and the original IDs.
   **Alerts**, **CVE explorer** and dashboard statements follow the enabled
   sources when showing matching clients. After disabling Shodan CVEDB, run a
@@ -445,7 +449,9 @@ Use the verified 0.6.0 packages together. Keep the current databases and
 configuration, including contact history and pending deliveries. Reverting
 the dashboard does not undo inventory changes. Review any scripts that now
 call `update status` because 0.6.0 lacks that command. Check the version and
-health before resuming jobs.
+health before resuming jobs. If the clock moved back, 0.6.0 can select a
+different scan by time. Verify the clock and run a successful scan once
+the recorded times have passed before relying on its results.
 
 ## Upgrading from 0.5.x to 0.6.0
 

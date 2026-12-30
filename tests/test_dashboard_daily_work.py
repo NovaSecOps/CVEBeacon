@@ -495,7 +495,7 @@ def test_job_distinguishes_a_later_scan(ops, monkeypatch, outcome, code, partial
     monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-01-01T10:00:00.200000+00:00")
     record_scan(config, incomplete=partial)
     detail = client.get(f"/operations/jobs/{job.id}").text
-    assert "A later scan is available" in detail and "Scan results are ready" not in detail
+    assert "A different scan is available" in detail and "Scan results are ready" not in detail
     assert ("Coverage is incomplete" in detail) == partial
     assert "Latest recorded scan" in detail and "View latest findings" in detail
 

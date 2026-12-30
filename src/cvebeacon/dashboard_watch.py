@@ -53,6 +53,7 @@ from .clients import (
     latest_successful_scan,
     missing_owners,
     newer_scan_attempt,
+    scan_report_warning,
     scanned_client_keys,
     unassigned_impacts_for,
 )
@@ -515,20 +516,6 @@ def _count(total, noun):
     return f"{total} {noun}{'' if total == 1 else 's'}"
 
 
-def _report_warning(scan, attempt):
-    """Keep the same ownership caveat in actions, tickets and statements."""
-    if not scan:
-        return ""
-    reasons = []
-    if scan.coverage_warning:
-        reasons.append(scan.coverage_warning)
-    if attempt and attempt["run_id"] != scan.run_id and attempt["status"] in {"running", "failed"}:
-        reasons.append("A newer scan is still running." if attempt["status"] == "running" else "A newer scan is incomplete.")
-    if _old(scan.completed_at, datetime.now(UTC)):
-        reasons.append("The last successful scan may be out of date.")
-    return " ".join([*reasons, OWNER_CHECK]) if reasons else ""
-
-
 def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned=False, unreadable=False,
                 report_warning=""):
     """List the work one CVE still needs, most urgent first.
@@ -571,7 +558,8 @@ def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned
     elif not match["affected"] and not match["needs_review"]:
         add("todo", "Check whether you use this software",
             "No match in the last successful scan. Exposure is still possible.",
-            url_for("findings", exact_cve=identifier, client=client), "Search older findings")
+            url_for("findings", exact_cve=identifier, client=client),
+            "Search older findings for all clients" if not client and (clients or unassigned) else "Search older findings")
     else:
         if match["affected"]:
             add("todo", f"Fix or mitigate {_count(match['affected'], 'affected asset')}",
@@ -660,7 +648,7 @@ def _cve_context(
                                 unassigned=bool(unassigned), filter_status=selected_status) if scan else None
         software = _scan_assets(inventory, scan.run_id, {row["asset_id"] for row in findings}) if findings else {}
     match = matches[identifier] if matches else None
-    report_warning = _report_warning(scan, attempt)
+    report_warning = scan_report_warning(scan, attempt)
     banner_key = _text(request.args, "mark")
     banner = MARKS.get(banner_key)
     if banner_key in {"reported", "already"} and mark is None:
@@ -1428,12 +1416,9 @@ def statement(cve_id):
                 )
         output = Path(directory) / f"statement{output_suffix}"
         filter_status = {}
-        with inventory_snapshot(config.database_path, status=filter_status) as inventory:
-            scan = latest_successful_scan(inventory, status=filter_status)
-            attempt = _read(inventory, lambda db: newer_scan_attempt(db, scan), None, status=filter_status)
-            clients, unassigned = affected_clients_and_unassigned(
-                inventory, (identifier,), include_cvedb_only=config.cvedb_active(), filter_status=filter_status
-            )
+        clients, unassigned = affected_clients_and_unassigned(
+            config.database_path, (identifier,), include_cvedb_only=config.cvedb_active(), filter_status=filter_status
+        )
         if filter_status.get("incomplete") or filter_status.get("unreadable"):
             return _statement_page(identifier, status=409, error=(
                 "Some scan details could not be verified. Run a complete scan before generating this statement."
@@ -1442,7 +1427,7 @@ def statement(cve_id):
             "catalogs": config.watch.sources,
             "template": template_path,
             "out": output,
-            "inventory_warning": _report_warning(scan, attempt),
+            "inventory_warning": filter_status.get("report_warning", ""),
             "client_impacts": impacts_for(clients, identifier),
             "unassigned_impacts": unassigned_impacts_for(unassigned, identifier),
         }

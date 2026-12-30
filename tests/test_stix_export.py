@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import sqlite3
+import uuid
 from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -81,26 +82,15 @@ def _record(
         QueryResult(item[0].asset, tuple(item), ())
         for item in by_asset.values()
     ]
-    run_id, _ = store.record_scan(results)
+    store.initialize()
+    run_id = str(uuid.uuid4())
     by_key = {
         (item.asset.asset_id, item.vulnerability.primary_id.casefold()): item
         for item in findings
     }
     with store.transaction() as db:
-        for index, (
-            (asset_id, advisory_id),
-            (first_seen, last_seen),
-        ) in enumerate(times.items()):
-            db.execute(
-                "UPDATE scan_finding_details SET first_seen=?,last_seen=? "
-                "WHERE run_id=? AND asset_id=? AND advisory_id=?",
-                (first_seen, last_seen, run_id, asset_id, advisory_id),
-            )
-            db.execute(
-                "UPDATE current_findings SET first_seen=?,last_seen=? "
-                "WHERE asset_id=? AND cve_id=? COLLATE NOCASE",
-                (first_seen, last_seen, asset_id, advisory_id),
-            )
+        # Save historical rows first, just as a sequence of real scans would.
+        for index, ((asset_id, advisory_id), (first_seen, _)) in enumerate(times.items()):
             finding = by_key[(asset_id, advisory_id.casefold())]
             history_run = f"history-{run_id}-{index}"
             db.execute(
@@ -150,6 +140,19 @@ def _record(
                         finding.applicability.value,
                     ),
                 )
+    store.record_scan(results, run_id=run_id)
+    with store.transaction() as db:
+        for (asset_id, advisory_id), (first_seen, last_seen) in times.items():
+            db.execute(
+                "UPDATE scan_finding_details SET first_seen=?,last_seen=? "
+                "WHERE run_id=? AND asset_id=? AND advisory_id=?",
+                (first_seen, last_seen, run_id, asset_id, advisory_id),
+            )
+            db.execute(
+                "UPDATE current_findings SET first_seen=?,last_seen=? "
+                "WHERE asset_id=? AND cve_id=? COLLATE NOCASE",
+                (first_seen, last_seen, asset_id, advisory_id),
+            )
     return run_id
 
 

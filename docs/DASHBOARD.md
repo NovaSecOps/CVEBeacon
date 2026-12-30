@@ -133,9 +133,11 @@ Home also says whether the scan saved a result. Use one path for the state
 database. If it has multiple hard links, CVEBeacon skips automatic recovery
 because another scan could be using a different lock.
 
-If a scan is dated in the future, Home shows its time in UTC. Home and
-Findings can miss newer results while that scan has the latest date.
-Check the server clock and run a scan at or after the time shown.
+Current results follow the order scans were saved. If the server clock
+moves back, a newly saved scan still replaces the previous result. Views
+that require a successful scan keep the last successful result until
+another succeeds. Home warns about future timestamps. Check the server
+clock before using reports for specific dates or months.
 
 **Last Watch sync** shows when the last recorded sync started. If a source fails,
 Home names the sources that failed and those that updated. **Check sources** opens
