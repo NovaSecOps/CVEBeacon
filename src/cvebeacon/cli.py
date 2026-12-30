@@ -34,7 +34,7 @@ from .errors import CVEBeaconError, InventoryValidationError, SchedulingError, S
 from .http import HttpClient
 from .inventory import EmptyInventoryError, inspect_inventory, load_inventory, normalize_version, version_note
 from .identity import normalize_asset, identity_conflict
-from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
+from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id, dashboard_scan_id
 from .models import Applicability, Asset, HealthStatus
 from .notifications import GraphMailNotifier, TeamsNotifier, alert_items, configured_channels, message_batches
 from .reporting import write_json, write_xlsx
@@ -1932,7 +1932,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 try:
                     run_id, events = store.record_scan(
                         observations, channels=channels, attempt_id=attempt_id,
-                        inventory_incomplete=incomplete,
+                        inventory_incomplete=incomplete, run_id=dashboard_scan_id(),
                     )
                     break
                 except AliasCollision as exc:

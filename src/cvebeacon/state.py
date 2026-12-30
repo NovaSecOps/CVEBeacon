@@ -777,9 +777,10 @@ class StateStore:
         return None
 
     def record_scan(self, results: Sequence[QueryResult], *, channels: Sequence[str] = (),
-                    attempt_id: str | None = None, inventory_incomplete: bool = False) -> tuple[str, list[int]]:
+                    attempt_id: str | None = None, inventory_incomplete: bool = False,
+                    run_id: str | None = None) -> tuple[str, list[int]]:
         self.initialize()
-        run_id = str(uuid.uuid4())
+        run_id = run_id or str(uuid.uuid4())
         started = completed = _timestamp()
         event_ids: list[int] = []
         try:

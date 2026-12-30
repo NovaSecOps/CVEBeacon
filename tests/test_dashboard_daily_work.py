@@ -453,12 +453,12 @@ def test_pruned_success_does_not_revive_a_failure_pending_audit(tmp_path, monkey
 # Finished scan to its findings
 
 
-def record_scan(config, *, incomplete=False):
+def record_scan(config, *, incomplete=False, run_id=None):
     asset = Asset("a", "Acme", "Widget", "1")
     vulnerability = Vulnerability("CVE-2026-9876", summary="Synthetic finding", cvss_score=8.0, cisa_kev=True)
     StateStore(config.database_path).record_scan([QueryResult(
         asset, (Finding(asset, vulnerability, A.AFFECTED, "high", "Synthetic evidence"),), (),
-        coverage=A.COVERAGE_UNKNOWN if incomplete else None)])
+        coverage=A.COVERAGE_UNKNOWN if incomplete else None)], run_id=run_id)
 
 
 @pytest.mark.parametrize("operation,status,code,shown", [
@@ -473,7 +473,7 @@ def test_finished_scan_links_to_its_findings(ops, operation, status, code, shown
     ops_login(client, "viewer")
     job = store.create(operation, "admin", [operation])
     store.mark_running(job.id)
-    record_scan(config, incomplete=code == 4)
+    record_scan(config, incomplete=code == 4, run_id=job.scan_run_id)
     assert "View latest findings" not in client.get(f"/operations/jobs/{job.id}").text
     store.finish(job.id, status, exit_code=code)
     detail = client.get(f"/operations/jobs/{job.id}").text

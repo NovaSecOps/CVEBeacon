@@ -308,7 +308,9 @@ def _scan_since(config: AppConfig, job):
         if scan:
             completed = datetime.fromisoformat(scan["completed_at"])
             if completed >= datetime.fromisoformat(job.started_at):
-                later = completed > datetime.fromisoformat(job.ended_at)
+                later = scan["run_id"] != job.scan_run_id
+                if later and completed <= datetime.fromisoformat(job.ended_at):
+                    return None
                 imported = (not later and job.operation == "scan" and scan["status"] == "completed"
                             and current_app.extensions["import_results"].rows(g.sid, job.id, scan["run_id"], bind=True))
                 return dict(scan, later=later, imported=bool(imported))

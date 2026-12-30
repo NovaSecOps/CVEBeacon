@@ -62,7 +62,7 @@ def finish_scan(config, store, path, *, empty=False, failed=False, undelivered=F
     for asset in load_inventory(config.effective_inventory):
         finding = Finding(asset, Vulnerability("CVE-2026-1200"), Applicability.AFFECTED, "high", "Saved")
         results.append(QueryResult(asset, () if empty else (finding,), ()))
-    StateStore(config.database_path).record_scan(results, inventory_incomplete=failed)
+    StateStore(config.database_path).record_scan(results, inventory_incomplete=failed, run_id=store.get(job).scan_run_id)
     failed = failed or undelivered
     store.finish(job, "failed" if failed else "succeeded", exit_code=2 if failed else 0)
 
@@ -71,6 +71,21 @@ def result_link(page, label):
     link = re.search(r'<a [^>]*href="([^"]+)">' + re.escape(label) + "</a>", unescape(page))
     assert link
     return link[1]
+
+
+def test_failed_import_never_claims_an_independent_scan(import_scans):
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode(), new_client=NAME))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    job = int(urlsplit(path).path.rsplit("/", 1)[1])
+    assert store.mark_running(job)
+    asset, = load_inventory(config.effective_inventory)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])
+    store.finish(job, "failed", exit_code=2)
+    page = browser.get(path).text
+    assert "Findings for imported rows" not in page
+    assert "Results for " not in page and "Scan results are ready" not in page
+    assert browser.get(f"/findings?import_job={job}").status_code == 410
 
 
 def test_imported_results_keep_only_the_saved_rows_for_this_session_and_scan(import_scans):
@@ -207,7 +222,7 @@ def test_import_filters_coverage_and_paged_findings(import_scans, monkeypatch):
     for asset in load_inventory(config.effective_inventory):
         finding = Finding(asset, Vulnerability("CVE-2026-1200"), Applicability.AFFECTED, "high", "Saved")
         results.append(QueryResult(asset, (finding,), (), coverage=Applicability.NEEDS_REVIEW))
-    StateStore(config.database_path).record_scan(results)
+    StateStore(config.database_path).record_scan(results, run_id=store.get(job).scan_run_id)
     store.finish(job, "succeeded", exit_code=0)
     link = result_link(browser.get(path).text, "Findings for imported rows")
     for suffix in ("", "&view=coverage"):
