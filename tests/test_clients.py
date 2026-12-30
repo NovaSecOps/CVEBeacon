@@ -664,3 +664,9 @@ def test_client_counts_without_cvedb_stay_linear_with_many_findings(tmp_path):
             db, "run", ["acme"], include_cvedb_only=False)
         assert len(matches) == 1500 and not overflow
         assert len(work) < 1500
+        work.clear()
+        db.set_progress_handler(lambda: work.append(1) or len(work) > 20, 1000)
+        matches, overflow = clients_module._client_cves_from_run(
+            db, "run", ["acme"], cve_id="CVE-2026-02998", include_cvedb_only=False)
+        assert matches == ("CVE-2026-02998",) and not overflow
+        assert len(work) < 20

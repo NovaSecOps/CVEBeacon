@@ -41,7 +41,7 @@
 {% endmacro %}
 
 {% block content %}
-{% if client_filter_warning %}{% call callout('warning', 'Results incomplete') %}Some scan details could not be read. Verify the selected clients’ findings before acting.{% endcall %}{% endif %}
+{% if client_filter_warning %}{% call callout('warning', 'Results incomplete') %}Some scan details could not be read. Reviews may include a disabled source. Verify the findings before acting.{% endcall %}{% endif %}
 {{ page_header('CVE explorer', 'Search the stored security flaws. Add filters to narrow the list, then open a CVE for its full record.') }}
 
 {% if missing %}

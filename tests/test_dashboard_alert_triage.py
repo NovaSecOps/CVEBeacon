@@ -175,6 +175,7 @@ def test_explorer_and_statement_share_the_cve_source_setting(tmp_path, enabled):
     for selection in ("client=North", "unassigned=yes", "client=North&unassigned=yes", "client=South"):
         page = browser.get("/watch/cves?" + selection)
         assert page.status_code == 200 and (CVE in page.text) is (enabled or selection == "client=South")
+        assert "Results incomplete" not in page.text, selection
 
 
 def test_alert_lookup_uses_the_advisory_index_and_preserves_package_aliases(tmp_path, monkeypatch):
@@ -207,6 +208,101 @@ def test_alert_lookup_uses_the_advisory_index_and_preserves_package_aliases(tmp_
     assert not result[CVE]["needs_review"] and not result[CVE]["clients"]
     assert all(result[key]["needs_review"] == 1 for key in sample)
     assert len(work) < 1000
+
+
+def test_cve_guidance_uses_the_same_scan_as_findings(scanned, monkeypatch):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config, _, browser = scanned
+    asset = Asset("a", "Acme", "Optional", "1")
+    finding = Finding(asset, Vulnerability(CVE), Applicability.NEEDS_REVIEW, "limited", CVEDB_ONLY_REASON)
+    state = StateStore(config.database_path)
+    state.record_scan([QueryResult(asset, (finding,), ())])
+    original = dashboard_watch.cve_scan
+
+    def replace_scan(*args, **kwargs):
+        result = original(*args, **kwargs)
+        state.record_scan([QueryResult(asset, (), ())])
+        return result
+
+    monkeypatch.setattr(dashboard_watch, "cve_scan", replace_scan)
+    assert "No match in the last successful scan" in plain(block(browser, f"/watch/cve/{CVE}", "next"))
+
+
+def test_alert_membership_and_guidance_use_one_scan(scanned, monkeypatch):
+    config, _, browser = scanned
+    original = dashboard_watch.client_cve_filter
+
+    def replace_scan(*args, **kwargs):
+        result = original(*args, **kwargs)
+        scan(config, Asset("b", "Other", "New", "1", client="Elsewhere"))
+        return result
+
+    monkeypatch.setattr(dashboard_watch, "client_cve_filter", replace_scan)
+    assert "Fix or mitigate 1 affected asset" in plain(context(browser, client="Acme"))
+
+
+@pytest.mark.parametrize("detail", ["{", "{}", '{"reason":false}', None])
+def test_unverifiable_source_is_visible_on_every_surface(tmp_path, detail):
+    config, _, _, _, browser = seeded(tmp_path)
+    login(browser, "ops")
+    scan(config, Asset("x", "Acme", "Unknown", "1"), Asset("y", "Acme", "Visible", "2", client="South"),
+         status=Applicability.NEEDS_REVIEW)
+    with StateStore(config.database_path).transaction() as db:
+        if detail is None:
+            db.execute("DELETE FROM scan_finding_details WHERE asset_id='x'")
+        else:
+            db.execute("UPDATE scan_finding_details SET payload_json=? WHERE asset_id='x'", (detail,))
+    for path in ("/watch/events", f"/watch/cve/{CVE}", "/watch/cves?unassigned=yes"):
+        page = browser.get(path)
+        assert page.status_code == 200 and "Results incomplete" in page.text and CVE in page.text
+    assert "Visible" in plain(context(browser))
+    assert "Verify the source of the review" in plain(context(browser))
+    for path in ("/watch/events?client=South", "/watch/cves?client=South"):
+        assert "Results incomplete" not in browser.get(path).text
+    path = f"/watch/cve/{CVE}/statement"
+    statement = browser.post(path, data={"csrf": csrf(browser, path), "template": "upload",
+                                         "template_file": (BytesIO(b"${unassigned_assets}"), "clients.md")})
+    assert statement.status_code == 409 and "scan details" in statement.text
+
+
+def test_alert_findings_keep_the_successful_scan_after_a_partial_update(scanned):
+    config, _, browser = scanned
+    asset = Asset("a", "Acme", "Original", "1", client="North")
+    scan(config, asset)
+    changed = Finding(asset, Vulnerability(CVE), Applicability.NOT_AFFECTED, "high", "New observation")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (changed,), ())], inventory_incomplete=True)
+    markup = context(browser)
+    assert "Fix or mitigate 1 affected asset" in plain(markup)
+    link = unescape(re.search(r'<a href="(/findings[^"]+)">Open findings', markup)[1])
+    page = browser.get(link)
+    assert page.status_code == 200 and "Original" in page.text and "No findings match" not in page.text
+
+
+def test_explorer_does_not_describe_failed_inventory_reads_as_empty(scanned, monkeypatch):
+    from cvebeacon import clients
+
+    _, _, browser = scanned
+    monkeypatch.setattr(clients, "_connect", lambda path: None)
+    for selection in ("client=Acme", "unassigned=yes"):
+        page = browser.get("/watch/cves?" + selection)
+        assert page.status_code == 200 and "Results incomplete" in page.text
+        assert "No CVEs match these filters" not in page.text
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_findings_name_the_source_of_known_exploitation(tmp_path, enabled):
+    config, _, _, _, _ = seeded(tmp_path)
+    config = replace(config, sources=replace(config.sources, shodan_cvedb_enabled=enabled))
+    browser = dashboard.create_app(config).test_client()
+    login(browser, "reader")
+    asset = Asset("a", "Acme", "Widget", "1")
+    vuln = Vulnerability(CVE, shodan_cvedb_kev=True, cisa_kev=False, eu_kev=False)
+    finding = Finding(asset, vuln, Applicability.AFFECTED, "high", "Version matches")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
+    cell = browser.get("/findings").text.split('data-label="KEV lists">')[1].split("</td>")[0]
+    assert ("Known exploitation" in cell) is enabled
+    assert ("Shodan CVEDB: Yes" in cell) is enabled
 
 
 def test_unreadable_client_filter_does_not_claim_no_alerts(scanned):

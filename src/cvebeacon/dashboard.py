@@ -1106,7 +1106,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return inventory_required("Findings")
         vulncheck_on = config.vulncheck_active()
         filter_keys = [
-            "work", "review_event", "current", "scan_client", "import_job", "observation", "client", "exact_asset", "exact_advisory", "exact_cve",
+            "work", "review_event", "current", "successful", "scan_client", "import_job", "observation", "client", "exact_asset", "exact_advisory", "exact_cve",
             "q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem",
             "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu",
         ]
@@ -1117,10 +1117,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             abort(400)
         if filters["observation"] and filters["observation"] not in _OBSERVATIONS:
             abort(400)
-        if filters["scan_client"] and filters["current"]:
+        if filters["successful"] not in {"", "yes"} or (filters["successful"] and filters["scan_client"]):
+            abort(400)
+        successful = filters["successful"] or filters["scan_client"]
+        if successful and filters["current"]:
             abort(400)
         import_job = filters["import_job"]
-        if import_job and (filters["current"] or filters["scan_client"] or not re.fullmatch(r"[1-9][0-9]{0,18}", import_job)):
+        if import_job and (filters["current"] or successful or not re.fullmatch(r"[1-9][0-9]{0,18}", import_job)):
             abort(400)
         review_key = None
         if anchor := filters["review_event"]:
@@ -1249,6 +1252,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 if data["successful"]:
                     name = scan_client_name(db, data["successful"]["run_id"], filters["scan_client"])
                     filters["scan_client"] = name or filters["scan_client"]
+            if successful:
                 source = store.client_scan_findings(db, data, filters["scan_client"])
             imported = None
             if import_job:
@@ -1359,7 +1363,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         ]
 
         filter_labels = {
-            "scan_client": "Last successful scan", "observation": "Observation", "import_job": "Imported rows from job",
+            "successful": "Last successful scan", "scan_client": "Last successful scan", "observation": "Observation", "import_job": "Imported rows from job",
             "work": "Work list",
             "client": "Client", "exact_asset": "Exact asset", "exact_advisory": "Exact advisory",
             "exact_cve": "Exact CVE", "review_event": "No version", "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
@@ -1399,6 +1403,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if web_asset and key == "exact_asset":
                 changes["current"] = ""
             label = "Current inventory only" if key == "current" else f"{filter_labels[key]}: {shown}"
+            if key == "successful":
+                label = "Last successful scan · All clients"
             if key == "current" and not filters["observation"]:
                 label += " · includes retained findings"
             if web_asset and key == "current":

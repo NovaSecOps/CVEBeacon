@@ -1320,6 +1320,10 @@ change scan or delivery state.
   an exact CVE filter checks membership directly without that cap.
   Each row explains what triggered the alert and what to check next.
   Inventory counts refer to the latest successful scan for the selected clients.
+  **Open findings** uses that scan even if a newer incomplete scan changed a result.
+  If saved details cannot confirm which source reported a review, **Results incomplete**
+  warns that a disabled source may be included. Run a complete scan before generating
+  a statement for that CVE.
   Software names and versions come from up to 100 matching assets per CVE.
   Products named only in the CVE record do not confirm a local match.
   Each row shows all available CVSS scores with versions and providers, the

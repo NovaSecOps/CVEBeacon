@@ -1341,19 +1341,21 @@ class StateStore:
         scan = data["successful"]
         if not scan:
             return []
-        args = scan["run_id"], client.casefold()
-        keys = {(r[0], r[1]): r[2] for r in db.execute("""
+        scope = " AND client_key=?" if client else ""
+        args = (scan["run_id"], client.casefold()) if client else (scan["run_id"],)
+        keys = {(r[0], r[1]): r[2] for r in db.execute(f"""
             SELECT DISTINCT asset_id, advisory_id, applicability FROM scan_asset_clients
-            JOIN scan_findings USING (run_id, asset_id) WHERE run_id=? AND client_key=?""", args)}
+            JOIN scan_findings USING (run_id, asset_id) WHERE run_id=?{scope}""", args)}
         results, later = [], {}
         for row in data["findings"]:
             asset, advisory = row["key"]
             key = asset, advisory.strip().upper()
             finding = row["finding"]
-            if keys.get(key) != finding["applicability"] or finding["asset"].get("client", "").casefold() != args[1]:
+            if keys.get(key) != finding["applicability"] or (
+                    client and finding["asset"].get("client", "").casefold() != args[1]):
                 continue
             if data["latest"]["run_id"] == scan["run_id"] and row["last_seen"] == scan["completed_at"]:
-                row["display_client"] = client
+                row["display_client"] = client or finding["asset"].get("client", "")
                 results.append(row)
                 del keys[key]
             else:
@@ -1362,7 +1364,7 @@ class StateStore:
             # A partial scan may have changed the evidence, even on a tied clock.
             for asset, advisory, stamp, encoded, payload in db.execute(f"""
                     SELECT asset_id, advisory_id, last_seen, {_SUMMARY_PAYLOAD} FROM scan_asset_clients
-                    JOIN scan_finding_details USING (run_id, asset_id) WHERE run_id=? AND client_key=?""", args):
+                    JOIN scan_finding_details USING (run_id, asset_id) WHERE run_id=?{scope}""", args):
                 key = asset, advisory.strip().upper()
                 if key not in keys:
                     continue
@@ -1380,7 +1382,7 @@ class StateStore:
                 else:
                     item = dict(key=(asset, advisory), current_inventory=False, superseded=True,
                                 last_seen=stamp, finding=finding, scan_run=scan["run_id"])
-                item["display_client"] = client
+                item["display_client"] = client or finding["asset"].get("client", "")
                 results.append(item)
             if keys:
                 data["findings_incomplete"] = True
