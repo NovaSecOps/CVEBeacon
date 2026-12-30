@@ -51,6 +51,13 @@ The source is the newest inventory run with `status='completed'` in the state
 database. Asset coverage warnings can occur in a completed run. An unreadable
 inventory or a failed required lookup leaves the last successful run in place.
 Check Coverage before interpreting an empty export.
+
+If the scan lists affected or review findings whose evidence cannot be
+verified, the export stops before replacing the output file. This can
+happen after upgrading a database where the clock moved back and an
+older release discarded scan details. Check the system clock, run a
+successful inventory scan and export again.
+
 An empty state or a filter that matches nothing still produces a valid bundle:
 the `objects` member is omitted, because STIX 2.1 `objects` is an optional set
 of one or more objects rather than an empty list.

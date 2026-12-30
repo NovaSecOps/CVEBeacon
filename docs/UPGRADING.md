@@ -427,13 +427,20 @@ allow `CVEBeacon/0.7.0`, `CVEBeacon-web-detect/0.7.0` and
   coverage before treating a short list as a complete picture.
 - Current scan results follow save order, even after a clock correction.
   If scans were saved with incorrect times on 0.6.x, check the clock and
-  run a successful scan to refresh the saved evidence. Date and month
+  run a successful scan to refresh the saved evidence. If 0.6.0 already
+  discarded details needed for a STIX export, the export stops and keeps
+  your previous file until the evidence can be verified. Date and month
   comparisons still use recorded UTC times.
 - **Assets** and **Findings** accept saved site names and the original IDs.
   **Alerts**, **CVE explorer** and dashboard statements follow the enabled
   sources when showing matching clients. After disabling Shodan CVEDB, run a
   successful scan before sending reports. Command-line reports, Watch messages
   and Automation can still list clients matched by the previous scan.
+- Check custom [statement templates](STATEMENTS.md) and scripts. The
+  `${affected_clients}` field now includes a reminder to verify ownership
+  and versions when clients match. Scan warnings appear in both
+  `${affected_clients}` and `${unassigned_assets}`, even when no assets
+  are unassigned. Treat these fields as display text.
 - Finish any import review before restarting the dashboard. Saved inventory
   remains available, but session links to **Findings for imported rows** expire
   on restart. The scan covers all clients. Jobs created before 0.7.0 lack the
@@ -560,21 +567,22 @@ Keep the live databases, client lists, history, `*.web-sync` files and jobs.
 Restoring an old snapshot can lose edits and resend alerts.
 
 1. **Before stopping jobs**, check **Watch overview → First load**. During an
-   NVD outage 0.5.0 can send a queued first summary that 0.6.0 held back.
+   NVD outage 0.5.0 can send a queued first summary that a newer release held back.
    If the first check is pending, let NVD recover and finish `watch run` on
-   0.6.0. Check waiting and unsure Jira deliveries against the project.
+   the installed release (0.6.0 or later). Check waiting and unsure Jira
+   deliveries against the project.
 2. **During return step 1**, disable Shodan account lookups for each client
    while the dashboard is available. After stopping writers, finish any
-   interrupted save of several lists with 0.6.0. With managed inventory enabled
+   interrupted save of several lists with the installed release. With managed inventory enabled
    and the matching account database, run `cvebeacon --config CONFIG inventory validate`
    without a file name. Check all affected lists. If `inventories/.inventory-pending`
    remains, [finish recovery](BACKUP.md#unfinished-inventory-changes).
    Never delete the pending files. The older release cannot read them.
 3. **Keep a verified uncompressed backup.** Version 0.5.0 refuses compressed
    scan history (format 3). Keep compressed copies outside its store.
-   Use 0.6.0 to restore them or a backup with new settings. Never edit a manifest.
+   Use 0.6.0 or later to restore them or a backup with new settings. Never edit a manifest.
 4. **In return step 2**, keep the systemd timer stopped. For a dashboard timer
-   paused in 0.6.0, run `cvebeacon --config CONFIG schedule status`.
+   paused in 0.6.0 or later, run `cvebeacon --config CONFIG schedule status`.
    Only if both `Paused since` and `run --if-due` appear, run
    `cvebeacon --config CONFIG schedule resume`. Confirm and expect `resumed`.
    This removes `paused_at` from `schedule.json`. Version 0.5.0 rejects that field.

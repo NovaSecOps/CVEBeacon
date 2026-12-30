@@ -130,8 +130,8 @@ def _fallback_rows(
     """Read a run written before run-scoped finding details existed.
 
     The current-findings cache is only accepted when its ``last_seen`` is the
-    exact completion time of the selected successful run. A later failed run
-    therefore cannot leak newer observations into the export.
+    exact completion time of the selected successful run. The caller also
+    checks for a later save with the same timestamp.
     """
     try:
         return db.execute(
@@ -355,9 +355,46 @@ def _export_finding(
 
 
 def _export_findings(
-    rows: Iterable[sqlite3.Row], clients: Mapping[str, str]
+    db: sqlite3.Connection, run_id: str, completed_at: str, clients: Mapping[str, str]
 ) -> tuple[ExportFinding, ...]:
-    return tuple(_export_finding(row, clients) for row in rows)
+    """Require evidence for each exportable asset and advisory before applying filters."""
+    try:
+        # Several aliases can point to the same observation.
+        missing = {tuple(row) for row in db.execute(
+            "SELECT asset_id,advisory_id,applicability FROM scan_findings "
+            "WHERE run_id=? AND applicability IN (?,?)", (run_id, *EXPORTED_STATES)
+        )}
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        missing = None  # Databases predating run membership have only the cache.
+
+    def read(rows):
+        for row in rows:
+            item = _export_finding(row, clients)
+            if missing:
+                missing.discard((row["asset_id"], row["advisory_id"].strip().upper(), item.applicability))
+            yield item
+
+    findings = tuple(read(_detail_rows(db, run_id)))
+    if not findings and (missing is None or missing):
+        # A later partial save with the same timestamp can overwrite the cache.
+        ambiguous = db.execute(
+            "SELECT 1 FROM runs WHERE completed_at=? "
+            "AND rowid>(SELECT rowid FROM runs WHERE run_id=?) LIMIT 1", (completed_at, run_id)
+        ).fetchone()
+        if ambiguous:
+            raise StateError(
+                "STIX export cannot distinguish scans with the same timestamp. "
+                "Check the system clock and run a successful scan before exporting again."
+            )
+        findings = tuple(read(_fallback_rows(db, run_id, completed_at)))
+    if missing:
+        raise StateError(
+            "STIX export cannot verify all findings from the last successful scan. "
+            "Check the system clock and run a successful scan before exporting again."
+        )
+    return findings
 
 
 def _history_findings(
@@ -393,11 +430,7 @@ def read_latest_successful_scan(path: str | Path) -> ScanSnapshot:
             run_id = str(run["run_id"])
             completed_at = str(run["completed_at"])
             clients = _run_clients(db, run_id)
-            findings = _export_findings(_detail_rows(db, run_id), clients)
-            if not findings:
-                findings = _export_findings(
-                    _fallback_rows(db, run_id, completed_at), clients
-                )
+            findings = _export_findings(db, run_id, completed_at, clients)
             history, history_skipped = _history_findings(
                 _current_rows(db), clients
             )

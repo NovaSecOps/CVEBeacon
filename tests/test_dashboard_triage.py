@@ -4,6 +4,8 @@ from html import unescape
 import re
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 from cvebeacon.models import Applicability, Asset, Finding, HealthStatus, QueryResult, Vulnerability
 from cvebeacon.state import StateStore
 from test_dashboard import result
@@ -161,7 +163,12 @@ def test_client_priorities_use_the_whole_successful_scan_and_keep_scope(deployme
     assert len(reads) == 2 and reads[0][1] != reads[1][1]
 
 
-def test_web_system_label_uses_only_the_matching_saved_site(tmp_path):
+@pytest.mark.parametrize("entry", [
+    {"hostname": "portal.example"},
+    {"hostname": "Portal.EXAMPLE."},
+    {"url": "https://Portal.Example:8443/private-path"},
+])
+def test_web_system_label_uses_only_the_matching_saved_site(tmp_path, entry):
     from cvebeacon import web_assets
     from cvebeacon.web_inventory import web_system_id
 
@@ -170,13 +177,13 @@ def test_web_system_label_uses_only_the_matching_saved_site(tmp_path):
     key = web_system_id("North", site)
     path, _ = web_assets.paths(config, "North")
     web_assets.save_allowlist(path, {"client": "North", "assets": [
-        {"hostname": site}, {"hostname": "unrelated.example"},
+        {"url": "invalid"}, entry, {"hostname": "unrelated.example"},
     ]})
     config.inventory.path.write_text(
         f"asset_id,vendor,product,version,system_id,client\nref,Acme,Mail,4,{key},North\n")
     for url in ("/assets", "/asset?asset_id=ref", "/findings?view=coverage"):
         text = client.get(url).text
-        assert site in text and "unrelated.example" not in text
+        assert site in text and "unrelated.example" not in text and "private-path" not in text
     assert key in client.get("/asset?asset_id=ref").text
     for url in ("/assets?q=PORTAL", "/findings?view=coverage&q=PORTAL", "/findings?view=coverage&system_id=portal"):
         assert "Acme Mail" in client.get(url).text, url

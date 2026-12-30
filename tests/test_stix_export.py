@@ -1091,6 +1091,65 @@ def _drop_tables(path: Path, *tables: str) -> None:
         db.commit()
 
 
+@pytest.mark.parametrize("partial_time", ["10:01", "10:00"])
+def test_upgrade_with_pruned_details_keeps_previous_export(tmp_path, monkeypatch, capsys, partial_time):
+    store = StateStore(tmp_path / "state.db")
+
+    def save(time, client, *, partial=False):
+        stamp = f"2026-10-01T{time}:00+00:00"
+        monkeypatch.setattr("cvebeacon.state._timestamp", lambda: stamp)
+        asset = Asset("a", "Example", "Widget", "1", client=client)
+        item = _finding(asset, cve_id="CVE-2026-1200", state=Applicability.AFFECTED)
+        run, _ = store.record_scan([QueryResult(asset, (item,), ())], inventory_incomplete=partial)
+        return run
+
+    save("12:00", "North")
+    _export(tmp_path, "--include-clients")
+    output = tmp_path / "bundle.json"
+    previous = output.read_bytes()
+    selected = save("10:00", "South")
+    save(partial_time, "West", partial=True)
+    # 0.6.0 kept only the successful snapshot with the latest timestamp.
+    with store.transaction() as db:
+        db.execute("DELETE FROM scan_finding_details WHERE run_id=?", (selected,))
+    assert cli.main(["--config", str(_config(tmp_path)), "export", "stix", "--output", str(output)]) == 2
+    assert "run a successful scan" in capsys.readouterr().err
+    assert output.read_bytes() == previous
+    save("12:01", "South")
+    _export(tmp_path, "--include-clients")
+    assert b"South" in output.read_bytes() and b"North" not in output.read_bytes()
+
+
+def test_partial_scan_cannot_add_a_match_to_an_empty_export_on_a_tied_clock(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.db")
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-10-01T10:00:00+00:00")
+    asset = Asset("a", "Example", "Widget", "1")
+    for state, partial in [(Applicability.NOT_AFFECTED, False), (Applicability.AFFECTED, True)]:
+        item = _finding(asset, cve_id="CVE-2026-1200", state=state)
+        store.record_scan([QueryResult(asset, (item,), ())], inventory_incomplete=partial)
+    _drop_tables(store.path, "scan_finding_details")
+    snapshot = read_latest_successful_scan(store.path)
+    assert not select_findings(snapshot.findings)
+
+
+def test_partial_detail_set_cannot_publish_an_incomplete_export(tmp_path):
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Example", "Widget", "1")
+    items = (
+        _finding(asset, cve_id="CVE-2026-1200", state=Applicability.AFFECTED),
+        _finding(asset, advisory_id="ghsa-lower-case", aliases=("CVE-2026-1201",),
+                 state=Applicability.NEEDS_REVIEW),
+    )
+    store.record_scan([QueryResult(asset, items, ())])
+    assert len(read_latest_successful_scan(store.path).findings) == 2
+    with store.transaction() as db:
+        db.execute("DELETE FROM scan_finding_details WHERE advisory_id='ghsa-lower-case'")
+    destination = tmp_path / "bundle.json"
+    with pytest.raises(StateError, match="run a successful scan"):
+        export_stix(store.path, destination)
+    assert not destination.exists()
+
+
 def test_old_state_fallback_matches_primary_and_keeps_lowercase_advisory(tmp_path):
     store = StateStore(tmp_path / "state.db")
     advisory = Asset(

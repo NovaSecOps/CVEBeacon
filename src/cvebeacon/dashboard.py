@@ -455,6 +455,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if not client or not re.fullmatch(r"web-[0-9a-f]{16}", system):
             return system
         from . import web_assets
+        from .web_endpoints import canonical_endpoint
         from .web_inventory import web_system_id
 
         if not hasattr(g, "site_names"):
@@ -465,9 +466,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 path, _ = web_assets.read_paths(config, client)
                 document, _ = web_assets.read_allowlist(path, client)
                 for entry in document["assets"]:
-                    host = entry.get("hostname")
-                    if isinstance(host, str) and host and len(host) <= 256:
-                        hosts[web_system_id(document["client"], host)] = host
+                    try:
+                        _, host, _, _ = canonical_endpoint(entry)
+                    except ValueError:
+                        continue
+                    hosts[web_system_id(document["client"], host)] = host
             except (CVEBeaconError, OSError, ValueError, UnicodeError):
                 pass
         return g.site_names[client].get(system, system)
