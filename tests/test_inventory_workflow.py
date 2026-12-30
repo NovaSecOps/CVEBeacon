@@ -111,6 +111,28 @@ def test_imported_results_keep_only_the_saved_rows_for_this_session_and_scan(imp
     assert browser.get(link).status_code == 410
 
 
+@pytest.mark.parametrize("name", [NAME, ""])
+def test_identical_inventory_revisions_keep_each_save_separate(import_scans, name):
+    config, browser, _, store = import_scans
+    if name:
+        add(browser, name)
+
+    def publish(content, mode):
+        result = general_submit(browser, general_upload(browser, content.encode()), mode=mode)
+        assert result.status_code == 303
+        return result.location
+
+    publish(rows(name), "replace")
+    addition = publish(rows(name).replace("asset-0", "asset-1"), "add")
+    replacement = publish(rows(name, name), "replace")
+    form = scan_form(browser, addition)
+    assert form["import_receipt"] != scan_form(browser, replacement)["import_receipt"]
+    path = start_scan(browser, form)
+    finish_scan(config, store, path)
+    page = browser.get(result_link(browser.get(path).text, "Findings for imported rows")).text
+    assert "asset-1" in page and "asset-0" not in page
+
+
 def test_import_links_follow_continuing_sessions_only(import_scans):
     from cvebeacon.dashboard import create_app
 
@@ -167,6 +189,22 @@ def test_split_import_links_all_saved_clients_and_no_client(import_scans):
     assert all(f"asset-{n}" in page for n in range(3)) and "prior" not in page
 
 
+def test_saved_split_replay_survives_a_session_preserving_reload(import_scans):
+    from cvebeacon.dashboard import create_app
+    from test_multi_client_import import split
+
+    config, browser, _, _ = import_scans
+    preview = general_upload(browser, rows("North", "South").encode())
+    saved = split(browser, preview, create_clients="yes")
+    prior = browser.application
+    reloaded = create_app(config, jobs=prior.extensions["dashboard_jobs"], session_app=prior)
+    tab = reloaded.test_client()
+    tab.set_cookie(ACCOUNT_COOKIE, browser.get_cookie(ACCOUNT_COOKIE).value)
+    replay = split(tab, preview, create_clients="yes")
+    assert replay.status_code == 303 and replay.location == saved.location
+    assert scan_form(tab, replay.location)["import_receipt"]
+
+
 def test_split_confirmations_belong_to_one_save_and_session(import_scans, monkeypatch):
     from cvebeacon import dashboard_imports
     from test_multi_client_import import split
@@ -199,6 +237,7 @@ def test_split_confirmations_belong_to_one_save_and_session(import_scans, monkey
     now = dashboard_imports.monotonic()
     monkeypatch.setattr(dashboard_imports, "monotonic", lambda: now + 3601)
     no_confirmation(browser, second.location)
+    assert "Import confirmation expired or changed" in browser.get(second.location).text
 
 
 def test_import_receipts_expire_and_evict_whole_saves(monkeypatch):
@@ -209,7 +248,7 @@ def test_import_receipts_expire_and_evict_whole_saves(monkeypatch):
     monkeypatch.setattr(dashboard_imports, "MAX_CONTRACT_ROWS", 2)
     cache = dashboard_imports.ImportResults()
     token = cache.save("session", "key", "revision", [Asset("first"), Asset("second")])
-    assert cache.receipt("session", "key", "stale") is None
+    assert cache.receipt("session", "key", "stale", token) is None
     cache.attach("other", token, 1)
     assert cache.rows("other", 1, "run", bind=True) is None
     cache.attach("session", token, 2)
@@ -221,7 +260,7 @@ def test_import_receipts_expire_and_evict_whole_saves(monkeypatch):
     cache.attach("session", latest, 3)
     assert cache.rows("session", 3, "run", bind=True)
     monkeypatch.setattr(dashboard_imports, "monotonic", lambda: 3700)
-    assert cache.receipt("session", "new", "revision") is None
+    assert cache.receipt("session", "new", "revision", latest) is None
     assert cache.rows("session", 3, "run") is None
 
 

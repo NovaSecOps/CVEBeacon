@@ -34,6 +34,8 @@ class ImportResults:
         self.lock = Lock()
         self.saves = OrderedDict()
         self.jobs = OrderedDict()
+        self.saving = set()
+        self.replays = OrderedDict()
 
     def save(self, sid, target, revision, assets):
         rows = frozenset(fingerprint(asset.to_dict()) for asset in assets)
@@ -44,11 +46,11 @@ class ImportResults:
                 self.saves.popitem(last=False)
         return token
 
-    def receipt(self, sid, key, revision):
+    def receipt(self, sid, key, revision, token):
         with self.lock:
-            for token, saved in reversed(self.saves.items()):
-                if saved.available(sid) and saved.target == key and saved.revision == revision:
-                    return token
+            saved = self.saves.get(token)
+            if saved and saved.available(sid) and saved.target == key and saved.revision == revision:
+                return token
 
     def split_revisions(self, sid, token):
         with self.lock:

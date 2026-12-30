@@ -311,8 +311,6 @@ def create_blueprint(config):
     pending_uploads = PendingPreviews()
     warning_cache = HomeContextCache()
     highlight_cache = HomeContextCache()
-    saving = set()
-    saved_results = OrderedDict()
     pending_restores = PendingPreviews()
     directory = config.inventory_directory
 
@@ -514,7 +512,9 @@ def create_blueprint(config):
                 history.append(item.name.split(".")[1])
         receipt = None
         if g.accounts and request.args.get("result") == "saved" and count:
-            receipt = current_app.extensions["import_results"].receipt(g.sid, key, revision)
+            tokens = request.args.getlist("saved")
+            if len(tokens) == 1:
+                receipt = current_app.extensions["import_results"].receipt(g.sid, key, revision, tokens[0])
         return render_template(
             "client_inventory.html", key=key, profile=profile, scan=scan, scan_status=status_info,
             import_receipt=receipt, highlights=highlights,
@@ -1361,11 +1361,12 @@ def create_blueprint(config):
         identity = (g.sid, token)
         choices = {name: values for name, values in request.form.lists()
                    if name not in {"csrf", "page", "jump_page"}}
-        with pending_uploads.lock:
-            saved = saved_results.get(identity)
-            busy = identity in saving
+        results = current_app.extensions["import_results"]
+        with results.lock:
+            saved = results.replays.get(identity)
+            busy = identity in results.saving
             if not busy and not saved:
-                saving.add(identity)
+                results.saving.add(identity)
         if saved:
             location, target, submitted, revision = saved
             if submitted == choices and revision and saved_revision(target) == revision:
@@ -1377,18 +1378,21 @@ def create_blueprint(config):
             result = review_upload(key, token, action)
             if getattr(result, "status_code", None) == 303:
                 target, revision = g.saved_inventory
-                receipt = current_app.extensions["import_results"].save(g.sid, target, revision, g.import_rows)
+                receipt = results.save(g.sid, target, revision, g.import_rows)
                 if isinstance(target, tuple):
                     result.location = url_for(".index", saved=receipt)
+                else:
+                    # Identical final bytes can come from different sets of imported rows.
+                    result.location += "&saved=" + receipt
                 saved = result.location, target, choices, revision
-                with pending_uploads.lock:
-                    saved_results[identity] = saved
-                    if len(saved_results) > 32:
-                        saved_results.popitem(last=False)
+                with results.lock:
+                    results.replays[identity] = saved
+                    if len(results.replays) > 32:
+                        results.replays.popitem(last=False)
             return result
         finally:
-            with pending_uploads.lock:
-                saving.remove(identity)
+            with results.lock:
+                results.saving.remove(identity)
 
     def review_upload(key, token, action):
         if key is not None:
