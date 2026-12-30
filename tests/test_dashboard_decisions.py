@@ -124,6 +124,58 @@ def scan_clock(monkeypatch):
     return Clock
 
 
+def test_saved_finding_keeps_the_existing_dismissal(ready):
+    config, store, _, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
+    answer = catalog_result("cisa_kev")
+    run, _ = store.record_scan([answer])
+    results = client.application.extensions["import_results"]
+    sid = client.get_cookie(dashboard.ACCOUNT_COOKIE).value
+    token = results.save(sid, "Example", "saved", [answer.asset])
+    results.attach(sid, token, 1, run)
+    scopes = ({"scan_client": "Example"}, {"successful": "yes", "exact_cve": CVE}, {"import_job": 1})
+    dismiss(client)
+    for scope in scopes:
+        page = client.get("/findings", query_string=dict(scope, scan_run=run, work="dismissed"))
+        assert page.status_code == 200 and "Dismissed by admin" in page.text
+    reopen = form(detail(client), "reopen")
+    assert client.post(URL, data={**reopen, "note": "Feature enabled"}).status_code == 303
+    for scope in scopes:
+        page = client.get("/findings", query_string=dict(scope, scan_run=run, work="open"))
+        assert page.status_code == 200 and "Reopened manually" in page.text
+    dismiss(client)
+
+    # A previous negative answer is not fresh evidence after a list is disabled.
+    run, _ = store.record_scan([catalog_result("cisa_kev", HealthStatus.DISABLED)])
+    page = client.get("/findings", query_string=dict(scan_client="Example", scan_run=run))
+    assert "No answer from CISA KEV" in page.text and "Dismissed by admin" not in page.text
+
+
+def test_saved_finding_keeps_the_scanned_system_after_a_move(ready):
+    config, store, _, client = ready
+    original = observation()
+    asset = replace(original.asset, system_id="desk-before")
+    run, _ = store.record_scan([replace(original, asset=asset, findings=(
+        replace(original.findings[0], asset=asset),))])
+    inventory(config, system="desk-after")
+    page = client.get("/findings", query_string=dict(scan_client="Example", scan_run=run))
+    assert page.status_code == 200
+    heading = page.text.split('class="finding-asset-head"', 1)[1].split("</header>", 1)[0]
+    assert "desk-before" in heading and "desk-after" not in heading
+    assert "Historical observation" in page.text and "View current asset" in page.text
+
+
+def test_saved_result_does_not_invent_a_change_after_an_incomplete_scan(ready):
+    _, store, _, client = ready
+    run = store.dashboard_snapshot()["successful"]["run_id"]
+    store.record_scan([observation()], inventory_incomplete=True)
+    page = client.get("/findings", query_string=dict(scan_client="Example", scan_run=run))
+    assert page.status_code == 200
+    assert "A later scan recorded a different result." not in page.text
+    assert "A newer scan is incomplete." in page.text
+    assert "Findings from the last successful scan" in page.text
+
+
 def test_decision_round_trip_and_privacy(ready, caplog):
     config, store, users, client = ready
     page = client.get("/findings")

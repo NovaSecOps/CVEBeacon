@@ -140,6 +140,14 @@ def submit(client, action="taken", query=""):
     return client.get(response.location).text
 
 
+def test_contact_return_fits_a_long_inventory_identifier(team):
+    config, store, _, client, _ = team
+    identifier = "a" * 8192
+    scan(config, store, sample(identifier))
+    page = submit(client, query="?exact_asset=" + identifier)
+    assert "Contacting · admin" in page
+
+
 def test_scope_and_paged_return(team):
     config, store, _, client, _ = team
     scan(config, store, *(sample(f"a{i:03}") for i in range(100)), sample("b", status=A.NEEDS_REVIEW),

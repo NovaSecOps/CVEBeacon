@@ -935,6 +935,7 @@ def _events(config, store, inventory, filter_status):
         **options,
         client_names=available_clients,
         results_incomplete=results_incomplete,
+        ownership_unknown=filter_status.get("ownership_unknown"),
         client_filter_warning=filter_status.get("incomplete") or (results_incomplete and not client_cves_filter),
         page=page,
         has_previous=page > 1,
@@ -1117,7 +1118,7 @@ def explorer():
     links = {key: value for key, value in filters.items() if value}
     return render_template("watch_explorer.html", result=result, filters=filters, page=page,
                            choices=EXPLORER_CHOICES, client_filter_warning=filter_status.get("incomplete"),
-                           no_scan=filter_status.get("no_scan"),
+                           no_scan=filter_status.get("no_scan"), ownership_unknown=filter_status.get("ownership_unknown"),
                            next_url=url_for("watch.explorer", **links, page=page + 1) if page * 50 < result.total else None,
                            previous_url=url_for("watch.explorer", **links, page=page - 1) if page > 1 else None,
                            missing=missing, presence=store.source_presence(identifier) if missing else ())

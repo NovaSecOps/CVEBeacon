@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from 'watch_macros.html' import day, stamp, cvss_scores, event_kind, software, record_software, reasons %}
+{% from 'watch_macros.html' import scan_notice, day, stamp, cvss_scores, event_kind, software, record_software, reasons %}
 {% from 'ui.html' import page_header, field, button, link_button, callout, table_wrap, badge, severity_badge, kev_badge, exploited_badge, empty_state, term, pagination %}
 {% block title %}Alerts · CVEBeacon{% endblock %}
 {% macro page_url(number) -%}
@@ -32,7 +32,7 @@
 </details>
 
 {% if clients_incomplete %}{% call callout('info') %}<p>Client choices are incomplete. Use the <a href="{{ url_for('watch.clients') }}">Clients page</a> to select other clients.</p>{% endcall %}{% endif %}
-{% if client_filter_warning %}{% call callout('warning', 'Results incomplete') %}<p>{% if filters.client %}Could not verify this client’s complete list of findings. {% endif %}{% if scan_unreadable %}The inventory scan could not be read.{% else %}Some reviews may come from a disabled source.{% endif %} Verify the scan before acting.</p>{% endcall %}
+{% if client_filter_warning %}{% call callout('warning', 'Results incomplete') %}<p>{% if filters.client %}Could not verify this client’s complete list of findings. {% endif %}{% if ownership_unknown %}Some client ownership records are missing.{% elif scan_unreadable %}The inventory scan could not be read.{% else %}Some reviews may come from a disabled source.{% endif %} Verify the scan before acting.</p>{% endcall %}
 {% elif results_incomplete %}{% call callout('warning', 'Results incomplete') %}<p>This client's CVE list exceeds the filter limit. Filter by an exact CVE to check its membership directly.</p>{% endcall %}{% endif %}
 
 {% if not error and (not client_filter_warning or rows) %}
@@ -54,7 +54,7 @@
 
 {% if rows %}
 <p class="help">Newest alerts are shown first.{% if filters.state or filters.channel %} Each alert shows only matching deliveries. Several deliveries can share one alert.{% endif %}</p>
-<p class="help">{% if inventory_scan %}Matching software and clients come from the last successful scan · {{ stamp(inventory_scan.completed_at) }}.{% if scan_stale %} Check the date and verify installed versions before acting.{% endif %}{% if scan_attempt and scan_attempt.status in ('running', 'failed') %} A newer scan is {{ 'still running' if scan_attempt.status == 'running' else 'incomplete' }}.{% endif %}{% elif scan_unreadable %}The inventory scan could not be read. Exposure is unknown.{% else %}No successful inventory scan is available, so alerts cannot show matching software or clients.{% endif %}</p>
+<p class="help">{% if inventory_scan %}Matching software and clients come from the last successful scan · {{ stamp(inventory_scan.completed_at) }}.{% if scan_stale %} Check the date and verify installed versions before acting.{% endif %} {{ scan_notice(inventory_scan, scan_attempt) }}{% elif scan_unreadable %}The inventory scan could not be read. Exposure is unknown.{% else %}No successful inventory scan is available, so alerts cannot show matching software or clients.{% endif %}</p>
 {% call table_wrap('Matching alerts', 'table-dense review-table alert-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row">
 {% for label in ['CVE', 'Rule', 'Delivery', 'Reported for all clients', 'Time', 'CVSS scores', 'Type of alert', 'From the first check', 'Published', 'First stored in Watch'] %}

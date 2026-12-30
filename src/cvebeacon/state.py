@@ -1416,16 +1416,38 @@ class StateStore:
                 data["findings_incomplete"] = True
         return results
 
+    def saved_review(self, db, data, row):
+        """Keep saved evidence and use private decision flags only from the same observation."""
+        saved = next(self.finding_payloads(db, [row]))
+        # The saved evidence omits the private marker for a carried negative.
+        # Without a matching baseline we cannot confirm a dismissal.
+        row["unanswered"] = KEV
+        if not saved or row["scan_run"] != next(reversed(data["runs"]), None):
+            return saved
+        current = db.execute(
+            "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=? AND last_seen=?",
+            (*row["key"], row["last_seen"]),
+        ).fetchone()
+        review = {}
+        baseline = current and _stored_finding(current[0], review=review)
+        if (baseline and baseline["asset"] == saved["asset"]
+                and binding(Asset(**baseline["asset"]), baseline["vulnerability"])
+                == binding(Asset(**saved["asset"]), saved["vulnerability"])):
+            row["unanswered"] = review["unanswered"]
+        return saved
+
     def finding_payloads(self, db: sqlite3.Connection, rows: Sequence[dict]) -> Iterator[dict | None]:
         """Reuse full findings already read for decisions, preserving row order."""
         query = "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?"
         for row in rows:
-            if "scan_run" in row:
+            if row.get("stored") is not None:
+                yield row["stored"]
+            elif "scan_run" in row:
                 saved = db.execute("SELECT payload_json FROM scan_finding_details WHERE run_id=? AND asset_id=? "
                                    "AND advisory_id=?", (row["scan_run"], *row["key"])).fetchone()
-                yield _display_finding(saved[0]) if saved else None
+                yield _display_finding(saved[0], row) if saved else None
             else:
-                yield row.get("stored") or _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
+                yield _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
 
     def pending_events(self, channel: str) -> list[sqlite3.Row]:
         self.initialize()

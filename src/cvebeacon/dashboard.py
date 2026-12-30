@@ -326,7 +326,7 @@ def _mark_observations(rows, data, db):
         row["observation"] = classify(row, check)
         if row["observation"] == "retained":
             row["observation_reason"] = (
-                "A later scan recorded a different result." if row.get("superseded") else
+                "From the last successful scan. A newer scan is incomplete." if row.get("superseded") else
                 "No matching scan for this inventory entry." if not row["current_inventory"] else
                 "The latest check was incomplete. Current status is unknown." if coverage or lost else
                 "The latest scan did not confirm this finding.")
@@ -381,6 +381,11 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
             counts.update(asset_counts)
             asset_group["count"] = len(asset_group["rows"])
             current_asset = inventory.get(asset_id)
+            first = asset_group["rows"][0]
+            if first.get("scan_run") and not matches_target(current_asset, first["finding"]["asset"]):
+                # The live asset may have moved while its ID and software stayed the same.
+                asset_group["changed"] = current_asset is not None
+                current_asset = None
             observed = {
                 Asset(**row["finding"]["asset"]).target_key
                 for row in asset_group["rows"]
@@ -389,7 +394,7 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
             header_key = (current_asset.target_key if current_asset else
                           Asset(**asset_group["rows"][0]["finding"]["asset"]).target_key)
             asset_group["asset"] = (
-                asdict(current_asset) if current_asset else asset_group["rows"][0]["finding"]["asset"])
+                asdict(current_asset) if current_asset and not first.get("scan_run") else first["finding"]["asset"])
             asset_group["asset_id"] = asset_id
             asset_group["current"] = current_asset is not None
             asset_group["show_row_identity"] = (
@@ -775,7 +780,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 db, data, pinned["scan_client"], identifier=pinned["exact_cve"], pinned=True)
             for row in data["findings"]:
                 if prior and row["key"] in prior:
-                    saved = next(store.finding_payloads(db, [row]))
+                    saved = store.saved_review(db, data, row)
                     if saved is not None:
                         row["stored"] = saved
                     else:
@@ -1138,6 +1143,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if filters["successful"] not in {"", "yes", "unassigned"} or (filters["successful"] and filters["scan_client"]):
             abort(400)
         successful = filters["successful"] or filters["scan_client"]
+        home_run = _text(request.args, "home_run", limit=64)
         scan_run = _text(request.args, "scan_run", limit=64)
         if scan_run and not (successful or filters["import_job"]):
             abort(400)
@@ -1302,6 +1308,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 _mark_observations(source, data, db)
                 source = [row for row in source if row["observation"] != "retained"]
             exposure = list(filter(matches, source))
+            if home_run and (not data["latest"] or data["latest"]["run_id"] != home_run or not exposure):
+                abort(410)
             if filters["observation"]:
                 _mark_observations(exposure, data, db)
                 exposure = [row for row in exposure if row["observation"] == filters["observation"]]

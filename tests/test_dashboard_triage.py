@@ -49,6 +49,21 @@ def test_attention_is_bounded_ranked_and_linked_to_the_exact_result(tmp_path):
     assert "Version evidence &lt;1&gt;" in page.split('class="row-details"')[0]
 
 
+def test_held_attention_link_explains_a_reassigned_asset(tmp_path):
+    config, client = sample(tmp_path)
+    panel = attention(client)
+    link = re.search(r'href="([^"]*exact_asset=ref-1[^"]*)"', panel)[1]
+    asset = Asset("ref-1", "Other", "New software", "9", client="South", system_id="desk-7")
+    config.inventory.path.write_text("asset_id,vendor,product,version,system_id,client\n"
+                                     "ref-1,Other,New software,9,desk-7,South\n")
+    item = Finding(asset, Vulnerability("CVE-2026-1231"), Applicability.AFFECTED, "high", "New evidence")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (item,), ())])
+    page = client.get(link)
+    assert page.status_code == 410 and "Refresh Home" in page.text
+    assert "New evidence" not in page.text and "Imported results" not in page.text
+    assert "New software" in attention(client)
+
+
 def test_asset_names_preserve_ids_and_historical_ownership(tmp_path):
     config, client = sample(tmp_path)
     assets = client.get("/assets?q=ref-2").text

@@ -9,7 +9,7 @@
 {{ status(data) }}
 {% if data.decision_error %}{% call callout('warning') %}{{ data.decision_error }}{% endcall %}{% endif %}
 {% macro results_list() %}
-<h2 class="section-heading{{ ' visually-hidden' if focused }}" id="results">Latest known findings</h2>
+<h2 class="section-heading{{ ' visually-hidden' if focused }}" id="results">{{ 'Findings from the last successful scan' if filters.scan_run else 'Latest known findings' }}</h2>
 {% if has_endpoint('contact') and accounts and rows %}<p class="client-call">For each CVE, <strong>Contacted</strong> covers one client and <strong>Reported</strong> covers all clients. Refresh before contacting anyone.{% if can('report') %} After choosing <strong>I'll contact the client</strong>, wait for your name. Record a contact only once the client has been told, by phone or email.{% if data.unfinished %} A scan is running or was interrupted. The contact buttons return after the next completed scan.{% endif %}{% endif %}</p>{% endif -%}
 {% if data.waiting and data.waiting > 1 %}<p class="summary-line">{{ data.waiting }} dismissed findings are open because an enabled list had no answer when they were last confirmed. {% for name, count in data.missing_lists.items() %}No answer from {{ name }} for {{ count }} finding{{ '' if count == 1 else 's' }}. {% endfor %}Dismissals return automatically once a scan confirms the finding and all enabled lists answer no.</p>{% endif %}
 

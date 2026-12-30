@@ -500,6 +500,17 @@ def test_job_distinguishes_a_later_scan(ops, monkeypatch, outcome, code, partial
     assert "Latest recorded scan" in detail and "View latest findings" in detail
 
 
+def test_matching_job_run_survives_a_clock_correction(ops, monkeypatch):
+    config, _, app, client = ops
+    ops_login(client)
+    monkeypatch.setattr(dashboard_jobs, "_utc_now", lambda: "2026-01-01T12:00:00+00:00")
+    job = finish(app.extensions["dashboard_jobs"].store, "scan", "succeeded", 0)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-01-01T11:59:58+00:00")
+    record_scan(config, run_id=job.scan_run_id)
+    page = client.get(f"/operations/jobs/{job.id}")
+    assert page.status_code == 200 and "Scan results are ready" in page.text
+
+
 def test_earlier_scan_in_same_second_does_not_count(ops, monkeypatch):
     from cvebeacon import state
 

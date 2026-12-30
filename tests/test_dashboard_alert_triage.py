@@ -52,6 +52,23 @@ def scanned(tmp_path):
     return config, store, client
 
 
+@pytest.mark.parametrize("finished", [False, True])
+def test_linked_delivery_is_not_a_newer_scan(scanned, finished, monkeypatch):
+    config, _, browser = scanned
+    store = StateStore(config.database_path)
+    attempt = store.start_scan()
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability(CVE), Applicability.AFFECTED, "high", "Recorded")
+    store.record_scan([QueryResult(asset, (finding,), ())], attempt_id=attempt)
+    if finished:
+        monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2099-01-01T00:00:00+00:00")
+        store.finish_scan(attempt, successful=False)
+    for route in ("/watch/events", f"/watch/cve/{CVE}"):
+        page = browser.get(route)
+        assert page.status_code == 200 and "A newer scan" not in page.text
+        assert ("Check delivery" in page.text) is finished
+
+
 def test_alert_names_software_clients_reason_and_next_step(scanned):
     _, _, client = scanned
     markup = context(client)
@@ -433,6 +450,25 @@ def test_findings_name_the_source_of_known_exploitation(tmp_path, enabled):
     assert ("Shodan CVEDB: Yes" in cell) is enabled
     detail = browser.get("/findings").text.split('class="row-details"')[1].split("</details>")[0]
     assert ("Shodan CVEDB: Yes" in detail) is enabled
+
+
+def test_missing_owner_warns_in_client_filters_without_assigning_an_asset(scanned):
+    config, _, browser = scanned
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    other = replace(asset, asset_id="b")
+    item = Finding(asset, Vulnerability(CVE), Applicability.AFFECTED, "high", "Recorded")
+    store = StateStore(config.database_path)
+    store.record_scan([QueryResult(asset, (item,), ()), QueryResult(other, (), ())])
+    with store.transaction() as db:
+        db.execute("DELETE FROM scan_asset_clients WHERE asset_id='a'")
+    for route in ("/watch/events?client=North", f"/watch/events?client=North&cve={CVE}",
+                  "/watch/cves?client=North", "/watch/cves?unassigned=yes"):
+        page = browser.get(route)
+        assert page.status_code == 200 and "Results incomplete" in page.text
+        assert "client ownership" in page.text and "No matching events" not in page.text
+        assert "No CVEs match" not in page.text and 'class="alert-context"' not in page.text
+    unrelated = browser.get("/watch/events?client=North&cve=CVE-2026-0002")
+    assert "Results incomplete" not in unrelated.text
 
 
 def test_unreadable_client_filter_does_not_claim_no_alerts(scanned):

@@ -109,7 +109,9 @@ path = "inventory.csv"</pre>
 {% if row.repeat %}<a href="#{{ c.anchor }}">Go to client contact<span class="visually-hidden"> {{ context }}</span></a>
 {% else %}
 {% if c.reason %}<div class="muted">{{ c.reason }}</div>{% endif %}
-{% set back = row.back ~ '#' ~ c.anchor %}
+{# Long encoded asset IDs can exceed the contact form limit when posted back. #}
+{% set target = row.back if row.back|length <= 1800 else url_for('findings', client=c.client, exact_cve=c.cve) %}
+{% set back = target ~ '#' ~ c.anchor %}
 {% if c.actions %}<div class="form-actions">
 {% for action, label in c.actions.items() %}
 <form method="post" action="{{ url_for('contact') }}">
@@ -189,7 +191,7 @@ path = "inventory.csv"</pre>
 </div>
 <div class="finding-asset-badges">{% for item in asset['badges'] %}<span class="badge badge-{{ item['tone'] }}">{{ item['label'] }}</span>{% endfor %}</div>
 </header>
-{% if asset['show_section_history'] %}<p>{{ badge('Historical observation', 'warning') }} {{ 'Could not verify the current inventory.' if inventory_incomplete else 'Inventory changed or asset removed.' }}</p>{% endif %}
+{% if asset['show_section_history'] %}<p>{{ badge('Historical observation', 'warning') }} {{ 'Could not verify the current inventory.' if inventory_incomplete else 'Inventory changed or asset removed.' }}{% if asset['changed'] %} <a href="{{ url_for('asset', asset_id=asset['asset_id']) }}">View current asset</a>{% endif %}</p>{% endif %}
 {% if focused %}
 {% set row = asset['rows'][0] %}
 <div class="finding-focus">

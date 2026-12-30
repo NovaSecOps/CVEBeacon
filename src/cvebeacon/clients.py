@@ -777,6 +777,23 @@ def client_name(path: str | Path, name: str, *, status=None) -> str | None:
     return _read(path, read, None, status=status)
 
 
+def _check_filter_ownership(db, run_id, status, *, cve_id=None):
+    """Warn when missing client mappings could hide matches before filtering."""
+    if status is None:
+        return
+    if cve_id:
+        missing = missing_owners(db, run_id, (cve_id.upper(),), _ALL_SCAN_ROWS)
+    else:
+        # Every saved asset, even one without a client, has an ownership row.
+        missing = db.execute(
+            "SELECT 1 FROM runs WHERE run_id=? AND asset_count > "
+            "(SELECT count(*) FROM scan_asset_clients WHERE run_id=?)", (run_id, run_id)
+        ).fetchone()
+    if missing:
+        status["ownership_unknown"] = True
+        status["incomplete"] = True
+
+
 def client_cve_filter(
     path: str | Path, name: str | tuple[str, ...], *, cve_id: str | None = None,
     include_cvedb_only: bool = True, filter_status: dict | None = None,
@@ -791,6 +808,7 @@ def client_cve_filter(
         scan = _latest_successful_scan(db)
         if scan is None:
             return (), False
+        _check_filter_ownership(db, scan.run_id, filter_status, cve_id=cve_id)
         return _client_cves_from_run(db, scan.run_id, wanted, cve_id=cve_id,
                                      include_cvedb_only=include_cvedb_only, filter_status=filter_status)
 
@@ -820,6 +838,7 @@ def explorer_cve_filter(
         scan = _latest_successful_scan(db)
         if scan is None:
             return None
+        _check_filter_ownership(db, scan.run_id, filter_status)
         selected: set[str] = set()
         if wanted:
             identifiers, overflow = _client_cves_from_run(
@@ -948,11 +967,11 @@ def unassigned_impacts_for(
 
 
 def newer_scan_attempt(db, scan):
-    """Report a newer attempt even if it did not produce an inventory snapshot."""
+    """Distinguish a newer attempt from a failure after this run was saved."""
     return db.execute("""
-        SELECT status, stamp FROM (
-            SELECT status, coalesce(completed_at,started_at) AS stamp FROM scan_attempts
-            UNION ALL SELECT status, completed_at FROM runs
+        SELECT status, stamp, run_id FROM (
+            SELECT status, coalesce(completed_at,started_at) AS stamp, run_id FROM scan_attempts
+            UNION ALL SELECT status, completed_at, run_id FROM runs
         ) WHERE stamp > ? ORDER BY stamp DESC LIMIT 1""", (scan.completed_at if scan else "",)).fetchone()
 
 
