@@ -1119,6 +1119,30 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             setup=gather(config, viewer=Viewer.from_flask(app)),
         )
 
+    def imported_assets(job_id, run_id, data=None):
+        """Offer the job link only when Findings can verify every imported row."""
+        from .dashboard_imports import fingerprint
+
+        saved = app.extensions["import_results"].rows(g.sid, job_id, run_id)
+        if not saved:
+            return set()
+        if data is None:
+            from .clients import _read
+
+            data = _read(config.database_path, lambda db: snapshot(parts={"assets"}, db=db), None)
+            if data is None:
+                return set()
+        run = data["latest"]
+        if not run or run["run_id"] != run_id or run["status"] != "completed":
+            return set()
+        imported = set()
+        for check in data["assets"]:
+            asset = check["asset"]
+            current = data["inventory"].get(asset["asset_id"])
+            if current and current.to_dict() == asset and fingerprint(asset) in saved:
+                imported.add(asset["asset_id"])
+        return imported if len(imported) == len(saved) else set()
+
     @app.get("/findings")
     @requires("view")
     def findings():
@@ -1254,6 +1278,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         now = datetime.now(timezone.utc)
         with store.reading() as db:
+            if filters["scan_client"]:
+                from .clients import latest_successful_scan, scan_client_name
+
+                scan = latest_successful_scan(db)
+                if scan:
+                    name = scan_client_name(db, scan.run_id, filters["scan_client"])
+                    filters["scan_client"] = name or filters["scan_client"]
             prior = decisions.latest(users)
             data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db, prior=prior,
                             asset_id=web_asset or None, reuse_summaries=not (web_asset or scan_run),
@@ -1280,29 +1311,12 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 filters["work"] = ""
             dismissed = decisions.assess(config, data, prior, now, data["inventory"], db)
             source = data["findings"]
-            if filters["scan_client"]:
-                from .clients import scan_client_name
-
-                if data["successful"]:
-                    name = scan_client_name(db, data["successful"]["run_id"], filters["scan_client"])
-                    filters["scan_client"] = name or filters["scan_client"]
             if successful and not scan_run:
                 source = store.client_scan_findings(db, data, filters["scan_client"], identifier=filters["exact_cve"])
             imported = None
             if import_job:
-                from .dashboard_imports import fingerprint
-                run = data["latest"]
-                saved = (run and run["run_id"] == scan_run and run["status"] == "completed"
-                         and app.extensions["import_results"].rows(g.sid, int(import_job), scan_run))
-                if not saved:
-                    abort(410)
-                imported = set()
-                for check in data["assets"]:
-                    asset = check["asset"]
-                    current = data["inventory"].get(asset["asset_id"])
-                    if current and current.to_dict() == asset and fingerprint(asset) in saved:
-                        imported.add(asset["asset_id"])
-                if len(imported) != len(saved):
+                imported = imported_assets(int(import_job), scan_run, data)
+                if not imported:
                     abort(410)
                 source = [row for row in source if row["key"][0] in imported]
                 _mark_observations(source, data, db)
@@ -1375,7 +1389,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         back = findings_url(page=page if "page" in request.args else None)
         for row in page_rows:
-            row["back"] = back
+            row["back"] = back if len(back) <= 16384 else url_for("findings")
 
         def summary_url(applicability=None):
             # Counts link to their matching rows. A zero offers a different list.
@@ -1965,7 +1979,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         return render_template("account.html", sessions=sessions, error=error), 400 if error else 200
 
     from .dashboard_ops import create_blueprint as create_operations_blueprint
-    app.register_blueprint(create_operations_blueprint(config, job_manager=jobs))
+    app.register_blueprint(create_operations_blueprint(config, job_manager=jobs, imported_assets=imported_assets))
     from .dashboard_config import register_config
     register_config(app, config, host=host)
     from .dashboard_web import create_web_blueprint

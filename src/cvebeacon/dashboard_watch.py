@@ -130,6 +130,9 @@ def register_watch(app, config: AppConfig) -> None:
         if request.endpoint == "watch.statement":
             request.max_content_length = MAX_REQUEST_BYTES
             request.max_form_memory_size = MAX_REQUEST_BYTES
+        elif request.endpoint == "decide" and request.mimetype == "application/x-www-form-urlencoded":
+            # An encoded asset ID (up to 12 bytes per character), return URL and note.
+            request.max_content_length = request.max_form_memory_size = 160 * 1024
         elif request.endpoint in {"query", "client_inventory.inventory_add"} and request.method == "POST":
             # A URL-encoded character may take twelve bytes, plus version and CSRF.
             limit = WEB_INVENTORY_REQUEST_BYTES if "web" in request.args else 32 * 1024
@@ -511,7 +514,21 @@ def _count(total, noun):
     return f"{total} {noun}{'' if total == 1 else 's'}"
 
 
-def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned=False, unreadable=False):
+def _report_warning(scan, attempt):
+    """Keep the same ownership caveat in actions, tickets and statements."""
+    if not scan:
+        return ""
+    if attempt and attempt["run_id"] != scan.run_id and attempt["status"] in {"running", "failed"}:
+        reason = "A newer scan is still running." if attempt["status"] == "running" else "A newer scan is incomplete."
+    elif _old(scan.completed_at, datetime.now(UTC)):
+        reason = "The last successful scan may be out of date."
+    else:
+        return ""
+    return reason + " Verify current owners and installed versions before reporting."
+
+
+def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned=False, unreadable=False,
+                report_warning=""):
     """List the work one CVE still needs, most urgent first.
 
     A missing scan, an unreadable scan and a scan without a match stay separate.
@@ -571,7 +588,10 @@ def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned
                 url_for("findings", exact_cve=identifier, successful="unassigned", scan_run=scan.run_id,
                         applicability="affected"), "Review scanned assets")
         if match["affected"] and match["affected"] > match["owner_missing"] and mark is None:
-            if clients or unassigned:
+            if report_warning:
+                add("attention", "Check who is affected before reporting", report_warning,
+                    url_for("watch.cve", cve_id=identifier, _anchor="clients"), "Review all clients")
+            elif clients or unassigned:
                 add("todo", "Review all matching clients before reporting",
                     "The mark covers this CVE for all clients.",
                     url_for("watch.cve", cve_id=identifier, _anchor="clients"), "Review all clients")
@@ -638,6 +658,7 @@ def _cve_context(
                                 unassigned=bool(unassigned), filter_status=selected_status) if scan else None
         software = _scan_assets(inventory, scan.run_id, {row["asset_id"] for row in findings}) if findings else {}
     match = matches[identifier] if matches else None
+    report_warning = _report_warning(scan, attempt)
     banner_key = _text(request.args, "mark")
     banner = MARKS.get(banner_key)
     if banner_key in {"reported", "already"} and mark is None:
@@ -658,7 +679,8 @@ def _cve_context(
         client_filter_warning=filter_status.get("incomplete"),
         match=match,
         scan_unreadable=filter_status.get("unreadable"),
-        steps=_next_steps(identifier, view.status, scan, match, mark, clients=clients,
+        report_warning=report_warning,
+        steps=_next_steps(identifier, view.status, scan, match, mark, clients=clients, report_warning=report_warning,
                           unassigned=bool(unassigned), unreadable=filter_status.get("unreadable")),
         provider_records=providers,
         evidence=evidence,
@@ -1403,9 +1425,12 @@ def statement(cve_id):
                 )
         output = Path(directory) / f"statement{output_suffix}"
         filter_status = {}
-        clients, unassigned = affected_clients_and_unassigned(
-            config.database_path, (identifier,), include_cvedb_only=config.cvedb_active(), filter_status=filter_status
-        )
+        with inventory_snapshot(config.database_path, status=filter_status) as inventory:
+            scan = latest_successful_scan(inventory, status=filter_status)
+            attempt = _read(inventory, lambda db: newer_scan_attempt(db, scan), None, status=filter_status)
+            clients, unassigned = affected_clients_and_unassigned(
+                inventory, (identifier,), include_cvedb_only=config.cvedb_active(), filter_status=filter_status
+            )
         if filter_status.get("incomplete") or filter_status.get("unreadable"):
             return _statement_page(identifier, status=409, error=(
                 "Some scan details could not be verified. Run a complete scan before generating this statement."
@@ -1414,6 +1439,7 @@ def statement(cve_id):
             "catalogs": config.watch.sources,
             "template": template_path,
             "out": output,
+            "inventory_warning": _report_warning(scan, attempt),
             "client_impacts": impacts_for(clients, identifier),
             "unassigned_impacts": unassigned_impacts_for(unassigned, identifier),
         }

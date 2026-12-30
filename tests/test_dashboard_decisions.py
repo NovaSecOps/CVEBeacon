@@ -151,6 +151,26 @@ def test_saved_finding_keeps_the_existing_dismissal(ready):
     assert "No answer from CISA KEV" in page.text and "Dismissed by admin" not in page.text
 
 
+def test_saved_decision_survives_unrelated_partial_scan(ready):
+    config, store, _, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
+    answer = catalog_result("cisa_kev")
+    run, _ = store.record_scan([answer])
+    dismiss(client)
+    other = replace(answer.asset, asset_id="b")
+    store.record_scan([replace(answer, asset=other, findings=())], inventory_incomplete=True)
+    assert active(client)
+    scope = dict(scan_client="Example", scan_run=run)
+    page = client.get("/findings", query_string=dict(scope, work="dismissed"))
+    assert page.status_code == 200 and "Dismissed by admin" in page.text
+    assert "Check latest finding" in page.text
+    assert "Dismissed by admin" not in client.get("/findings", query_string=dict(scope, work="open")).text
+    reopen = form(detail(client), "reopen")
+    assert client.post(URL, data={**reopen, "note": "Feature enabled"}).status_code == 303
+    page = client.get("/findings", query_string=dict(scope, work="open"))
+    assert "Reopened manually" in page.text and "Check latest finding" in page.text
+
+
 def test_saved_finding_keeps_the_scanned_system_after_a_move(ready):
     config, store, _, client = ready
     original = observation()
@@ -165,6 +185,34 @@ def test_saved_finding_keeps_the_scanned_system_after_a_move(ready):
     assert "Historical observation" in page.text and "View current asset" in page.text
 
 
+def test_saved_review_does_not_borrow_a_newer_answer_on_a_tied_clock(ready, scan_clock):
+    config, store, _, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
+    answer = catalog_result("cisa_kev")
+    run, _ = store.record_scan([answer])
+    dismiss(client)
+    store.record_scan([catalog_result("cisa_kev", HealthStatus.DISABLED)], inventory_incomplete=True)
+    page = client.get("/findings", query_string=dict(scan_client="Example", scan_run=run, work="open"))
+    assert page.status_code == 200 and "Cannot verify the dismissal" in page.text
+    assert "Dismissed by admin" not in page.text
+
+
+def test_decision_from_exact_findings_with_a_long_asset_id(ready):
+    config, store, _, client = ready
+    answer = observation()
+    asset = replace(answer.asset, asset_id="a" * 8192)
+    config.inventory.path.write_text("asset_id,vendor,product,version,client\n"
+                                     f"{asset.asset_id},Acme,Widget,1,Example\n", encoding="utf-8")
+    store.record_scan([replace(answer, asset=asset, findings=(replace(answer.findings[0], asset=asset),))])
+    page = client.get("/findings", query_string=dict(exact_asset=asset.asset_id))
+    data = form(detail(client, page))
+    data.update(reason="Feature unused", note=NOTE)
+    confirmation = client.post(URL, data=data)
+    assert confirmation.status_code == 200
+    response = client.post(URL, data=form(confirmation, "confirm"))
+    assert response.status_code == 303 and "Dismissed by admin" in client.get(response.location).text
+
+
 def test_saved_result_does_not_invent_a_change_after_an_incomplete_scan(ready):
     _, store, _, client = ready
     run = store.dashboard_snapshot()["successful"]["run_id"]
@@ -174,6 +222,16 @@ def test_saved_result_does_not_invent_a_change_after_an_incomplete_scan(ready):
     assert "A later scan recorded a different result." not in page.text
     assert "A newer scan is incomplete." in page.text
     assert "Findings from the last successful scan" in page.text
+
+
+def test_saved_client_uses_the_scanned_spelling(ready):
+    config, store, _, client = ready
+    run = store.dashboard_snapshot()["successful"]["run_id"]
+    inventory(config, client="EXAMPLE")
+    page = client.get("/findings", query_string=dict(scan_client="EXAMPLE", scan_run=run))
+    assert page.status_code == 200 and CVE in page.text
+    assert "Scanned for Example" not in page.text
+    assert 'name="scan_client" value="Example"' in page.text
 
 
 def test_decision_round_trip_and_privacy(ready, caplog):

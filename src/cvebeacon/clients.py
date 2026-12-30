@@ -968,11 +968,22 @@ def unassigned_impacts_for(
 
 def newer_scan_attempt(db, scan):
     """Distinguish a newer attempt from a failure after this run was saved."""
+    # A clock correction can put a later partial result before the successful
+    # one by time. Only attempts without a saved result need a time comparison.
+    run = db.execute("""
+        SELECT status, completed_at AS stamp, run_id FROM runs
+        WHERE rowid > coalesce((SELECT rowid FROM runs WHERE run_id=?), 0)
+        ORDER BY rowid DESC LIMIT 1""", (scan.run_id if scan else None,)).fetchone()
+    since = max(run["stamp"] if run else "", scan.completed_at if scan else "")
+    attempt = db.execute("""
+        SELECT status, coalesce(completed_at,started_at) AS stamp, run_id FROM scan_attempts
+        WHERE run_id IS NULL AND coalesce(completed_at,started_at) > ?
+        ORDER BY rowid DESC LIMIT 1""", (since,)).fetchone()
+    if attempt or run or not scan:
+        return attempt or run
     return db.execute("""
-        SELECT status, stamp, run_id FROM (
-            SELECT status, coalesce(completed_at,started_at) AS stamp, run_id FROM scan_attempts
-            UNION ALL SELECT status, completed_at, run_id FROM runs
-        ) WHERE stamp > ? ORDER BY stamp DESC LIMIT 1""", (scan.completed_at if scan else "",)).fetchone()
+        SELECT status, completed_at AS stamp, run_id FROM scan_attempts
+        WHERE run_id=? AND status='failed' ORDER BY rowid DESC LIMIT 1""", (scan.run_id,)).fetchone()
 
 
 def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(), unassigned=False,

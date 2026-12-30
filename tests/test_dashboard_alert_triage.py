@@ -67,6 +67,7 @@ def test_linked_delivery_is_not_a_newer_scan(scanned, finished, monkeypatch):
         page = browser.get(route)
         assert page.status_code == 200 and "A newer scan" not in page.text
         assert ("Check delivery" in page.text) is finished
+        assert "Verify current owners" not in page.text
 
 
 def test_alert_names_software_clients_reason_and_next_step(scanned):
@@ -300,6 +301,33 @@ def test_replaced_scan_link_explains_why_the_results_changed(scanned):
     assert "Replacement" not in page.text and "Imported results" not in page.text
 
 
+@pytest.mark.parametrize("surface", ["action", "ticket", "statement"])
+def test_verify_owners_when_a_newer_scan_is_partial(tmp_path, surface):
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    cve = "CVE-2026-0002"
+    scan(config, asset, cve=cve)
+    moved = replace(asset, client="South")
+    item = Finding(moved, Vulnerability(cve), Applicability.AFFECTED, "high", "Partial observation")
+    StateStore(config.database_path).record_scan([QueryResult(moved, (item,), ())], inventory_incomplete=True)
+    path = f"/watch/cve/{cve}"
+    if surface == "action":
+        todo = plain(block(browser, path, "next"))
+        assert "Verify current owners" in todo and "Tell the affected clients" not in todo
+        return
+    if surface == "ticket":
+        text = plain(browser.get(path).text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    else:
+        path += "/statement"
+        statement = browser.post(path, data={"csrf": csrf(browser, path), "template": "upload",
+            "template_file": (BytesIO(b"Clients: ${affected_clients}"), "clients.md")})
+        assert statement.status_code == 200
+        text = statement.text
+    assert "North" in text and "South" not in text
+    assert "A newer scan is incomplete" in text and "Verify current owners" in text
+
+
 def test_partial_evidence_does_not_replace_the_successful_observation(scanned):
     config, _, browser = scanned
     asset = Asset("a", "Acme", "Original", "1", client="North")
@@ -312,6 +340,25 @@ def test_partial_evidence_does_not_replace_the_successful_observation(scanned):
     assert "Check latest finding" in page.text
     assert "A newer scan is incomplete" in browser.get(f"/watch/cve/{CVE}").text
     assert "A newer scan is incomplete" in browser.get("/watch/events").text
+
+
+@pytest.mark.parametrize("second", [0, -60])
+def test_partial_scan_order_does_not_depend_on_the_clock(scanned, monkeypatch, second):
+    from datetime import UTC, datetime, timedelta
+
+    config, _, browser = scanned
+    now = datetime.now(UTC) + timedelta(seconds=1)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: now.isoformat())
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    state = StateStore(config.database_path)
+    attempt = state.start_scan()
+    state.record_scan([QueryResult(asset, (), ())], attempt_id=attempt)
+    now += timedelta(microseconds=1)
+    state.finish_scan(attempt, successful=True)
+    now += timedelta(seconds=second, microseconds=-1)
+    state.record_scan([QueryResult(asset, (), ())], inventory_incomplete=True)
+    for route in ("/watch/events", f"/watch/cve/{CVE}"):
+        assert "A newer scan is incomplete" in browser.get(route).text
 
 
 def test_alert_opens_advisory_matched_through_a_saved_alias(scanned):
@@ -510,6 +557,19 @@ def test_owner_action_reaches_the_unassigned_asset_beyond_the_sample(scanned):
     assert page.status_code == 200 and "Unassigned product" in page.text and "Managed" not in page.text
 
 
+def test_old_scan_warning_travels_with_the_client_fields(tmp_path, monkeypatch):
+    config, _, _, _, browser = seeded(tmp_path)
+    login(browser, "ops")
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2020-01-01T12:00:00+00:00")
+    scan(config, Asset("a", "Acme", "Mail", "1", client="North"), cve="CVE-2026-0002")
+    path = "/watch/cve/CVE-2026-0002"
+    assert "Tell the affected clients" not in block(browser, path, "next")
+    assert "Verify current owners" in block(browser, path, "report")
+    path += "/statement"
+    response = browser.post(path, data={"csrf": csrf(browser, path), "template": "builtin"})
+    assert response.status_code == 200 and "scan may be out of date" in response.text
+
+
 def test_scoped_report_guidance_checks_all_clients_first(tmp_path):
     _, _, _, _, browser = with_scan(tmp_path)
     login(browser, "ops")
@@ -583,7 +643,7 @@ def test_cve_page_keeps_the_recorded_reason(scanned):
 def test_cve_page_starts_with_the_work_and_keeps_every_section(scanned):
     _, _, client = scanned
     page = client.get(f"/watch/cve/{CVE}").text
-    assert '<p class="lead">In your inventory: Acme Widget 1, 2</p>' in page
+    assert '<p class="lead">In the last successful scan: Acme Widget 1, 2</p>' in page
     todo = plain(block(client, f"/watch/cve/{CVE}", "next"))
     assert "Fix or mitigate 1 affected asset" in todo and "Confirm 1 asset that needs review" in todo
     names = ["next", "clients", "findings", "evidence", "events", "history", "rules", "sources", "scores",

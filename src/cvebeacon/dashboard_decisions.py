@@ -84,6 +84,8 @@ def blocked(data, row, asset, *, confirm_in=None):
         return reason
     if data["catalogs"] and not vuln["cve_id"]:
         return "Unknown KEV status. An enabled list requires a CVE, and this advisory has none."
+    if row.get("review_unknown"):
+        return "Cannot verify the dismissal against this saved observation. Check the latest finding."
     missing = [name for field, name in data["catalogs"]
                if vuln.get(field) is not False or field in row["unanswered"]]
     if missing:

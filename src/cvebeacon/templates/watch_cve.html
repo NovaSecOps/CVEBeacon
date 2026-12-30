@@ -4,7 +4,7 @@
 {% from 'ui.html' import page_header, card, callout, link_button, table_wrap, badge, severity_badge, kev_badge, exploited_badge, applicability_badge, field, button, term, task_list %}
 {% block title %}{{ cve_id }} · Watch · CVEBeacon{% endblock %}
 {% block content %}
-{% if match and match.software %}{% set lead = 'In your inventory: ' ~ software(match.software, partial=match.partial) %}
+{% if match and match.software %}{% set lead = 'In the last successful scan: ' ~ software(match.software, partial=match.partial) %}
 {% elif view.products %}{% set lead = 'Named in the CVE record: ' ~ record_software(view) %}
 {% else %}{% set lead = 'One stored security flaw: its scores, the sources that hold it, and its alert and reporting history.' %}{% endif %}
 {% call page_header(cve_id, lead) %}
@@ -125,7 +125,8 @@
 {% else %}All clients and assets without a client
 {% endif %}{% if ticket_filters.client or ticket_filters.unassigned %}Clients outside this selection may also be affected.
 {% endif %}{% if inventory_scan %}Last successful scan · {{ stamp(inventory_scan.completed_at) }}
-{% if match and match.ownership_unknown %}Client ownership could not be verified. Run a complete scan before reporting.
+{% if report_warning %}{{ report_warning }}
+{% endif %}{% if match and match.ownership_unknown %}Client ownership could not be verified. Run a complete scan before reporting.
 {% endif %}{% for item in ticket_assets %}{{ 'Ownership unknown' if item.client is none else item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
 {% else %}No matching assets. Exposure is still possible.
 {% endfor %}{% if ticket_assets and ticket_assets[0].total > 20 %}and {{ ticket_assets[0].total - 20 }} more
@@ -145,6 +146,7 @@
   <div class="form-actions">{{ button('Withdraw report for all clients', kind='danger', confirm='Withdraw the report for ' ~ cve_id ~ ' for all clients?') }}</div>
 </form>
 {% else %}
+{% if report_warning %}<p class="warning">{{ report_warning }}</p>{% endif %}
 <form method="post" class="stack" action="{{ url_for('watch.report_cve', cve_id=cve_id) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {{ field('Note for all clients', 'note', maxlength=500, optional=true, placeholder='Ticket reference') }}

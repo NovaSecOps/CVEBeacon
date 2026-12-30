@@ -1058,7 +1058,9 @@ def test_statement_filesystem_error_does_not_disclose_a_temp_path(
         out,
         client_impacts,
         unassigned_impacts,
+        inventory_warning,
     ):
+        assert inventory_warning == ""
         paths.append(out)
         raise CVEBeaconError(f"could not write statement: {out}")
 

@@ -2430,6 +2430,10 @@ public links. The text lists up to 20 affected or needs-review matches and
 counts any others. An empty list cannot rule out exposure.
 Client filters limit this list. Other clients may also be affected.
 Check the names before sharing the text. The rest of the CVE page covers all clients.
+If a newer scan is running or incomplete, or the last successful scan may
+be out of date, verify current owners and installed versions before reporting.
+The ticket text and the client and unassigned asset fields in dashboard
+statements carry this warning with the saved results.
 
 The existing detail page adds presence (present, absent or not synced), source
 update and check times, retained provider containers, current rule matches and

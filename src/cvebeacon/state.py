@@ -1422,7 +1422,17 @@ class StateStore:
         # The saved evidence omits the private marker for a carried negative.
         # Without a matching baseline we cannot confirm a dismissal.
         row["unanswered"] = KEV
-        if not saved or row["scan_run"] != next(reversed(data["runs"]), None):
+        if not saved:
+            return saved
+        # A partial scan of other assets leaves this baseline intact. A tied
+        # timestamp alone cannot identify which scan wrote the current answer.
+        row["review_unknown"] = True
+        if row["scan_run"] != next(reversed(data["runs"]), None) and db.execute(
+            """SELECT 1 FROM runs r JOIN scan_assets a ON a.run_id=r.run_id
+               WHERE r.rowid > (SELECT rowid FROM runs WHERE run_id=?)
+               AND r.completed_at=? AND a.asset_id=? LIMIT 1""",
+            (row["scan_run"], row["last_seen"], row["key"][0]),
+        ).fetchone():
             return saved
         current = db.execute(
             "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=? AND last_seen=?",
@@ -1434,6 +1444,7 @@ class StateStore:
                 and binding(Asset(**baseline["asset"]), baseline["vulnerability"])
                 == binding(Asset(**saved["asset"]), saved["vulnerability"])):
             row["unanswered"] = review["unanswered"]
+            row["review_unknown"] = False
         return saved
 
     def finding_payloads(self, db: sqlite3.Connection, rows: Sequence[dict]) -> Iterator[dict | None]:

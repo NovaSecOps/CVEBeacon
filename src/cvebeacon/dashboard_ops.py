@@ -298,7 +298,7 @@ def _scan_client(values) -> str | None:
         return None
 
 
-def _scan_since(config: AppConfig, job):
+def _scan_since(config: AppConfig, job, imported_assets):
     """A combined job can fail after its scan has stored findings."""
     if job.operation not in {"scan", "run"} or job.status not in {"succeeded", "failed"}:
         return None
@@ -310,7 +310,7 @@ def _scan_since(config: AppConfig, job):
             if later and datetime.fromisoformat(scan["completed_at"]) <= datetime.fromisoformat(job.ended_at):
                 return None
             imported = (not later and job.operation == "scan" and scan["status"] == "completed"
-                        and current_app.extensions["import_results"].rows(g.sid, job.id, scan["run_id"]))
+                        and imported_assets(job.id, scan["run_id"]))
             return dict(scan, later=later, imported=bool(imported))
     except (AttributeError, TypeError, ValueError):
         return None
@@ -624,7 +624,7 @@ def _timer_schedule_confirmation(config: AppConfig):
     )
 
 
-def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
+def create_blueprint(config: AppConfig, *, imported_assets, job_manager=None) -> Blueprint:
     blueprint = Blueprint("operations", __name__, url_prefix="/operations")
 
     @blueprint.record_once
@@ -671,7 +671,7 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
         if job is None:
             abort(404)
         return render_template(
-            "job.html", job=job, scan=_scan_since(config, job), show_output=show_output(job),
+            "job.html", job=job, scan=_scan_since(config, job, imported_assets), show_output=show_output(job),
             log=_manager().store.log_tail(job) if show_output(job) else "",
             queue_detail=_manager().queue_details().get(job.id) if show_output(job) else None,
         )

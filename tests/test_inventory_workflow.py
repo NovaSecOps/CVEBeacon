@@ -196,6 +196,18 @@ def test_import_links_follow_continuing_sessions_only(import_scans):
     assert create_app(config).extensions["import_results"] is not prior.extensions["import_results"]
 
 
+def test_job_skips_imported_results_when_the_scan_saw_different_rows(import_scans):
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode()))
+    path = start_scan(browser, scan_form(browser, saved.location))
+    changed = rows("").replace("Widget", "Changed").encode()
+    assert general_submit(browser, general_upload(browser, changed), mode="replace").status_code == 303
+    finish_scan(config, store, path)
+    page = browser.get(path)
+    assert page.status_code == 200 and "View latest findings" in page.text
+    assert "Findings for imported rows" not in page.text
+
+
 def test_imported_results_reject_changed_assets_and_incomplete_scans(import_scans):
     config, browser, _, store = import_scans
     saved = general_submit(browser, general_upload(browser, rows("").encode()))
@@ -213,6 +225,7 @@ def test_imported_results_reject_changed_assets_and_incomplete_scans(import_scan
     changed = rows("").replace("Widget", "Changed").encode()
     assert general_submit(browser, general_upload(browser, changed), mode="replace").status_code == 303
     assert browser.get(link).status_code == 410
+    assert label not in browser.get(path).text
 
 
 def test_split_import_links_all_saved_clients_and_no_client(import_scans):

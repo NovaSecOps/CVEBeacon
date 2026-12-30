@@ -136,15 +136,19 @@ def test_client_priorities_use_the_whole_successful_scan_and_keep_scope(deployme
         return Finding(target, vuln, Applicability.AFFECTED, "high", "Version matches")
 
     findings = tuple(record(asset, i) for i in range(100)) + (record(asset, 9999, True),)
+    # The scan ID can contain the same digits as the other client's CVE.
+    run = "09664e80-432d-4cb5-8080-d80b7c6dc870"
     StateStore(config.database_path).record_scan([
         QueryResult(asset, findings, ()), QueryResult(other, (record(other, 8080, True),), ()),
-    ])
+    ], run_id=run)
     text = client.get(detail).text
     block = text.split('id="scan-highlights"', 1)[1].split("</ol>", 1)[0]
     assert block.index("CVE-2026-9999") < block.index("CVE-2026-0000")
-    assert "Acme Mail" in block and "Known exploitation" in block and "8080" not in block
+    assert "Acme Mail" in block and "Known exploitation" in block
+    assert "CVE-2026-8080" not in block and "elsewhere" not in block
     link = unescape(re.search(r'href="([^"]*exact_advisory=CVE-2026-9999[^"]*)"', block)[1])
     assert parse_qs(urlsplit(link).query)["scan_client"] == ["North"]
+    assert parse_qs(urlsplit(link).query)["scan_run"] == [run]
     page = client.get(link).text
     assert "Version matches" in page and "CVE-2026-8080" not in page
     assert "CVE-2026-9999" in client.get(detail).text and len(reads) == 1

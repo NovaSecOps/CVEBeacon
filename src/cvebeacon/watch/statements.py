@@ -1019,6 +1019,7 @@ def write_statement(
     now: datetime | None = None,
     client_impacts: ClientImpacts | Sequence[ClientImpact] = (),
     unassigned_impacts: UnassignedAssetImpacts = UnassignedAssetImpacts(),
+    inventory_warning: str = "",
 ) -> Path:
     """Render one stored CVE into ``out`` and return the written path."""
     template_path = Path(template).expanduser() if template else None
@@ -1047,6 +1048,9 @@ def write_statement(
         unassigned_impacts=unassigned_impacts,
         client_escape=client_escape,
     )
+    if inventory_warning:
+        for field in ("affected_clients", "unassigned_assets"):
+            fields[field] += " (" + inventory_warning + ")"
     if template_path is None:
         result = render_text(default_template_text(), fields).encode("utf-8")
     else:
