@@ -26,8 +26,9 @@
 {% endfor %}
 </nav>
 {% endif %}
-{% if data.ended %}<p><a href="{{ url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
-{% if hidden %}<p class="summary-line">{{ hidden }} dismissed hidden by filters. <a href="{{ url_for('findings', work='dismissed') }}">Show all dismissed</a></p>{% endif %}
+{% set saved_scan = filters.scan_run or filters.scan_client or filters.successful %}
+{% if data.ended %}<p><a href="{{ findings_url(work='ended') if saved_scan else url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
+{% if hidden %}<p class="summary-line">{{ hidden }} dismissed hidden by filters. <a href="{{ findings_url(work='dismissed') if saved_scan else url_for('findings', work='dismissed') }}">Show {{ 'matching' if saved_scan else 'all' }} dismissed</a></p>{% endif %}
 {% if not data.findings_incomplete and (not data.inventory_error or total_findings) %}
 <details class="disclosure finding-totals">
 <summary>{{ 'Exposure across all work lists' if filters.work else 'Findings matching all active filters' if active_filter_count else 'Exposure totals' }} · {{ summary[0].value }} affected · {{ summary[1].value }} to review</summary>

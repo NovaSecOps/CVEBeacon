@@ -205,7 +205,7 @@ def scan_report_warning(scan, attempt):
     if scan.coverage_warning:
         reasons.append(scan.coverage_warning)
     if attempt and attempt["run_id"] != scan.run_id and attempt["status"] in {"running", "failed"}:
-        reasons.append("A newer scan is still running." if attempt["status"] == "running" else "A newer scan is incomplete.")
+        reasons.append("A newer scan has no recorded completion." if attempt["status"] == "running" else "A newer scan is incomplete.")
     if scan_is_old(scan.completed_at, datetime.now(UTC)):
         reasons.append("The last successful scan may be out of date.")
     return " ".join([*reasons, OWNER_CHECK]) if reasons else ""
@@ -855,7 +855,7 @@ def client_cve_filter(
         return _client_cves_from_run(db, scan.run_id, wanted, cve_id=cve_id,
                                      include_cvedb_only=include_cvedb_only, filter_status=filter_status)
 
-    return _read(path, read, ((), True))
+    return _read(path, read, ((), True), status=filter_status)
 
 
 def explorer_cve_filter(

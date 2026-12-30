@@ -141,7 +141,7 @@ Dismissed findings are included.</p>
 <p>This month is still in progress.{% if report.latest %} The last successful scan was {{ watch_stamp(report.latest.completed_at) if report.no_pair else stamps[report.latest.completed_at] }}.{% endif %}</p>
 {% endif %}
 {% if report and (report.failed or report.running) %}
-{% call callout('warning') %}The latest attempt {{ 'is still running' if report.running else 'failed' }}. Current coverage is unknown. Only successful scans are shown.{% endcall %}
+{% call callout('warning') %}The latest attempt {{ 'has no recorded completion' if report.running else 'failed' }}. Current coverage is unknown. Only successful scans are shown.{% endcall %}
 {% endif %}
 {% if report is none %}
 {% if not month_error %}

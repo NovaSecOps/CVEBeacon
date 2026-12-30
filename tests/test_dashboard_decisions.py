@@ -136,7 +136,10 @@ def test_saved_finding_keeps_the_existing_dismissal(ready):
     scopes = ({"scan_client": "Example"}, {"successful": "yes", "exact_cve": CVE}, {"import_job": 1})
     dismiss(client)
     for scope in scopes:
-        page = client.get("/findings", query_string=dict(scope, scan_run=run, work="dismissed"))
+        opened = client.get("/findings", query_string=dict(scope, scan_run=run, work="open"))
+        link = unescape(re.search(r'href="([^"]+)">Show [^<]*dismissed', opened.text)[1])
+        assert f"scan_run={run}" in link and all(f"{key}={value}" in link for key, value in scope.items())
+        page = client.get(link)
         assert page.status_code == 200 and "Dismissed by admin" in page.text
     reopen = form(detail(client), "reopen")
     assert client.post(URL, data={**reopen, "note": "Feature enabled"}).status_code == 303
@@ -2186,6 +2189,10 @@ def test_same_time_scans_do_not_end_a_newer_decision(ready, monkeypatch):
     run, _ = store.record_scan([observation(cvss_score=9.9)])
     assert "1 dismissal ended in the last scan" in client.get("/").text
     assert "1 matching finding" in client.get("/findings?work=ended").text
+    scoped = client.get("/findings", query_string=dict(scan_client="Example", scan_run=run))
+    link = unescape(re.search(r'href="([^"]+)">1 dismissal ended in the last scan', scoped.text)[1])
+    assert f"scan_run={run}" in link and "scan_client=Example" in link
+    assert "1 matching finding" in client.get(link).text
     dismiss(client)
     assert active(client)
     with users.transaction() as db:

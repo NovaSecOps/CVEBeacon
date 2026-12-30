@@ -235,8 +235,9 @@ before merging them.
 - The bundle is produced without the optional `stix2` package. The test suite
   checks required properties, ID formats, references, and timestamp forms with a
   small offline validator, not with a third-party schema implementation.
-- A state database written before run-scoped finding details existed is read
-  through a conservative fallback. The fallback matches advisory identifiers
-  without case sensitivity and only accepts current-finding rows whose
-  `last_seen` is the selected successful run. Run a scan with the current
-  version to store exact per-run details.
+- Only databases without the scan details table use the current findings
+  cache. The export checks advisory IDs without regard to case and requires
+  `last_seen` to match the successful scan. It stops if a later scan shares
+  that timestamp or the cache carries evidence from an earlier scan. A
+  saved blank client always means unassigned. Run a successful scan with the
+  current version to store exact per-run details.

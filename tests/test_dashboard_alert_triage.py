@@ -289,6 +289,7 @@ def test_unverifiable_source_is_visible_on_every_surface(tmp_path, detail):
     statement = browser.post(path, data={"csrf": csrf(browser, path), "template": "upload",
                                          "template_file": (BytesIO(b"${unassigned_assets}"), "clients.md")})
     assert statement.status_code == 409 and "scan details" in statement.text
+    assert "Check the template" not in statement.text
 
 
 def alert_action(browser):
@@ -567,6 +568,18 @@ def test_missing_owner_warns_in_client_filters_without_assigning_an_asset(scanne
     assert "Results incomplete" not in unrelated.text
 
 
+def test_alert_client_filter_reports_read_errors(scanned, monkeypatch):
+    from cvebeacon import clients
+
+    def unavailable(*args, **kwargs):
+        raise OSError("read failed")
+
+    monkeypatch.setattr(clients, "_client_cves_from_run", unavailable)
+    response = scanned[2].get("/watch/events?client=Acme")
+    assert response.status_code == 200 and "The inventory scan could not be read" in response.text
+    assert "Some reviews may come from a disabled source" not in response.text
+
+
 def test_unreadable_client_filter_does_not_claim_no_alerts(scanned):
     config, _, browser = scanned
     with StateStore(config.database_path).transaction() as db:
@@ -584,6 +597,7 @@ def test_one_damaged_detail_preserves_other_client_matches(scanned):
         page = browser.get(path + "?client=Globex")
         assert page.status_code == 200 and "Results incomplete" in page.text
         assert 'href="/watch/cve/CVE-2026-0002?client=Globex"' in page.text
+        assert page.text.index("<h1") < page.text.index("Results incomplete")
 
 
 def test_find_the_owner_before_reporting_an_unassigned_asset(tmp_path):
@@ -773,7 +787,10 @@ def test_later_attempt_without_results_uses_attempt_order(scanned, monkeypatch, 
     state.finish_scan(first, successful=True)
     now += timedelta(seconds=seconds)
     later = state.start_scan()
-    assert "A newer scan is still running" in browser.get(f"/watch/cve/{CVE}").text
+    for route in (f"/watch/cve/{CVE}", "/watch/events"):
+        text = browser.get(route).text
+        assert "A newer scan has no recorded completion" in text
+        assert "A newer scan is still running" not in text
     state.finish_scan(later, successful=False)
     assert "A newer scan is incomplete" in browser.get(f"/watch/cve/{CVE}").text
 

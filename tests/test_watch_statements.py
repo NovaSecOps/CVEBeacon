@@ -1824,6 +1824,7 @@ def test_cli_statement_warns_after_incomplete_scan(tmp_path, previous):
                      "--template", str(template), "--out", str(out)]) == 0
     text = out.read_text(encoding="utf-8")
     assert ("North" in text) is previous
+    assert text.splitlines()[1].startswith("(")
     assert text.count("A newer scan is incomplete" if previous else "No successful inventory scan") == 2
 
 

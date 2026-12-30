@@ -110,7 +110,8 @@ def _latest_run(db: sqlite3.Connection) -> sqlite3.Row | None:
 
 def _detail_rows(
     db: sqlite3.Connection, run_id: str
-) -> Iterable[sqlite3.Row]:
+) -> Iterable[sqlite3.Row] | None:
+    """Only a database without this table can use the legacy cache."""
     try:
         return db.execute(
             "SELECT asset_id,advisory_id,first_seen,last_seen,payload_json "
@@ -120,7 +121,7 @@ def _detail_rows(
         )
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
-            return ()
+            return None
         raise
 
 
@@ -243,9 +244,7 @@ def _run_history(
         clean_asset = {
             key: value for key, value in asset.items() if key != "client"
         }
-        client = clients.get((run_id, asset_id), "") or str(
-            asset.get("client") or ""
-        )
+        client = clients.get((run_id, asset_id), str(asset.get("client") or ""))
         by_advisory: dict[str, dict[str, object]] = {}
         for item in grouped.get((run_id, asset_id), ()):
             identifier = str(item["identifier"]).strip().upper()
@@ -301,12 +300,11 @@ def _run_clients(db: sqlite3.Connection, run_id: str) -> dict[str, str]:
     return {
         str(row["asset_id"]): str(row["client"])
         for row in rows
-        if str(row["client"]).strip()
     }
 
 
 def _export_finding(
-    row: sqlite3.Row, clients: Mapping[str, str]
+    row: sqlite3.Row, clients: Mapping[str, str], *, legacy: bool = False
 ) -> ExportFinding:
     try:
         payload = json.loads(row["payload_json"])
@@ -314,6 +312,11 @@ def _export_finding(
         raise StateError("state database contains an invalid finding") from exc
     if not isinstance(payload, dict):
         raise StateError("state database contains an invalid finding")
+    if legacy and (payload.get("_outage") or payload.get("_unanswered")):
+        raise StateError(
+            "STIX export cannot verify retained evidence. "
+            "Check the system clock and run a successful scan before exporting again."
+        )
     asset = payload.get("asset")
     if not isinstance(asset, dict):
         raise StateError("state database contains an invalid finding")
@@ -342,9 +345,8 @@ def _export_finding(
             if isinstance(item, dict)
         ]
     asset_id = str(row["asset_id"])
-    client = clients.get(asset_id, "")
-    if not client:
-        client = str(asset.get("client") or "")
+    # An explicitly unassigned asset must never inherit an earlier client.
+    client = clients.get(asset_id, str(asset.get("client") or ""))
     return ExportFinding(
         asset=clean_asset,
         finding=finding,
@@ -369,32 +371,34 @@ def _export_findings(
             raise
         missing = None  # Databases predating run membership have only the cache.
 
-    def read(rows):
-        for row in rows:
-            item = _export_finding(row, clients)
-            if missing:
-                missing.discard((row["asset_id"], row["advisory_id"].strip().upper(), item.applicability))
-            yield item
-
-    findings = tuple(read(_detail_rows(db, run_id)))
-    if not findings and (missing is None or missing):
+    rows = _detail_rows(db, run_id)
+    legacy = rows is None
+    if legacy:
+        if missing is not None and not missing:
+            return ()
         # A later partial save with the same timestamp can overwrite the cache.
-        ambiguous = db.execute(
+        if db.execute(
             "SELECT 1 FROM runs WHERE completed_at=? "
             "AND rowid>(SELECT rowid FROM runs WHERE run_id=?) LIMIT 1", (completed_at, run_id)
-        ).fetchone()
-        if ambiguous:
+        ).fetchone():
             raise StateError(
                 "STIX export cannot distinguish scans with the same timestamp. "
                 "Check the system clock and run a successful scan before exporting again."
             )
-        findings = tuple(read(_fallback_rows(db, run_id, completed_at)))
+        rows = _fallback_rows(db, run_id, completed_at)
+
+    findings = []
+    for row in rows:
+        item = _export_finding(row, clients, legacy=legacy)
+        if missing:
+            missing.discard((row["asset_id"], row["advisory_id"].strip().upper(), item.applicability))
+        findings.append(item)
     if missing:
         raise StateError(
             "STIX export cannot verify all findings from the last successful scan. "
-            "Check the system clock and run a successful scan before exporting again."
+            "Check scan coverage and the system clock, then run a successful scan before exporting again."
         )
-    return findings
+    return tuple(findings)
 
 
 def _history_findings(

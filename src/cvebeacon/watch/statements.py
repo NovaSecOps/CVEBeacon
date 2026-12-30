@@ -1051,7 +1051,7 @@ def write_statement(
     )
     if inventory_warning:
         for field in ("affected_clients", "unassigned_assets"):
-            fields[field] += " (" + inventory_warning + ")"
+            fields[field] = f"{fields[field]} ({inventory_warning})".lstrip()
     elif client_impacts:
         fields["affected_clients"] += " (Last successful scan. " + OWNER_CHECK + ")"
     if template_path is None:

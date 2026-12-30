@@ -40,7 +40,7 @@
 {% if attempt and attempt.run_id == scan.run_id %}
   {% if attempt.status == 'failed' %}The scan completed, but a later step failed. Check delivery status and the scan log.{% endif %}
 {% elif attempt and attempt.status in ('running', 'failed') %}
-  A newer scan is {{ 'still running' if attempt.status == 'running' else 'incomplete' }}.
+  A newer scan {{ 'has no recorded completion' if attempt.status == 'running' else 'is incomplete' }}.
 {% endif %}
 {%- endmacro %}
 

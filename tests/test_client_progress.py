@@ -1060,7 +1060,7 @@ def test_current_month_shows_last_success_and_attempt_until_january(page, monkey
     for view in views[:2]:
         text = plain(december(**view))
         assert "This month is still in progress." in text and "Nothing to compare" in text
-        assert "No scan succeeded" in text and "The latest attempt is still running." in text
+        assert "No scan succeeded" in text and "The latest attempt has no recorded completion." in text
     store.finish_scan(attempt, successful=False)
     assert "The latest attempt failed." in december()
     attempt = store.start_scan()
@@ -1072,7 +1072,7 @@ def test_current_month_shows_last_success_and_attempt_until_january(page, monkey
     lower = replace(risk(score=5.0), discovery_inconclusive=True)
     scan(store, "2024-12-29T11:30:00+00:00", lower, result("b", client="Birch"))
     attempt = store.start_scan()
-    for status in ("is still running", "failed"):
+    for status in ("has no recorded completion", "failed"):
         if status == "failed":
             store.finish_scan(attempt, successful=False)
         for view in views:

@@ -19,7 +19,9 @@ from cvebeacon.models import (
     Asset,
     Evidence,
     Finding,
+    HealthStatus,
     QueryResult,
+    SourceHealth,
     Vulnerability,
 )
 from cvebeacon.state import StateStore
@@ -1148,6 +1150,51 @@ def test_partial_detail_set_cannot_publish_an_incomplete_export(tmp_path):
     with pytest.raises(StateError, match="run a successful scan"):
         export_stix(store.path, destination)
     assert not destination.exists()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_export_rejects_retained_evidence_after_client_removed(tmp_path, monkeypatch, legacy):
+    store = StateStore(tmp_path / "state.db")
+    cve = "CVE-2026-1200"
+    health = tuple(SourceHealth(name, HealthStatus.OK, FIXED, "OK")
+                   for name in ("nvd", "cve_list", "euvd", "cisa_kev"))
+    for owner, stamp, uncertain in [("North", "12:00", False), ("", "10:00", True)]:
+        now = f"2026-10-01T{stamp}:00+00:00"
+        monkeypatch.setattr("cvebeacon.state._timestamp", lambda: now)
+        asset = Asset("a", "Example", "Widget", "1", client=owner)
+        evidence = (Evidence("cisa_kev", "known_exploitation", "Listed", details={"cveID": cve}),)
+        item = Finding(asset, Vulnerability(cve, cisa_kev=uncertain), Applicability.AFFECTED,
+                       "high", "Observation", evidence=evidence if uncertain else ())
+        run, _ = store.record_scan([QueryResult(asset, (item,), health, discovery_inconclusive=uncertain)])
+    # With the exact scan details the new observation is safely unassigned.
+    snapshot = read_latest_successful_scan(store.path)
+    assert [item.client for item in snapshot.findings] == [""]
+    with store.transaction() as db:
+        stamp, payload = db.execute("SELECT last_seen,payload_json FROM current_findings").fetchone()
+        assert stamp == now and json.loads(payload)["asset"]["client"] == "North"
+        assert json.loads(payload)["_outage"]
+        # Simulate details pruned by 0.6.0 after the clock moved back.
+        db.execute("DELETE FROM scan_finding_details WHERE run_id=?", (run,))
+    if legacy:
+        _drop_tables(store.path, "scan_finding_details")
+    output = tmp_path / "bundle.json"
+    output.write_bytes(b"previous")
+    with pytest.raises(StateError, match="run a successful scan"):
+        export_stix(store.path, output, client="North", include_clients=True)
+    assert output.read_bytes() == b"previous"
+
+
+def test_explicit_blank_scan_client_takes_priority_over_payload(tmp_path):
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Example", "Widget", "1", client="North")
+    item = _finding(asset, cve_id="CVE-2026-1200", state=Applicability.AFFECTED)
+    store.record_scan([QueryResult(asset, (item,), ())])
+    with store.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='',client_key=''")
+    snapshot = read_latest_successful_scan(store.path)
+    assert [item.client for item in snapshot.findings] == [""]
+    assert not select_findings(snapshot.findings, client="North")
+    assert all(not item.client for item in snapshot.run_history)
 
 
 def test_old_state_fallback_matches_primary_and_keeps_lowercase_advisory(tmp_path):

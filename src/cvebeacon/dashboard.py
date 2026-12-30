@@ -1331,6 +1331,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return row.get("dismissed", False) == (work == "dismissed")
 
             rows = sorted(filter(in_work_list, exposure) if work else exposure, key=_finding_sort_key)
+            # Saved scan links stay within the same client, alert or import selection.
+            if scan_run or successful:
+                dismissed = sum(bool(row.get("dismissed")) for row in exposure)
+                data["ended"] = sum(bool(row.get("ended")) for row in exposure)
             hidden = dismissed - sum(row.get("dismissed", False) for row in rows) if dismissed else 0
             total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
             start = (min(page, total_pages) - 1) * _FINDINGS_PAGE_SIZE
