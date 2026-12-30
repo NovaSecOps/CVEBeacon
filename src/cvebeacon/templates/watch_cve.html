@@ -67,7 +67,7 @@
 {% if affected_clients %}
 <ul>{% for item in affected_clients %}<li>
 {% set label = item.name ~ ' · ' ~ item.assets ~ ' matching asset' ~ ('' if item.assets == 1 else 's') %}
-{% if nav_can.view %}<a class="client-findings" href="{{ url_for('findings', scan_client=item.name, exact_cve=cve_id) }}">{{ label }}<span class="visually-hidden"> · Findings for {{ cve_id }}</span></a>{% else %}{{ label }}{% endif %}
+{% if nav_can.view %}<a class="client-findings" href="{{ url_for('findings', scan_client=item.name, exact_cve=cve_id, scan_run=inventory_scan.run_id) }}">{{ label }}<span class="visually-hidden"> · Findings for {{ cve_id }}</span></a>{% else %}{{ label }}{% endif %}
 {{ applicability_badge(item.status) }}
 </li>{% endfor %}</ul>
 {% if nav_can.view and (clients_page > 1 or more_clients) %}
@@ -80,6 +80,8 @@
 <p class="help">“Needs review” means a person still has to decide whether this CVE applies. It is not a clean result.</p>
 {% elif inventory_scan %}
 <p>No client matched in the last successful scan. Exposure is still possible.</p>
+{% elif scan_unreadable %}
+<p>The inventory scan could not be read. Client exposure is unknown.</p>
 {% else %}
 <p>No successful inventory scan is available.</p>
 {% endif %}
@@ -90,7 +92,7 @@
 {% call table_wrap('Stored scan findings for this CVE', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset</th><th role="columnheader" scope="col">Software</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">Advisory</th><th role="columnheader" scope="col">{{ term('Applicability', 'whether the flaw applies to this asset') }}</th></tr></thead>
 <tbody role="rowgroup">
-{% for item in scan_findings %}<tr role="row"><td role="cell" data-label="Asset">{{ item.asset_id }}</td><td role="cell" data-label="Software">{{ software(finding_software[item.asset_id]) if item.asset_id in finding_software else 'Not recorded' }}</td><td role="cell" data-label="Client">{{ item.client if item.client | trim else 'No client' }}</td><td role="cell" data-label="Advisory">{{ item.advisory_id }}</td><td role="cell" data-label="Applicability">{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="5">{{ 'No findings for this CVE in the last successful scan.' if inventory_scan else 'No successful inventory scan is available.' }}</td></tr>{% endfor %}
+{% for item in scan_findings %}<tr role="row"><td role="cell" data-label="Asset">{{ item.asset_id }}</td><td role="cell" data-label="Software">{{ software(finding_software[item.asset_id]) if item.asset_id in finding_software else 'Not recorded' }}</td><td role="cell" data-label="Client">{{ item.client if item.client | trim else 'No client' }}</td><td role="cell" data-label="Advisory">{{ item.advisory_id }}</td><td role="cell" data-label="Applicability">{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="5">{{ 'The inventory scan could not be read.' if scan_unreadable else 'No findings for this CVE in the last successful scan.' if inventory_scan else 'No successful inventory scan is available.' }}</td></tr>{% endfor %}
 </tbody>
 {% endcall %}
 <p class="help">“Needs review” and “Coverage unknown” are not the same as “not affected”. When a finding is missing, the scan has no stored result for that asset, so treat coverage as unknown.</p>
@@ -124,7 +126,8 @@
 {% for item in ticket_assets %}{{ item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
 {% else %}No matching assets. Exposure is still possible.
 {% endfor %}{% if ticket_assets and ticket_assets[0].total > 20 %}and {{ ticket_assets[0].total - 20 }} more
-{% endif %}{% else %}No successful inventory scan is available.
+{% endif %}{% elif scan_unreadable %}The inventory scan could not be read. Exposure is unknown.
+{% else %}No successful inventory scan is available.
 {% endif %}{% endif %}{% for row in evidence %}{{ row.source }} · {{ row.statement }}{% if row.date %} · {{ row.date }}{% endif %} · {{ row.url }}
 {% endfor %}{{ caution }}</pre>
 </details>

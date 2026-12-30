@@ -120,30 +120,43 @@ def _connect(path: str | Path) -> sqlite3.Connection | None:
 
 
 @contextmanager
-def inventory_snapshot(path: str | Path):
+def inventory_snapshot(path: str | Path, *, status=None):
     """Pin one read-only inventory view for all lookups on a page."""
     connection = _connect(path)
     if connection is None:
+        if status is not None:
+            try:
+                Path(path).stat()
+            except FileNotFoundError:
+                pass  # Watch can be used before the first inventory scan.
+            except OSError:
+                status["unreadable"] = True
+            else:
+                status["unreadable"] = True
         yield None
         return
     with closing(connection):
         try:
             connection.execute("BEGIN")
         except sqlite3.Error:
+            if status is not None:
+                status["unreadable"] = True
             yield None
             return
         yield connection
 
 
-def _read(path: str | Path | sqlite3.Connection | None, operation, default):
+def _read(path: str | Path | sqlite3.Connection | None, operation, default, *, status=None):
     try:
         if path is None:
             return default
         if isinstance(path, sqlite3.Connection):
             return operation(path)
-        with inventory_snapshot(path) as db:
+        with inventory_snapshot(path, status=status) as db:
             return operation(db) if db is not None else default
     except (sqlite3.Error, OSError, TypeError, ValueError, KeyError):
+        if status is not None:
+            status["unreadable"] = True
         return default
 
 
@@ -166,9 +179,9 @@ def _display_name(names: Iterable[str]) -> str:
     return min(values, key=lambda item: (item.casefold(), item)) if values else ""
 
 
-def latest_successful_scan(path: str | Path) -> ScanInfo | None:
+def latest_successful_scan(path: str | Path | sqlite3.Connection | None, *, status=None) -> ScanInfo | None:
     """Return the newest completed inventory run, if the state database exists."""
-    return _read(path, _latest_successful_scan, None)
+    return _read(path, _latest_successful_scan, None, status=status)
 
 
 def latest_recorded_scan(path: str | Path, client: str | None = None) -> dict | None:
@@ -433,7 +446,7 @@ def affected_clients_and_unassigned(
             _unassigned_from_run(db, scan.run_id, requested, source=source),
         )
 
-    return _read(path, read, ({}, {}))
+    return _read(path, read, ({}, {}), status=filter_status)
 
 
 def _client_cves_from_run(
@@ -954,7 +967,7 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
             + "ORDER BY sf.asset_id LIMIT 20", (*source.parameters, scan.run_id, identifier, *keys),
         ).fetchall()
         return scan, attempt, impacts, tuple(map(dict, rows)), tuple(map(dict, matching))
-    return _read(path, read, (None, None, (), (), ()))
+    return _read(path, read, (None, None, (), (), ()), status=filter_status)
 
 
 def cve_findings(path: str | Path, identifier: str, *, limit: int = 100):

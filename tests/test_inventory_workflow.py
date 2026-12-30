@@ -133,6 +133,18 @@ def test_identical_inventory_revisions_keep_each_save_separate(import_scans, nam
     assert "asset-1" in page and "asset-0" not in page
 
 
+def test_superseded_job_client_link_never_opens_a_different_scan(import_scans):
+    config, browser, _, store = import_scans
+    saved = general_submit(browser, general_upload(browser, rows("").encode(), new_client=NAME))
+    form = scan_form(browser, saved.location)
+    path = start_scan(browser, form)
+    finish_scan(config, store, path)
+    link = result_link(browser.get(path).text, "Results for " + NAME)
+    finish_scan(config, store, start_scan(browser, form))
+    response = browser.get(link)
+    assert response.status_code == 410 and "A newer scan" in response.text
+
+
 def test_import_links_follow_continuing_sessions_only(import_scans):
     from cvebeacon.dashboard import create_app
 
@@ -302,7 +314,7 @@ def test_client_scan_address_works_after_import_and_from_client_page(import_scan
     page = reader.get(path).text
     assert "Client progress" not in page and 'href="/findings?current=yes"' in page
     link = result_link(page, "Results for " + NAME)
-    assert parse_qs(urlsplit(link).query) == {"scan_client": [NAME]}
+    assert parse_qs(urlsplit(link).query) == {"scan_client": [NAME], "scan_run": [store.get(1).scan_run_id]}
     findings = reader.get(link).text
     assert "asset-0" in findings and "asset-1" in findings and "oak" not in findings
     assert "oak" in reader.get("/findings?current=yes").text

@@ -432,7 +432,8 @@ allow `CVEBeacon/0.7.0`, `CVEBeacon-web-detect/0.7.0` and
   and Automation can still list clients matched by the previous scan.
 - Finish any import review before restarting the dashboard. Saved inventory
   remains available, but session links to **Findings for imported rows** expire
-  on restart. The scan covers all clients.
+  on restart. The scan covers all clients. Jobs created before 0.7.0 lack the
+  scan link used to verify their results. Open **Findings** to see saved observations.
 - During an upgrade from 0.6.0, use the service log until the new executable is
   active. From 0.7.0, [`update status`](#follow-an-update-while-the-dashboard-is-offline)
   shows the last recorded step of a native update.

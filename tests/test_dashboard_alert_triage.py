@@ -258,12 +258,69 @@ def test_unverifiable_source_is_visible_on_every_surface(tmp_path, detail):
         assert page.status_code == 200 and "Results incomplete" in page.text and CVE in page.text
     assert "Visible" in plain(context(browser))
     assert "Verify the source of the review" in plain(context(browser))
+    selected = plain(block(browser, f"/watch/cve/{CVE}?client=South", "next"))
+    assert "Confirm 1 asset" in selected and "Verify the source" not in selected
     for path in ("/watch/events?client=South", "/watch/cves?client=South"):
         assert "Results incomplete" not in browser.get(path).text
     path = f"/watch/cve/{CVE}/statement"
     statement = browser.post(path, data={"csrf": csrf(browser, path), "template": "upload",
                                          "template_file": (BytesIO(b"${unassigned_assets}"), "clients.md")})
     assert statement.status_code == 409 and "scan details" in statement.text
+
+
+def alert_action(browser):
+    markup = context(browser)
+    assert "Fix or mitigate 1 affected asset" in plain(markup)
+    return unescape(re.search(r'<a href="(/findings[^"]+)">Open findings', markup)[1])
+
+
+def test_replaced_scan_link_explains_why_the_results_changed(scanned):
+    config, _, browser = scanned
+    link = alert_action(browser)
+    scan(config, Asset("n", "Other", "Replacement", "1"))
+    page = browser.get(link)
+    assert page.status_code == 410 and "A newer scan" in page.text
+    assert "Replacement" not in page.text and "Imported results" not in page.text
+
+
+def test_partial_evidence_does_not_replace_the_successful_observation(scanned):
+    config, _, browser = scanned
+    asset = Asset("a", "Acme", "Original", "1", client="North")
+    state = StateStore(config.database_path)
+    for partial, reason, score in [(False, "Saved observation", 6.1), (True, "Partial evidence", 9.8)]:
+        item = Finding(asset, Vulnerability(CVE, cvss_score=score), Applicability.AFFECTED, "high", reason)
+        state.record_scan([QueryResult(asset, (item,), ())], inventory_incomplete=partial)
+    page = browser.get(alert_action(browser))
+    assert page.status_code == 200 and "Saved observation" in page.text and "Partial evidence" not in page.text
+    assert "Check latest finding" in page.text
+
+
+def test_alert_opens_advisory_matched_through_a_saved_alias(scanned):
+    config, _, browser = scanned
+    asset = Asset("a", "Acme", "Original", "1", client="North")
+    for aliases in [(CVE,), ()]:
+        vuln = Vulnerability(advisory_id="GHSA-aaaa-bbbb-cccc", aliases=aliases)
+        item = Finding(asset, vuln, Applicability.AFFECTED, "high", "Advisory")
+        StateStore(config.database_path).record_scan([QueryResult(asset, (item,), ())])
+    page = browser.get(alert_action(browser))
+    assert page.status_code == 200 and "GHSA-aaaa-bbbb-cccc" in page.text
+    assert "previously recorded alias" in page.text
+
+
+def test_unreadable_inventory_refuses_statement_and_warns_on_cve(tmp_path, monkeypatch):
+    from cvebeacon import clients
+
+    config, _, _, _, browser = seeded(tmp_path)
+    login(browser, "ops")
+    scan(config, Asset("a", "Acme", "Original", "1", client="North"))
+    path = f"/watch/cve/{CVE}/statement"
+    token = csrf(browser, path)
+    monkeypatch.setattr(clients, "_connect", lambda path: None)
+    response = browser.post(path, data={"csrf": token, "template": "builtin"})
+    assert response.status_code == 409 and "scan details" in response.text
+    assert "Content-Disposition" not in response.headers
+    page = browser.get(f"/watch/cve/{CVE}")
+    assert "could not be read" in page.text and "No successful inventory scan" not in page.text
 
 
 def test_alert_findings_keep_the_successful_scan_after_a_partial_update(scanned):
@@ -303,6 +360,8 @@ def test_findings_name_the_source_of_known_exploitation(tmp_path, enabled):
     cell = browser.get("/findings").text.split('data-label="KEV lists">')[1].split("</td>")[0]
     assert ("Known exploitation" in cell) is enabled
     assert ("Shodan CVEDB: Yes" in cell) is enabled
+    detail = browser.get("/findings").text.split('class="row-details"')[1].split("</details>")[0]
+    assert ("Shodan CVEDB: Yes" in detail) is enabled
 
 
 def test_unreadable_client_filter_does_not_claim_no_alerts(scanned):
@@ -331,6 +390,24 @@ def test_find_the_owner_before_reporting_an_unassigned_asset(tmp_path):
     todo = plain(block(client, f"/watch/cve/{CVE}", "next"))
     assert "Identify who owns the affected asset" in todo
     assert "Tell the affected clients" not in todo
+
+
+def test_owner_action_reaches_the_unassigned_asset_beyond_the_sample(scanned):
+    config, _, browser = scanned
+    assets = [Asset(f"a{i:03}", "Acme", "Managed", "1", client="North") for i in range(150)]
+    scan(config, *assets, Asset("z", "Acme", "Unassigned product", "1"))
+    todo = block(browser, f"/watch/cve/{CVE}", "next")
+    assert "151 affected assets" in todo
+    link = unescape(re.search(r'href="([^"]+)">Review scanned assets', todo)[1])
+    page = browser.get(link)
+    assert page.status_code == 200 and "Unassigned product" in page.text and "Managed" not in page.text
+
+
+def test_scoped_report_guidance_checks_all_clients_first(tmp_path):
+    _, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    todo = block(browser, "/watch/cve/CVE-2026-0002?client=Globex", "next")
+    assert "Review all matching clients" in todo and "#clients" in todo and "#report" not in todo
 
 
 def test_large_matches_are_bounded_and_say_so(tmp_path, monkeypatch):

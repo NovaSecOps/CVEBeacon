@@ -15,7 +15,7 @@
 </p><p class="form-actions">
 {% if scan.imported %}<a href="{{ url_for('findings', import_job=job.id) }}">Findings for imported rows</a>{% endif %}
 {% if scan.client and not scan.later %}
-<a class="break" href="{{ url_for('findings', scan_client=scan.client) }}">Results for {{ scan.client }}</a>
+<a class="break" href="{{ url_for('findings', scan_client=scan.client, scan_run=scan.run_id) }}">Results for {{ scan.client }}</a>
 {% if scan.progress %}<a href="{{ url_for('watch.client_progress', client=scan.client, date=scan.completed_at[:10]) }}">Client progress</a>{% endif %}
 {% endif %}
 <a href="{{ url_for('findings', current='yes') }}">View latest findings</a></p>{% endcall %}{% endif %}

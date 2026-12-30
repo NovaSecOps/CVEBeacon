@@ -1333,7 +1333,7 @@ class StateStore:
                 ]
             return snapshot
 
-    def client_scan_findings(self, db, data, client):
+    def client_scan_findings(self, db, data, client, *, identifier="", pinned=False):
         """Select the successful scan's observations, even after a later partial write."""
         def identity(item):
             return binding(Asset(**item["asset"]), item["vulnerability"])
@@ -1343,9 +1343,12 @@ class StateStore:
             return []
         scope = " AND client_key=?" if client else ""
         args = (scan["run_id"], client.casefold()) if client else (scan["run_id"],)
+        # The run records known aliases even if the latest source omits one.
+        exact = " AND identifier=?" if identifier else ""
+        membership = (*args, identifier.upper()) if identifier else args
         keys = {(r[0], r[1]): r[2] for r in db.execute(f"""
             SELECT DISTINCT asset_id, advisory_id, applicability FROM scan_asset_clients
-            JOIN scan_findings USING (run_id, asset_id) WHERE run_id=?{scope}""", args)}
+            JOIN scan_findings USING (run_id, asset_id) WHERE run_id=?{scope}{exact}""", membership)}
         results, later = [], {}
         for row in data["findings"]:
             asset, advisory = row["key"]
@@ -1376,7 +1379,7 @@ class StateStore:
                 if not data["cvedb_on"] and is_cvedb_only(finding):
                     continue
                 current = later.get(key)
-                if current and identity(current["finding"]) == identity(finding):
+                if not pinned and current and identity(current["finding"]) == identity(finding):
                     # The same assessment. Show its latest date, evidence and decision.
                     item = current
                 else:

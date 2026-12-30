@@ -148,7 +148,7 @@ path = "inventory.csv"</pre>
 </tr></thead>
 <tbody role="rowgroup">
 {% for row in rows %}{% set f = row.finding %}{% set score = f.vulnerability.cvss_score %}<tr class="finding-row" role="row">
-<td role="cell" headers="{{ table_id }}-advisory" data-label="Advisory">{% if show_row_identity %}<p class="finding-row-identity"><span class="muted">Observed as</span> {% if row.current_inventory %}<a href="{{ url_for('asset', asset_id=f.asset.asset_id) }}">{{ asset_name(f.asset) }}</a>{% else %}<span class="break">{{ asset_name(f.asset) }}</span>{% endif %} · {{ asset_identity(f.asset) }}<span class="asset-ref">ID · {{ f.asset.asset_id }}</span>{% if not row.current_inventory %}<br>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.{% endif %}</p>{% endif %}{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}{% if row.scanned_for %}<br>Scanned for {{ row.scanned_for }}{% endif %}</td>
+<td role="cell" headers="{{ table_id }}-advisory" data-label="Advisory">{% if show_row_identity %}<p class="finding-row-identity"><span class="muted">Observed as</span> {% if row.current_inventory %}<a href="{{ url_for('asset', asset_id=f.asset.asset_id) }}">{{ asset_name(f.asset) }}</a>{% else %}<span class="break">{{ asset_name(f.asset) }}</span>{% endif %} · {{ asset_identity(f.asset) }}<span class="asset-ref">ID · {{ f.asset.asset_id }}</span>{% if not row.current_inventory %}<br>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.{% endif %}</p>{% endif %}{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}{% if row.saved_alias %}<br>Matched {{ row.saved_alias }} through a previously recorded alias.{% endif %}{% if row.scanned_for %}<br>Scanned for {{ row.scanned_for }}{% endif %}</td>
 {% set uncertain = row.observation != 'latest' or row.stale or not row.current_inventory %}
 <td role="cell" headers="{{ table_id }}-applies" data-label="Does it apply?">{{ finding_status(f, uncertain) }}
 {% if row.superseded %}<p><a href="{{ url_for('findings', exact_asset=row.key[0], exact_advisory=row.key[1]) }}">Check latest finding</a></p>{% else %}
@@ -164,7 +164,7 @@ path = "inventory.csv"</pre>
 {% if row.coverage_reason %}<p class="break">{{ row.coverage_reason }}</p>{% endif %}</td>
 </tr>
 <tr class="finding-detail-row" role="row"><td role="cell" colspan="5" headers="{{ table_id }}-advisory {{ table_id }}-applies {{ table_id }}-severity {{ table_id }}-exploited {{ table_id }}-observed">{% if not focused and f.reason %}<p class="finding-reason"><strong>Why</strong> {{ f.reason|truncate(220, true, '…') }}</p>{% endif %}
-{{ client_call(row, row.call) }}<details class="row-details"><summary aria-label="Evidence and assessment for {{ f.asset.asset_id }} · {{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}">Evidence and assessment</summary>{{ finding_detail(f, vulncheck_on, uncertain=uncertain) }}</details></td></tr>
+{{ client_call(row, row.call) }}<details class="row-details"><summary aria-label="Evidence and assessment for {{ f.asset.asset_id }} · {{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}">Evidence and assessment</summary>{{ finding_detail(f, vulncheck_on, 'shodan_cvedb_kev' in f.vulnerability, uncertain=uncertain) }}</details></td></tr>
 {% else %}<tr role="row"><td role="cell" colspan="5">No matching observations. This is not proof of complete vulnerability coverage.</td></tr>{% endfor %}
 </tbody>
 {% endcall %}

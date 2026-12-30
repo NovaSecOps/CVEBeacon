@@ -507,29 +507,33 @@ def _count(total, noun):
     return f"{total} {noun}{'' if total == 1 else 's'}"
 
 
-def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned=False):
+def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned=False, unreadable=False):
     """List the work one CVE still needs, most urgent first.
 
     A missing scan, an unreadable scan and a scan without a match stay separate.
     None of them proves that a system is unaffected.
     """
     steps = []
-    # Findings can select one client. Say so when a link has to show them all.
+    # For a combined selection, say when a link has to show all clients.
     client = clients[0] if len(clients) == 1 and not unassigned else None
-    findings_label = "Open findings for all clients" if (clients or unassigned) and not client else "Open findings"
+    findings_label = "Open findings for all clients" if clients and not client else "Open findings"
+    scope = "unassigned" if unassigned and not clients else "yes"
 
     def add(state, title, detail, url=None, label="Open"):
         steps.append({"state": state, "title": title, "detail": detail, "url": url, "action_label": label})
 
     def findings(**extra):
         return url_for("findings", exact_cve=identifier, scan_client=client,
-                       successful=None if client else "yes", **extra)
+                       successful=None if client else scope, scan_run=scan.run_id, **extra)
 
     if status == "rejected":
         add("attention", "Check why this CVE was rejected",
             "Its earlier alerts and reports may need a correction.",
             url_for("watch.cve", cve_id=identifier, client=clients, unassigned="yes" if unassigned else None,
                     _anchor="evidence"), "Open evidence")
+    elif unreadable:
+        add("attention", "Check the stored findings",
+            "The inventory scan could not be read. Exposure is still possible.")
     elif scan is None:
         add("todo", "Check whether you use this software",
             "No successful inventory scan is available, so exposure is unknown.",
@@ -557,12 +561,18 @@ def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned
         if match["affected"] and match["owner_missing"]:
             add("attention", "Identify who owns the affected asset" + ("s" if match["owner_missing"] > 1 else ""),
                 f"Without a client in the last successful scan: {match['owner_missing']}.",
-                "#findings", "Review scanned assets")
+                url_for("findings", exact_cve=identifier, successful="unassigned", scan_run=scan.run_id,
+                        applicability="affected"), "Review scanned assets")
         if match["affected"] and match["affected"] > match["owner_missing"] and mark is None:
-            add("todo", "Tell the affected clients, then record the report",
-                "The mark covers this CVE for all clients.",
-                "#report" if _can_report() else None,
-                "Open report")
+            if clients or unassigned:
+                add("todo", "Review all matching clients before reporting",
+                    "The mark covers this CVE for all clients.",
+                    url_for("watch.cve", cve_id=identifier, _anchor="clients"), "Review all clients")
+            else:
+                add("todo", "Tell the affected clients, then record the report",
+                    "The mark covers this CVE for all clients.",
+                    "#report" if _can_report() else None,
+                    "Open report")
     if mark is not None:
         add("done", "Reported to clients",
             f"Recorded by {identity_label(mark.by, mark.username)} at {_stamp(mark.at)} for all clients.")
@@ -608,15 +618,17 @@ def _cve_context(
     clients_page = _page_number("clients_page")
     client_offset = (clients_page - 1) * MAX_IMPACT_CLIENTS
     filter_status = {}
-    with inventory_snapshot(config.database_path) as inventory:
+    with inventory_snapshot(config.database_path, status=filter_status) as inventory:
         scan, attempt, impacts, findings, ticket_assets = cve_scan(
             inventory, identifier, clients=clients, unassigned=bool(unassigned),
             client_offset=client_offset, include_cvedb_only=config.cvedb_active(), filter_status=filter_status)
         if client_offset and not impacts:
             abort(404)
+        # The table lists every client. Keep its warnings separate from the selected actions.
+        selected_status = {} if clients or unassigned else filter_status
         matches = _scan_matches(inventory, scan.run_id, (identifier,),
                                 include_cvedb_only=config.cvedb_active(), clients=clients,
-                                unassigned=bool(unassigned), filter_status=filter_status) if scan else None
+                                unassigned=bool(unassigned), filter_status=selected_status) if scan else None
         software = _scan_assets(inventory, scan.run_id, {row["asset_id"] for row in findings}) if findings else {}
     match = matches[identifier] if matches else None
     banner_key = _text(request.args, "mark")
@@ -638,7 +650,9 @@ def _cve_context(
         finding_software=software,
         client_filter_warning=filter_status.get("incomplete"),
         match=match,
-        steps=_next_steps(identifier, view.status, scan, match, mark, clients=clients, unassigned=bool(unassigned)),
+        scan_unreadable=filter_status.get("unreadable"),
+        steps=_next_steps(identifier, view.status, scan, match, mark, clients=clients,
+                          unassigned=bool(unassigned), unreadable=filter_status.get("unreadable")),
         provider_records=providers,
         evidence=evidence,
         euvd_since=evidence_date(euvd_datetime(view.euvd_exploited_since)),
@@ -771,11 +785,12 @@ def _alert_delivery(groups):
 @requires("view")
 def events():
     config, store = _state()
-    with inventory_snapshot(config.database_path) as inventory:
-        return _events(config, store, inventory)
+    filter_status = {}
+    with inventory_snapshot(config.database_path, status=filter_status) as inventory:
+        return _events(config, store, inventory, filter_status)
 
 
-def _events(config, store, inventory):
+def _events(config, store, inventory, filter_status):
     filters = {
         key: _text(request.args, key)
         for key in (
@@ -828,7 +843,6 @@ def _events(config, store, inventory):
             return invalid("Enter a CVE ID such as CVE-2026-1234.", "cve")
     client_cves_filter: tuple[str, ...] | None = None
     results_incomplete = False
-    filter_status = {}
     if filters["client"]:
         chosen = client_name(inventory, filters["client"])
         if chosen is None:
@@ -881,7 +895,7 @@ def _events(config, store, inventory):
         cves = {row.cve_id for row in rows}
         marks = store.reported_marks(cves, db=db)
         records = _record_facts(db, cves, config.watch.sources) if cves else {}
-    scan = latest_successful_scan(inventory)
+    scan = latest_successful_scan(inventory, status=filter_status)
     selected = (filters["client"],) if filters["client"] else ()
     matches = _scan_matches(inventory, scan.run_id, cves, clients=selected,
                             include_cvedb_only=config.cvedb_active(), owners=not selected,
@@ -900,10 +914,11 @@ def _events(config, store, inventory):
         marks=marks,
         records=records,
         inventory_scan=scan,
+        scan_unreadable=filter_status.get("unreadable"),
         matches=matches or {},
         next_steps={key: _next_steps(key, records.get(key, {}).get("status"), scan,
                                      matches[key] if matches else None, marks.get(key),
-                                     clients=selected)[0] for key in cves},
+                                     clients=selected, unreadable=filter_status.get("unreadable"))[0] for key in cves},
         **options,
         client_names=available_clients,
         results_incomplete=results_incomplete,
@@ -1376,7 +1391,7 @@ def statement(cve_id):
         clients, unassigned = affected_clients_and_unassigned(
             config.database_path, (identifier,), include_cvedb_only=config.cvedb_active(), filter_status=filter_status
         )
-        if filter_status.get("incomplete"):
+        if filter_status.get("incomplete") or filter_status.get("unreadable"):
             return _statement_page(identifier, status=409, error=(
                 "Some scan details could not be verified. Run a complete scan before generating this statement."
             ))

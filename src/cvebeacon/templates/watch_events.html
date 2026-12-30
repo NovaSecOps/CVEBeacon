@@ -54,7 +54,7 @@
 
 {% if rows %}
 <p class="help">Newest alerts are shown first.{% if filters.state or filters.channel %} Each alert shows only matching deliveries. Several deliveries can share one alert.{% endif %}</p>
-<p class="help">{% if inventory_scan %}Matching software and clients come from the last successful scan · {{ stamp(inventory_scan.completed_at) }}.{% else %}No successful inventory scan is available, so alerts cannot show matching software or clients.{% endif %}</p>
+<p class="help">{% if inventory_scan %}Matching software and clients come from the last successful scan · {{ stamp(inventory_scan.completed_at) }}.{% elif scan_unreadable %}The inventory scan could not be read. Exposure is unknown.{% else %}No successful inventory scan is available, so alerts cannot show matching software or clients.{% endif %}</p>
 {% call table_wrap('Matching alerts', 'table-dense review-table alert-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row">
 {% for label in ['CVE', 'Rule', 'Delivery', 'Reported for all clients', 'Time', 'CVSS scores', 'Type of alert', 'From the first check', 'Published', 'First stored in Watch'] %}

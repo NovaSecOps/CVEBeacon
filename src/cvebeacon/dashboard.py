@@ -1117,9 +1117,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             abort(400)
         if filters["observation"] and filters["observation"] not in _OBSERVATIONS:
             abort(400)
-        if filters["successful"] not in {"", "yes"} or (filters["successful"] and filters["scan_client"]):
+        if filters["successful"] not in {"", "yes", "unassigned"} or (filters["successful"] and filters["scan_client"]):
             abort(400)
         successful = filters["successful"] or filters["scan_client"]
+        scan_run = _text(request.args, "scan_run", limit=64)
+        if scan_run and not successful:
+            abort(400)
+        filters["scan_run"] = scan_run
         if successful and filters["current"]:
             abort(400)
         import_job = filters["import_job"]
@@ -1182,7 +1186,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return False
             if vuln and filters["exact_advisory"] and filters["exact_advisory"] != (vuln.get("advisory_id") or vuln.get("cve_id")):
                 return False
-            if vuln and filters["exact_cve"] and filters["exact_cve"].upper() not in {value.upper() for value in finding_ids(vuln)}:
+            if vuln and not successful and filters["exact_cve"] and filters["exact_cve"].upper() not in {
+                    value.upper() for value in finding_ids(vuln)}:
                 return False
             if not (wanted or query):
                 return True
@@ -1203,6 +1208,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         def matches(row):
             finding = row["finding"]
             vuln = finding["vulnerability"]
+            if filters["successful"] == "unassigned" and row["display_client"].strip():
+                return False
             if filters["current"] and not row["current_inventory"]:
                 return False
             if filters["applicability"] and finding["applicability"] != filters["applicability"]:
@@ -1246,6 +1253,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 filters["work"] = ""
             dismissed = decisions.assess(config, data, prior, now, data["inventory"], db)
             source = data["findings"]
+            if scan_run and (not data["successful"] or data["successful"]["run_id"] != scan_run):
+                abort(410)
             if filters["scan_client"]:
                 from .clients import scan_client_name
 
@@ -1253,7 +1262,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     name = scan_client_name(db, data["successful"]["run_id"], filters["scan_client"])
                     filters["scan_client"] = name or filters["scan_client"]
             if successful:
-                source = store.client_scan_findings(db, data, filters["scan_client"])
+                source = store.client_scan_findings(db, data, filters["scan_client"],
+                                                    identifier=filters["exact_cve"], pinned=bool(scan_run))
             imported = None
             if import_job:
                 from .dashboard_imports import fingerprint
@@ -1295,6 +1305,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     continue
                 payload["applicability"] = row["finding"]["applicability"]
                 payload["reason"] = row["finding"]["reason"]
+                if successful and filters["exact_cve"] and filters["exact_cve"].upper() not in {
+                        value.upper() for value in finding_ids(payload["vulnerability"])}:
+                    row["saved_alias"] = filters["exact_cve"]
                 row["stored"] = payload
                 row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
                 page_rows.append(row)
@@ -1314,6 +1327,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             scope = filters["applicability"]
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             (imported is None or row["asset"]["asset_id"] in imported) and
+            (filters["successful"] != "unassigned" or not row["asset"]["client"].strip()) and
             (not filters["scan_client"] or row["asset"]["client"].casefold() == filters["scan_client"].casefold()) and
             (review_key is None or version_product(row["asset"]) == review_key) and
             scope in {"", "all", row["coverage"]} and
@@ -1328,6 +1342,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     values[key] = value
                 else:
                     values.pop(key, None)
+            if not (values.get("scan_client") or values.get("successful")):
+                values.pop("scan_run", None)
             return url_for("findings", **values)
 
         back = findings_url(page=page if "page" in request.args else None)
@@ -1404,7 +1420,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 changes["current"] = ""
             label = "Current inventory only" if key == "current" else f"{filter_labels[key]}: {shown}"
             if key == "successful":
-                label = "Last successful scan · All clients"
+                label = "Last successful scan · " + ("No client" if value == "unassigned" else "All clients")
             if key == "current" and not filters["observation"]:
                 label += " · includes retained findings"
             if web_asset and key == "current":

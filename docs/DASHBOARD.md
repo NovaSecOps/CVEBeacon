@@ -1321,6 +1321,9 @@ change scan or delivery state.
   Each row explains what triggered the alert and what to check next.
   Inventory counts refer to the latest successful scan for the selected clients.
   **Open findings** uses that scan even if a newer incomplete scan changed a result.
+  When a newer successful scan replaces it, reopen the alert for current results.
+  Findings identifies matches based on a previously recorded advisory alias.
+  **Review scanned assets** lists affected assets without a client across all pages.
   If saved details cannot confirm which source reported a review, **Results incomplete**
   warns that a disabled source may be included. Run a complete scan before generating
   a statement for that CVE.
@@ -1643,6 +1646,7 @@ inventory. The job address includes the client name. Anyone with `view`
 can open that address. **Results for** opens the client’s findings when
 this job produced the latest scan and that scan completed successfully
 with the client included. The link still works if alert delivery failed.
+After another successful scan, reopen the job to find the latest results.
 **Client progress** compares the latest two successful scans when both
 exist. **View latest findings** opens results for the whole inventory.
 
