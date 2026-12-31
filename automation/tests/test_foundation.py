@@ -97,7 +97,12 @@ def test_permitted_partial_input_is_visible_on_operational_run(tmp_path):
     assert summary["partial_sources"] == ["host-a"] and summary["unavailable_sources"] == []
 
 
-def test_declared_nested_omissions_are_not_missing_private_inputs(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_declared_nested_omissions_are_not_missing_private_inputs(tmp_path, monkeypatch, legacy):
+    from cvebeacon_automation import pipeline
+
+    if legacy:
+        monkeypatch.setattr(pipeline, "_TRACK_MISSING_INPUTS", False)
     config, source = setup(tmp_path)
     config = replace(config, sources=(replace(config.sources[0], allow_partial=True),))
     write_snapshot(source, [dict(asset_id="a", purl="pkg:pypi/example@1.0")], source_id="host-a",
@@ -277,7 +282,8 @@ def test_last_private_copy_missing_during_merge_records_source_failure(tmp_path,
     assert not config.inventory_path.exists()
 
 
-def test_expired_optional_source_cannot_conflict_with_fresh_inventory(tmp_path, monkeypatch):
+@pytest.mark.parametrize("when", ["before_merge", "during_merge", "surviving_conflict"])
+def test_expired_optional_source_cannot_conflict_with_fresh_inventory(tmp_path, monkeypatch, when):
     from cvebeacon_automation import pipeline
     from cvebeacon_extensions import contract
 
@@ -292,11 +298,26 @@ def test_expired_optional_source_cannot_conflict_with_fresh_inventory(tmp_path, 
 
     def advance(path, **options):
         result = read_snapshot(path, **options)
-        if path.name == "source-1.json":
+        if when == "before_merge" and path.name == "source-1.json":
             clock[0] += timedelta(seconds=2)
         return result
 
+    original = pipeline.merge_snapshots
+
+    def merge(*args, **kwargs):
+        if when != "before_merge":
+            clock[0] = start + timedelta(seconds=2)
+        return original(*args, **kwargs)
+
     monkeypatch.setattr(pipeline, "read_snapshot", advance)
+    monkeypatch.setattr(pipeline, "merge_snapshots", merge)
+    if when == "surviving_conflict":
+        third = tmp_path / "third.json"
+        write_snapshot(third, [dict(asset_id="a", purl="pkg:pypi/other@2")], source_id="third", collector="synthetic")
+        config = replace(config, sources=(*config.sources, Source("third", snapshot=third)))
+        assert run_pipeline(config, scanner=lambda _: pytest.fail("unexpected scan")) == 2
+        assert not config.inventory_path.exists()
+        return
     assert run_pipeline(config, scanner=lambda _: 0) == 5
     assert status(config.state_dir)["sources"]["host-a"]["failure_category"] == "source_stale_or_future"
     merged = read_snapshot(config.inventory_path, allow_partial=True)

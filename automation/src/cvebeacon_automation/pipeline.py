@@ -104,29 +104,51 @@ def _drop_unavailable(inputs, state, *, missing=()):
     return bool(failed)
 
 
+def _legacy_missing(inputs, candidate, manifest, max_age):
+    """Extensions 0.7.0 combines missing files and upstream omissions in one list."""
+    omissions = set(manifest["omissions"])
+    if "missing-input" not in omissions:
+        return set()
+    # Check what actually made it into the merge before rejecting a permitted
+    # partial snapshot with the same omission labels as a local source.
+    merged = read_snapshot(candidate, allow_partial=True, max_age_seconds=max_age)
+    rows = {row["asset_id"]: row for row in merged.records}
+    missing = set()
+    for path, source in inputs.items():
+        if source.id not in omissions:
+            continue
+        try:
+            snapshot = read_snapshot(path, allow_partial=source.allow_partial, max_age_seconds=max_age)
+        except FileNotFoundError:
+            missing.add(path)
+            continue
+        if (snapshot.manifest["source_id"] != source.id
+                or any(rows.get(row["asset_id"]) != row for row in snapshot.records)):
+            missing.add(path)
+    return missing
+
+
 def _publish_current(config, core, state, inputs, candidate):
     """Exclude expired sources before checking conflicts and again before publishing."""
     while True:
         _drop_unavailable(inputs, state)
+        max_age = max(source.max_age_seconds for source in inputs.values())
         missing = set()
         try:
             manifest = merge_snapshots(
                 list(inputs), candidate, source_id="automation-merged",
                 expected_sources=[source.id for source in config.sources],
-                max_age_seconds=max(source.max_age_seconds for source in inputs.values()),
-                allow_partial=True, **({"missing_inputs": missing} if _TRACK_MISSING_INPUTS else {}),
+                max_age_seconds=max_age, allow_partial=True,
+                **({"missing_inputs": missing} if _TRACK_MISSING_INPUTS else {}),
             )
-        except _INPUT_ERRORS as exc:
-            # Even an empty merge can identify a missing source. Retry only
-            # after an expiry, never after a conflict or validation failure.
-            removed = _drop_unavailable(inputs, state, missing=missing)
-            if not removed or not isinstance(exc, ExtensionError) or str(exc) != _STALE_INPUT:
+            if not _TRACK_MISSING_INPUTS:
+                missing = _legacy_missing(inputs, candidate, manifest, max_age)
+        except _INPUT_ERRORS:
+            # An optional source can expire while merging and cause a conflict.
+            # Retry only on a strictly smaller set. All survivors must validate again.
+            if not _drop_unavailable(inputs, state, missing=missing):
                 raise
             continue
-        if not _TRACK_MISSING_INPUTS and "missing-input" in manifest["omissions"]:
-            # Extensions 0.7.0 reports only omission names. Treat an ambiguous
-            # expected source as unavailable rather than publish an unverified subset.
-            missing.update(path for path, source in inputs.items() if source.id in manifest["omissions"])
         load_inventory(replace(core.inventory, path=candidate, web_snapshots=False))
         pair = read_bytes(candidate), read_bytes(manifest_path(candidate), 65536)
         if not _drop_unavailable(inputs, state, missing=missing):
