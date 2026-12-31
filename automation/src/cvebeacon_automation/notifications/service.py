@@ -11,7 +11,7 @@ import uuid
 from ..common import AutomationError, digest, lock
 from ..http import HTTPS
 from cvebeacon.alert_groups import VersionSummary, version_group
-from cvebeacon.clients import affected_clients_on_connection
+from cvebeacon.clients import affected_clients_and_unassigned
 from cvebeacon.optional_sources import cvedb_active, is_cvedb_only, vulncheck_active
 from .adapters import Outcome, bind, split_message, validate_channels
 from .ledger import (
@@ -162,8 +162,14 @@ def _prepare_events(reader, connection, target, cursor, clock, core_config):
                     cve = summary.add(vuln.get("advisory_id") or row["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
                     members.append((key, cve, summary.priorities[cve]))
                 else:
-                    clients = affected_clients_on_connection(reader, (row["cve_id"],))
+                    context = {}
+                    clients, _ = affected_clients_and_unassigned(
+                        reader, (row["cve_id"],), include_cvedb_only=cvedb, filter_status=context)
                     text = event_text(row, payload, clients.get(str(row["cve_id"]).strip().upper()))
+                    if context.get("report_warning"):
+                        text += "\n" + context["report_warning"]
+                    if context.get("incomplete") or context.get("unreadable"):
+                        text += "\nClient impact could not be verified. Check the inventory before reporting."
                     if not cvedb and is_cvedb_only(payload):
                         deferred.append((key, text))
                         continue

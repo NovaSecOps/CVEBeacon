@@ -426,6 +426,43 @@ def test_changed_matrix_token_pauses_an_attempted_transaction(tmp_path, secrets,
     assert len(wire.calls) == 2
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_only_visible_reviews_contribute_client_names_to_notifications(tmp_path, secrets, enabled):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg = config(tmp_path, ("discord",))
+    path = tmp_path / "core.db"
+    results = []
+    for owner, state, reason in (("North", Applicability.AFFECTED, "Test"),
+                                 ("South", Applicability.NEEDS_REVIEW, CVEDB_ONLY_REASON)):
+        asset = Asset(owner.lower(), "Acme", "Widget", "1", client=owner)
+        finding = Finding(asset, Vulnerability("CVE-2026-1234"), state, "high", reason)
+        results.append(QueryResult(asset, (finding,), ()))
+    StateStore(path).record_scan(results)
+    wire, clock = Wire(), Clock()
+    result = service.dispatch(cfg, path, SimpleNamespace(cvedb_active=lambda: enabled),
+                              transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+    assert not result["unhealthy"]
+    bodies = [call[3].decode() for call in wire.calls]
+    assert any("Affected clients: North" in body for body in bodies)
+    assert any("South" in body for body in bodies) is enabled
+
+
+def test_automation_marks_historical_client_names_after_incomplete_scan(tmp_path, secrets):
+    cfg = config(tmp_path, ("discord",))
+    path = tmp_path / "core.db"
+    asset = Asset("a1", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "Saved")
+    store = StateStore(path)
+    store.record_scan([QueryResult(asset, (finding,), ())])
+    store.record_scan([], inventory_incomplete=True)
+    wire = Wire()
+    assert dispatch(cfg, path, wire, Clock())["attempted"] == 1
+    text = wire.calls[-1][3].decode()
+    assert "Affected clients: North" in text and "A newer scan is incomplete" in text
+    assert "Verify current owners" in text
+
+
 def test_render_event_includes_affected_clients(tmp_path):
     path = tmp_path / "core.db"
     store = StateStore(path)

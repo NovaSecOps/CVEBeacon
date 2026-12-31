@@ -128,7 +128,9 @@ future retry time and never releases them, even with CVEDB enabled.
 The individual alert contains the asset ID, bounded product/version labels, advisory
 ID, material event type, applicability, CVSS score and CISA/EU KEV flags.
 An affected-clients line appears when the latest successful Core scan records
-matching clients. Unknown fields remain labelled unknown. Payload metadata,
+matching clients. Newly prepared alerts follow the enabled sources. A warning
+appears when the scan may be incomplete or out of date, or when ownership
+cannot be verified. Unknown fields remain labelled unknown. Payload metadata,
 evidence, references, reasons, source identifiers, collector paths and host
 credentials are excluded. Control
 characters in labels are flattened. Asset and component labels still describe your
