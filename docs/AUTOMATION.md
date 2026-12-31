@@ -26,9 +26,11 @@ process death. External systemd timers, cron, Windows Task Scheduler and
 Kubernetes CronJobs provide scheduling. No embedded scheduling daemon is used.
 
 Every source has explicit `required`, `max_age_seconds` and `allow_partial`
-policy. Required failures stop before scan and preserve the previous good
-inventory. Optional failures are recorded as degradation; surviving inputs
-produce an explicitly partial merged manifest. A prior remote source may be
+policy. Automation rechecks each source’s age just before publishing the
+merged inventory. A failed or expired required source stops the scan and
+preserves the previous good inventory. If an optional source fails or expires,
+Automation records the failure and merges the remaining valid inputs into a
+partial inventory. With no valid inputs it stops before the scan. A prior remote source may be
 used only while its original observations remain fresh; recollection failure
 is still reported. Snapshot dates and identity semantics come from Extensions.
 

@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from pathlib import Path
 import sys
 import tempfile
 
 from cvebeacon import restore_marker
 from cvebeacon.config import load_config as load_core
-from cvebeacon.errors import CVEBeaconError
+from cvebeacon.errors import CVEBeaconError, InventoryValidationError
 from cvebeacon.inventory import load_inventory
+from cvebeacon_extensions import contract
 from cvebeacon_extensions.contract import ExtensionError, manifest_path, read_bytes, read_snapshot
 from cvebeacon_extensions.merge import merge_snapshots
 
@@ -19,7 +20,10 @@ from .common import AutomationError, atomic, directory, lock, now, publish_pair,
 from .config import Config, input_paths
 from .health import save, status
 from .process import run
-from .staging import current_snapshot, publish
+from .staging import current_snapshot
+
+_INPUT_ERRORS = (AutomationError, ExtensionError, InventoryValidationError, OSError)
+_STALE_INPUT = "snapshot is stale or has invalid future timestamps"
 
 
 def collect(config, source):
@@ -71,10 +75,45 @@ def _input_failure(state, source, exc):
     category = "source_invalid"
     if isinstance(exc, FileNotFoundError):
         category = "source_missing"
-    elif str(exc) == "snapshot is stale or has invalid future timestamps":
+    elif str(exc) == _STALE_INPUT:
         category = "source_stale_or_future"
     state["sources"][source.id].update(status="stale_missing_or_invalid", failure_category=category)
     state["failures"].append(category + ":" + source.id)
+
+
+def _publish_current(config, core, state, inputs, candidate):
+    """Check all private inputs at one cutoff, rebuilding only after dropping an optional source."""
+    while inputs:
+        pair = None
+        try:
+            merge_snapshots(list(inputs), candidate, source_id="automation-merged",
+                            expected_sources=[source.id for source in config.sources],
+                            max_age_seconds=max(source.max_age_seconds for source in inputs.values()),
+                            allow_partial=True)
+            load_inventory(replace(core.inventory, path=candidate, web_snapshots=False))
+            pair = read_bytes(candidate), read_bytes(manifest_path(candidate), 65536)
+        except ExtensionError as exc:
+            # Merge can detect expiry itself. Never suppress conflicts or other validation errors.
+            if str(exc) != _STALE_INPUT:
+                raise
+        cutoff = contract.utc_now()
+        expired = []
+        for path, source in inputs.items():
+            entry = state["sources"][source.id]
+            age = (cutoff - contract.timestamp(entry["observed_at"])).total_seconds()
+            if age > source.max_age_seconds or contract.timestamp(entry["generated_at"]) > cutoff:
+                _input_failure(state, source, ExtensionError(_STALE_INPUT))
+                expired.append(path)
+        if not expired:
+            if pair is None:
+                raise AutomationError("source_stale_or_future")
+            publish_pair(config.inventory_path, *pair)
+            return
+        if any(inputs[path].required for path in expired):
+            break
+        for path in expired:
+            del inputs[path]
+    raise AutomationError("required_inventory_unavailable")
 
 
 def run_pipeline(config: Config, *, scanner=None) -> int:
@@ -120,7 +159,7 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                         entry["collection"] = "success"
                         if isinstance(outcome, dict):
                             entry.update((key, outcome[key]) for key in ("generation", "images") if key in outcome)
-                except (AutomationError, ExtensionError, OSError):
+                except _INPUT_ERRORS:
                     entry["collection"] = "failed"
                     state["failures"].append("collection_failure:" + source.id)
                     if source.required:
@@ -130,14 +169,14 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                     _check_input(filename, source, entry)
                     # Private copies prevent a concurrent upload/replacement changing merge inputs.
                     accepted.append((filename, source))
-                except (AutomationError, ExtensionError, OSError) as exc:
+                except _INPUT_ERRORS as exc:
                     _input_failure(state, source, exc)
                     required_failed |= source.required
             if required_failed or not accepted:
                 raise AutomationError("required_inventory_unavailable")
             directory(config.inventory_path.parent)
             with tempfile.TemporaryDirectory(prefix=".pipeline-", dir=config.state_dir) as scratch:
-                inputs = []
+                inputs = {}
                 for index, (filename, source) in enumerate(accepted):
                     private = Path(scratch) / f"source-{index}.json"
                     try:
@@ -145,17 +184,13 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                         atomic(manifest_path(private), read_bytes(manifest_path(filename), 65536))
                         # The copy may have changed or expired since the first read.
                         _check_input(private, source, state["sources"][source.id])
-                    except (AutomationError, ExtensionError, OSError) as exc:
+                    except _INPUT_ERRORS as exc:
                         _input_failure(state, source, exc)
-                        raise
-                    inputs.append(private)
-                candidate = Path(scratch) / "merged.json"
-                merge_snapshots(inputs, candidate, source_id="automation-merged", expected_sources=[source.id for source in config.sources],
-                    max_age_seconds=max(source.max_age_seconds for _, source in accepted), allow_partial=True)
-                from dataclasses import replace
-                load_inventory(replace(core.inventory, path=candidate, web_snapshots=False))
-                # Candidate fully validated before replacing previous good inventory.
-                publish_pair(config.inventory_path, read_bytes(candidate), read_bytes(manifest_path(candidate), 65536))
+                        if source.required:
+                            raise
+                        continue
+                    inputs[private] = source
+                _publish_current(config, core, state, inputs, Path(scratch) / "merged.json")
             code = (scanner or core_scan)(config)
             state["core_exit"] = code
             if code != 0:

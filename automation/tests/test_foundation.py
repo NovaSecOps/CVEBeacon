@@ -158,6 +158,88 @@ def test_source_expires_before_merge(tmp_path, monkeypatch):
     assert config.inventory_path.read_bytes() == b"last good inventory"
 
 
+@pytest.mark.parametrize("required", [False, True])
+@pytest.mark.parametrize("when", ["copy", "merge", "publish"])
+def test_each_source_must_still_be_fresh_at_publication(tmp_path, monkeypatch, required, when):
+    from cvebeacon_automation import health, pipeline
+    from cvebeacon_extensions import contract
+
+    start = datetime.now(timezone.utc)
+    clock = [start]
+    monkeypatch.setattr(contract, "utc_now", lambda: clock[0])
+    config, source = setup(tmp_path)
+    config.inventory_path.write_bytes(b"last good inventory")
+    other = tmp_path / "other.json"
+    write_snapshot(other, [dict(asset_id="b", purl="pkg:pypi/other@1")], source_id="other",
+                   collector="synthetic", observed_at=(start - timedelta(hours=1)).isoformat())
+    config = replace(config, sources=(replace(config.sources[0], required=required, max_age_seconds=1),
+                                      Source("other", snapshot=other, max_age_seconds=86400)))
+    stage = {"copy": "read_snapshot", "merge": "merge_snapshots", "publish": "load_inventory"}[when]
+    original = getattr(pipeline, stage)
+
+    def advance(*args, **kwargs):
+        if when != "copy" or args[0] not in (source, other):
+            clock[0] = start + timedelta(seconds=2)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, stage, advance)
+    code = run_pipeline(config, scanner=lambda _: 0)
+    saved = health.report(config.state_dir)
+    assert saved["unavailable_sources"] == ["host-a"]
+    assert saved["sources"]["host-a"]["failure_category"] == "source_stale_or_future"
+    if required:
+        assert code == 2 and saved["core_exit"] is None
+        assert config.inventory_path.read_bytes() == b"last good inventory"
+    else:
+        assert code == 5 and saved["core_exit"] == 0
+        merged = read_snapshot(config.inventory_path, allow_partial=True)
+        assert [row["asset_id"] for row in merged.records] == ["b"]
+        assert merged.manifest["omissions"] == ["host-a"]
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_invalid_inventory_is_classified_per_source(tmp_path, required):
+    import hashlib
+    from cvebeacon_automation.health import report
+
+    config, source = setup(tmp_path)
+    other = tmp_path / "other.json"
+    write_snapshot(other, [dict(asset_id="b", purl="pkg:pypi/other@1")], source_id="other", collector="synthetic")
+    config = replace(config, sources=(replace(config.sources[0], required=required), Source("other", snapshot=other)))
+    data = json.dumps(json.loads(source.read_bytes()) * 2).encode()
+    source.write_bytes(data)
+    manifest = json.loads(manifest_path(source).read_bytes())
+    manifest.update(record_count=2, sha256=hashlib.sha256(data).hexdigest())
+    manifest_path(source).write_bytes(json.dumps(manifest).encode())
+    assert run_pipeline(config, scanner=lambda _: 0) == (2 if required else 5)
+    saved = report(config.state_dir)
+    assert saved["unavailable_sources"] == ["host-a"]
+    assert saved["sources"]["host-a"]["failure_category"] == "source_invalid"
+    assert saved["sources"]["other"]["status"] == "success"
+    if required:
+        assert not config.inventory_path.exists() and saved["core_exit"] is None
+    else:
+        assert read_snapshot(config.inventory_path, allow_partial=True).manifest["omissions"] == ["host-a"]
+
+
+def test_merge_expiry_leaves_no_publishable_sources(tmp_path, monkeypatch):
+    from cvebeacon_automation import health, pipeline
+    from cvebeacon_extensions import contract
+
+    config, _ = setup(tmp_path)
+    config = replace(config, sources=(replace(config.sources[0], required=False),))
+    original = pipeline.merge_snapshots
+
+    def expire(*args, **kwargs):
+        monkeypatch.setattr(contract, "utc_now", lambda: datetime.now(timezone.utc) + timedelta(days=2))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "merge_snapshots", expire)
+    assert run_pipeline(config, scanner=lambda _: pytest.fail("unexpected scan")) == 2
+    assert health.report(config.state_dir)["unavailable_sources"] == ["host-a"]
+    assert not config.inventory_path.exists()
+
+
 def test_partial_fallback_is_visible_even_when_required_collection_fails(tmp_path, monkeypatch):
     from cvebeacon_automation import health, pipeline
 
