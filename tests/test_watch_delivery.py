@@ -180,6 +180,84 @@ webhook_url_env = "SLACK_URL"
         assert "análise mais recente incompleta" in requests[0]["text"]
 
 
+@pytest.mark.parametrize("initial", [False, True])
+def test_oversized_base_omits_client_data_if_the_warning_cannot_fit(tmp_path, monkeypatch, initial):
+    config = make_config(tmp_path)
+    store = seed(config, initial=initial)
+    state = StateStore(config.database_path)
+    asset = Asset("a1", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test")
+    state.record_scan([QueryResult(asset, (finding,), ())])
+    state.record_scan([], inventory_incomplete=True)
+    monkeypatch.setitem(CHANNEL_LIMITS, "webhook", 512)
+    requests = []
+    assert not deliver(config, store, size_capped_handler(requests, limit=10000)).failed
+    assert len(requests) == 1 and len(requests[0]) > CHANNEL_LIMITS["webhook"]
+    payload = json.loads(requests[0])
+    assert payload["events"][0]["cve_id"] == "CVE-2026-0001"
+    assert "inventory_note" not in payload and "affected_clients" not in payload["events"][0]
+    assert b"North" not in requests[0]
+
+
+def test_initial_webhook_rechecks_time_after_inventory_lookup(tmp_path, monkeypatch):
+    from cvebeacon.watch import delivery
+
+    config = make_config(tmp_path)
+    store = seed(config, initial=True)
+    lookup = delivery.affected_clients_and_unassigned
+    clock = [0]
+
+    def slow_lookup(*args, **kwargs):
+        clock[0] = 100
+        return lookup(*args, **kwargs)
+
+    monkeypatch.setattr(delivery, "affected_clients_and_unassigned", slow_lookup)
+    requests = []
+    report = deliver(config, store, size_capped_handler(requests), monotonic=lambda: clock[0], budget_seconds=60)
+    assert not report.failed and not requests
+    assert rows(store) == [("hook", "pending", 0, None)]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_watch_uses_enabled_inventory_sources_for_cli_and_delivery(tmp_path, capsys, enabled):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config = make_config(tmp_path, rules=RULE + f"\n[sources]\nshodan_cvedb_enabled = {str(enabled).lower()}\n")
+    store = seed(config)
+    asset = Asset("a1", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.NEEDS_REVIEW, "limited", CVEDB_ONLY_REASON)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
+    assert cli.main(["--config", str(config.config_path), "watch", "events"]) == 0
+    assert ("North" in capsys.readouterr().out) is enabled
+    requests = []
+    assert not deliver(config, store, size_capped_handler(requests)).failed
+    assert (b"North" in requests[0]) is enabled
+
+
+def test_ownership_warning_omits_only_the_conflicting_advisory(tmp_path):
+    config = make_config(tmp_path)
+    identifiers = ("CVE-2026-0001", "CVE-2026-0002")
+    store = seed(config, identifiers=identifiers)
+    state = StateStore(config.database_path)
+    observations = []
+    for cve, name in zip(identifiers, ("North", "West")):
+        asset = Asset(cve, "Acme", "Mail", "1", client=name)
+        finding = Finding(asset, Vulnerability(cve), Applicability.AFFECTED, "high", "test")
+        observations.append(QueryResult(asset, (finding,), ()))
+    state.record_scan(observations)
+    with state.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='South',client_key='south' WHERE client='North'")
+    state.record_scan([], inventory_incomplete=True)
+    requests = []
+    assert not deliver(config, store, size_capped_handler(requests)).failed
+    payload = json.loads(requests[0])
+    assert "client assignments could not be verified" in payload["inventory_note"]
+    assert "A newer scan is incomplete" in payload["inventory_note"]
+    events = {entry["cve_id"]: entry for entry in payload["events"]}
+    assert "affected_clients" not in events[identifiers[0]]
+    assert events[identifiers[1]]["affected_clients"][0]["name"] == "West"
+
+
 def test_webhook_lists_affected_clients(tmp_path):
     config = make_config(tmp_path)
     store = seed(config)

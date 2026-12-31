@@ -855,7 +855,7 @@ timestamps. Alerts follow message order. Notices come last.
   and `affected` or `needs_review` status. Watch trims details across the document
   toward 32,768 UTF-8 bytes. `affected_clients_omitted` counts omitted names even
   if none fit. If the document already exceeds that size without client details,
-  Watch sends it with the original details.
+  Watch keeps the original details only when no inventory warning is needed.
 - `unassigned_assets` adds only integer counts if either is nonzero and the final
   document fits. It never drives trimming or appears on notices. Notices can include
   clients.

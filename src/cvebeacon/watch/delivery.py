@@ -40,7 +40,7 @@ from .messages import (
     test_message,
     webhook_payload,
 )
-from .records import DeliveryEvent
+from .records import DeliveryEvent, InitialDigest
 from .reported import NOTICE_KINDS
 from .store import (
     DeliveryStatusRow,
@@ -442,13 +442,15 @@ def _webhook_body(
 
     payload = webhook_payload(events, names, clients)
     context = next((event for event in events if event.inventory_note), None)
-    if context and context.inventory_warning:
+    warning = context and context.inventory_warning
+    if clients or warning:
+        base = serialize(webhook_payload(events, names, None))
+        if len(base) > CHANNEL_LIMITS["webhook"]:
+            # Preserve the existing oversized document policy for verified results.
+            # Historical names must never travel without their warning.
+            return base if warning else serialize(payload)
+    if warning:
         payload["inventory_note"] = context.inventory_note
-    if (clients or (context and context.inventory_warning)) and len(serialize(webhook_payload(events, names, None))) > CHANNEL_LIMITS["webhook"]:
-        # The budget governs only client details. When the document is over
-        # it even without them, trimming cannot help: send it unchanged, as
-        # documents were sent before client correlation existed.
-        return serialize(payload)
     while True:
         body = serialize(payload)
         if len(body) <= CHANNEL_LIMITS["webhook"]:
@@ -486,10 +488,9 @@ def _webhook_body(
         candidate = serialize(payload)
         if len(candidate) <= CHANNEL_LIMITS["webhook"]:
             body = candidate
-    if context and context.inventory_warning and len(body) > CHANNEL_LIMITS["webhook"]:
-        # Never send historical names without their warning to make them fit.
-        return serialize(webhook_payload(events, names, None))
-    if context and not context.inventory_warning:
+    if warning and len(body) > CHANNEL_LIMITS["webhook"]:
+        return base
+    if context and not warning:
         candidate = serialize(dict(payload, inventory_note=context.inventory_note))
         if len(candidate) <= CHANNEL_LIMITS["webhook"]:
             return candidate
@@ -897,17 +898,25 @@ def _channel_messages(
     clients: Mapping[str, ClientImpacts] | None = None,
     unassigned_assets: Mapping[str, UnassignedAssetImpacts] | None = None,
     store: WatchStore | None = None,
+    initial: InitialDigest | None = None,
 ) -> tuple[OutgoingMessage, ...]:
     saved = ()
     if channel.type == "teams_bot" and store is not None:
-        saved = store.teams_bot_saved_messages(
-            channel.name, channel.options["tenant_id"], channel.options["app_id"],
-            (event.event_id for event in events),
-        )
+        try:
+            saved = store.teams_bot_saved_messages(
+                channel.name, channel.options["tenant_id"], channel.options["app_id"],
+                (event.event_id for event in events),
+            )
+        except Exception:
+            raise DeliveryFailure("Teams bot batch state could not be read") from None
+        if initial and saved:
+            # Retry and count the original cards even if current scan context would change the split.
+            return saved
         covered = {identifier for message in saved for identifier in message.event_ids}
         events = tuple(event for event in events if event.event_id not in covered)
     return saved + build_messages(
-        events,
+        () if initial else events,
+        initial=initial,
         channel_type=channel.type,
         grouping=channel.grouping,
         max_items=channel.max_items,
@@ -1020,13 +1029,6 @@ def deliver_pending(
             nonlocal jira_ticket
             try:
                 if channel.type == "teams_bot":
-                    if messages and messages[0].initial:
-                        saved = store.teams_bot_saved_messages(
-                            channel.name, channel.options["tenant_id"], channel.options["app_id"],
-                            messages[0].event_ids,
-                        )
-                        if saved:
-                            messages = saved
                     store.save_teams_bot_messages(
                         channel.name, channel.options["tenant_id"], channel.options["app_id"], messages,
                     )
@@ -1137,10 +1139,15 @@ def deliver_pending(
                         store.release_initial(channel.name, now=now)
                         stop_channel = True
                         break
-                    timeout = max(0.5, min(channel.timeout_seconds, remaining))
                     failure: DeliveryFailure | None = None
                     try:
                         chunk, chunk_clients, chunk_unassigned = _inventory_context(config, chunk, "en")
+                        remaining = deadline - monotonic()
+                        if remaining <= 0:
+                            store.release_initial(channel.name, now=now)
+                            stop_channel = True
+                            break
+                        timeout = max(0.5, min(channel.timeout_seconds, remaining))
                         _send_webhook(
                             channel,
                             chunk,
@@ -1193,28 +1200,16 @@ def deliver_pending(
                     sample, digest_clients, digest_unassigned = _inventory_context(config, digest.events, language)
                     digest = replace(digest, events=sample)
                     try:
-                        initial_messages = build_messages(
-                            (),
-                            channel_type=channel.type,
-                            grouping=channel.grouping,
-                            max_items=channel.max_items,
-                            names=names,
-                            since=since,
-                            initial=digest,
-                            language=language,
-                            format=channel.format,
-                            clients=digest_clients,
-                            unassigned_assets=digest_unassigned,
+                        initial_messages = _channel_messages(
+                            channel, digest.events, initial=digest, store=store,
+                            names=names, since=since, language=language,
+                            clients=digest_clients, unassigned_assets=digest_unassigned,
                         )
-                    except MessageTooLarge:
-                        store.mark_initial_failed(
-                            channel.name,
-                            now=now,
-                            error=MESSAGE_TOO_LARGE,
-                        )
+                    except (MessageTooLarge, DeliveryFailure) as exc:
+                        error = exc.category if isinstance(exc, DeliveryFailure) else MESSAGE_TOO_LARGE
+                        store.mark_initial_failed(channel.name, now=now, error=error)
                         ambiguous += digest.ambiguous
                         failed += digest.total - digest.ambiguous
-                        error = MESSAGE_TOO_LARGE
                         stop_channel = True
                     else:
                         if len(initial_messages) > MAX_MESSAGES_PER_CHANNEL:
@@ -1324,7 +1319,8 @@ def deliver_pending(
                         unassigned_assets=batch_unassigned,
                         store=store,
                     )
-                except MessageTooLarge:
+                except (MessageTooLarge, DeliveryFailure) as exc:
+                    error = exc.category if isinstance(exc, DeliveryFailure) else MESSAGE_TOO_LARGE
                     identifiers = tuple(event.event_id for event in batch)
                     was_ambiguous = any(
                         event.status == "ambiguous" for event in batch
@@ -1339,7 +1335,7 @@ def deliver_pending(
                                 identifiers,
                                 channel.name,
                                 "ambiguous",
-                                error=MESSAGE_TOO_LARGE,
+                                error=error,
                             )
                             ambiguous += len(identifiers)
                         else:
@@ -1347,10 +1343,9 @@ def deliver_pending(
                                 identifiers,
                                 channel.name,
                                 "failed",
-                                error=MESSAGE_TOO_LARGE,
+                                error=error,
                             )
                             failed += len(identifiers)
-                    error = MESSAGE_TOO_LARGE
                     stop_channel = True
                     break
                 for group in _group_messages(channel_messages):

@@ -669,7 +669,7 @@ def test_shared_401_latches_scope_for_remaining_recipients(raw, tmp_path, stage)
 
 
 @pytest.mark.parametrize("initial", [False, True])
-@pytest.mark.parametrize("stage", ["teams_bot_conversation", "save_teams_bot_messages"])
+@pytest.mark.parametrize("stage", ["teams_bot_conversation", "teams_bot_saved_messages", "save_teams_bot_messages"])
 def test_presend_storage_failure_is_retryable(raw, tmp_path, monkeypatch, stage, initial):
     cfg = config(raw, tmp_path)
     store = seed(cfg, initial=initial)
@@ -706,6 +706,31 @@ def test_retry_after_wait_does_not_spend_parent_failure_budget(raw, tmp_path, in
     assert not deliver_pending(cfg, store, http, clock=lambda: NOW + timedelta(days=8)).failed
     assert len(requests) == 2 and rows(store)[0][1] == "sent"
     assert len([r for r in connector.matching("/activities") if USER in r.url.path]) == 1
+
+
+def test_initial_retry_counts_only_the_saved_parts(raw, tmp_path, monkeypatch):
+    from cvebeacon.watch import delivery
+
+    raw["recipients"] = [USER, OTHER]
+    cfg = config(raw, tmp_path)
+    store = seed(cfg, initial=True)
+    connector = Connector()
+    connector.activity_status[OTHER] = 503
+    http = mock_client(connector)
+    assert deliver_pending(cfg, store, http, clock=lambda: NOW).failed
+    original = connector.matching("/activities")[0].content
+    connector.activity_status.clear()
+
+    def changed_digest(events, **kwargs):
+        # A new scan warning could make a freshly rendered digest one part longer.
+        messages = build_messages(events, **kwargs)
+        return messages * 2 if kwargs.get("initial") else messages
+
+    monkeypatch.setattr(delivery, "build_messages", changed_digest)
+    report = deliver_pending(cfg, store, http, clock=lambda: NOW + timedelta(hours=1))
+    calls = connector.matching("/activities")
+    assert len(calls) == 3 and calls[-1].content == original
+    assert report.channels[0].events == 1 and rows(store)[0][1] == "sent"
 
 
 @pytest.mark.parametrize("change", ["ranking", "new_event"])
