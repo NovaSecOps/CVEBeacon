@@ -471,6 +471,34 @@ def test_home_without_scripts_keeps_default_action_and_attention_list(tmp_path, 
     assert result["page"] == result["width"]
 
 
+def test_cve_ticket_and_selected_client_fit_phone(tmp_path):
+    from test_dashboard_alert_triage import CVE, scan
+    from test_dashboard_watch import login, seeded
+
+    config, _, _, app, client = seeded(tmp_path)
+    try:
+        login(client, "ops")
+        asset = Asset("unit-" + "x" * 100, "Acme", "Mail" + "W" * 96, "1",
+                      client="North" + "C" * 60, system_id="system-" + "S" * 100)
+        scan(config, asset)
+        url = render_page(tmp_path, client, {"client": asset.client}, "", path=f"/watch/cve/{CVE}")
+        result = frame_report(tmp_path, url, """
+            const ticket = doc.querySelector('#evidence details');
+            ticket.open = true;
+            const text = ticket.querySelector('pre');
+            const review = ticket.querySelector('ul');
+            finish({width, page: doc.documentElement.scrollWidth,
+                    fits: text.scrollWidth <= text.clientWidth && review.scrollWidth <= review.clientWidth,
+                    text: text.innerText, review: review.innerText});
+        """, width=320)
+        assert result["page"] == result["width"] and result["fits"]
+        assert asset.client in result["text"] and asset.asset_id in result["text"]
+        for name in (asset.product, asset.system_id):
+            assert name in result["review"] and name not in result["text"]
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
 def test_long_site_filter_fits_phone(tmp_path, web):
     config, _, _, client = web
     assert save(client).status_code == 303

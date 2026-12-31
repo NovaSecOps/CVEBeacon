@@ -26,7 +26,7 @@
 </details>
 {% call card('What to do', id='next') %}
 {% if inventory_scan %}<p class="help">Last successful scan · {{ stamp(inventory_scan.completed_at) }}.{% if scan_stale %} Check the scan date and verify installed versions before acting.{% endif %} {{ scan_notice(inventory_scan, scan_attempt) }}</p>{% endif %}
-{% if ticket_filters.client or ticket_filters.unassigned %}<p>Selected clients only: {{ ((ticket_filters.client or ())|list + (['assets without a client'] if ticket_filters.unassigned else [])) | join(', ') }}. Clients outside this selection may also be affected.</p>{% endif %}
+{% if ticket_filters.client or ticket_filters.unassigned %}<p class="break">Selected clients only: {{ ((ticket_filters.client or ())|list + (['assets without a client'] if ticket_filters.unassigned else [])) | join(', ') }}. Clients outside this selection may also be affected.</p>{% endif %}
 {% if view.status != 'rejected' and (view.cisa_required_action or view.cisa_kev_due) %}<p>{% if view.cisa_required_action %}CISA required action: {{ view.cisa_required_action }}{% endif %}{% if view.cisa_kev_due %} CISA due date: {{ view.cisa_kev_due }}{% endif %}</p>{% endif %}
 {{ task_list(steps) }}
 {% endcall %}
