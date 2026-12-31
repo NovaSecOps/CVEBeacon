@@ -119,9 +119,14 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                     copied = read_snapshot(private, max_age_seconds=source.max_age_seconds, allow_partial=source.allow_partial)
                     if copied.manifest["source_id"] != source.id:
                         raise AutomationError("source_identity_mismatch")
+                    # Describe the validated copy actually used for the merge, including fallback inputs.
+                    entry = state["sources"][source.id]
+                    entry.update(snapshot_status=copied.manifest["status"], observed_at=copied.manifest["observed_at"],
+                                 generated_at=copied.manifest["generated_at"])
+                    if entry["status"] != "using_previous":
+                        entry["status"] = copied.manifest["status"]
                     inputs.append(private)
                 candidate = Path(scratch) / "merged.json"
-                missing = [source.id for source in config.sources if state["sources"][source.id]["status"] == "stale_missing_or_invalid"]
                 merge_snapshots(inputs, candidate, source_id="automation-merged", expected_sources=[source.id for source in config.sources],
                     max_age_seconds=max(source.max_age_seconds for _, source in accepted), allow_partial=True)
                 from dataclasses import replace

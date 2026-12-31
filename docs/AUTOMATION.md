@@ -39,6 +39,22 @@ assert vulnerability absence. `health.json` and the independent integration
 ledgers reside under `state_dir`; Automation never stores operational state in
 Core SQLite.
 
+## Checking a scheduled run
+
+Use `status --max-age-seconds 90000` or `doctor --max-age-seconds 90000`
+for a daily job with one hour of grace. Choose a positive limit that fits
+your schedule. Both commands return 4 if the last run was not operational
+or the completion time is missing, invalid, in the future or too old.
+Without the option, only run status controls the exit code.
+
+The JSON keeps the saved `status` and `ended_at`. Check `age_seconds`
+and `freshness` for timing. A valid past completion is `unchecked` until
+you specify a limit. `partial_sources` lists inputs that reported omissions,
+and `unavailable_sources` lists missing, stale or invalid inputs.
+`needs_attention` includes those conditions even when a permitted partial
+input produced an operational run. These checks only read the saved run.
+They do not recheck individual sources or write to the health file.
+
 Integration credentials use `{env = "VARIABLE_NAME"}` or
 `{file = "/run/secrets/integration-token"}` references. POSIX secret files must
 have no group/other permissions; Windows requires administrator-controlled

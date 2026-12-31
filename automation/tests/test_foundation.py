@@ -55,6 +55,48 @@ def test_real_core_preserves_coverage_warning_in_shared_state(tmp_path, mode):
         assert db.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("command", ["status", "doctor"])
+def test_health_age_is_optional_and_read_only(tmp_path, monkeypatch, capsys, command):
+    from cvebeacon_automation import cli, config as configuration, health
+
+    config, _ = setup(tmp_path)
+    monkeypatch.setattr(configuration, "load_config", lambda _: config)
+    check = [command, "--json", "--max-age-seconds", "3600"]
+    assert cli.main(check) == 4
+    assert json.loads(capsys.readouterr().out)["status"] == "never_run"
+    assert run_pipeline(config, scanner=lambda _: 0) == 0
+    assert cli.main(check) == 0
+    fresh = json.loads(capsys.readouterr().out)
+    assert fresh["freshness"] == "fresh" and not fresh["needs_attention"]
+    now = datetime.now(timezone.utc)
+    for stamp, reason in [((now - timedelta(days=1)).isoformat(), "stale"),
+                          ((now + timedelta(days=1)).isoformat(), "future"),
+                          (None, "unknown"), ("bad", "invalid"), ("2026-01-01", "invalid")]:
+        saved = dict(status(config.state_dir), ended_at=stamp)
+        health.save(config.state_dir, saved)
+        assert cli.main(check) == 4
+        result = json.loads(capsys.readouterr().out)
+        assert result["status"] == "operational" and result["freshness"] == reason
+        assert result["needs_attention"]
+        assert cli.main([command]) == 0
+        capsys.readouterr()
+        assert status(config.state_dir) == saved
+    assert cli.main([command, "--max-age-seconds", "0"]) == 2
+
+
+def test_permitted_partial_input_is_visible_on_operational_run(tmp_path):
+    from cvebeacon_automation.health import report
+
+    config, source = setup(tmp_path)
+    config = replace(config, sources=(replace(config.sources[0], allow_partial=True),))
+    write_snapshot(source, [dict(asset_id="a", purl="pkg:pypi/example@1.0")], source_id="host-a",
+                   collector="synthetic", omissions=["missing-component"])
+    assert run_pipeline(config, scanner=lambda _: 0) == 0
+    summary = report(config.state_dir)
+    assert summary["status"] == "operational" and summary["needs_attention"]
+    assert summary["partial_sources"] == ["host-a"] and summary["unavailable_sources"] == []
+
+
 def test_required_failure_preserves_previous_inventory(tmp_path):
     config, source = setup(tmp_path)
     assert run_pipeline(config, scanner=lambda c: 0) == 0
@@ -87,6 +129,8 @@ def test_optional_failure_is_degraded_and_manifest_partial(tmp_path):
     config = replace(config, sources=(*config.sources, Source("optional", required=False, snapshot=tmp_path / "missing.json")))
     assert run_pipeline(config, scanner=lambda c: 0) == 5
     assert read_snapshot(config.inventory_path, allow_partial=True).manifest["omissions"] == ["optional"]
+    from cvebeacon_automation.health import report
+    assert report(config.state_dir)["unavailable_sources"] == ["optional"]
 
 
 def test_watch_only_core_config_is_refused_before_scanning(tmp_path):

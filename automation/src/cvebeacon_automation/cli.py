@@ -22,6 +22,8 @@ def parser():
     for name in ("status", "doctor"):
         child = commands.add_parser(name, help="separate operational health JSON")
         child.add_argument("--json", action="store_true", help="JSON is also the default")
+        child.add_argument("--max-age-seconds", type=int,
+                           help="exit 4 unless the run completed within this many seconds")
     notify = commands.add_parser("notify", help="independent additional delivery channels")
     notify_commands = notify.add_subparsers(dest="notify_command", required=True)
     notify_commands.add_parser("run")
@@ -109,10 +111,11 @@ def main(argv=None):
                 print("Core scan completed with coverage warning; review automation health and Core reports.", file=sys.stderr)
                 return 0
             return code
-        from .health import status
-        value = status(config.state_dir)
+        from .health import report
+        value = report(config.state_dir, max_age_seconds=args.max_age_seconds)
         print(json.dumps(value, sort_keys=True, indent=2))
-        return 0 if value["status"] == "operational" else 4
+        recent = args.max_age_seconds is None or value["freshness"] == "fresh"
+        return 0 if value["status"] == "operational" and recent else 4
     except AutomationError as exc:
         print("automation error: " + exc.category, file=sys.stderr)
         return 75 if exc.category == "locked" else 2
