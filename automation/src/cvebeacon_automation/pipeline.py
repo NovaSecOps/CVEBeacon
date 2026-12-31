@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+from inspect import signature
 from pathlib import Path
 import sys
 import tempfile
@@ -22,6 +23,7 @@ from .health import save, status
 from .process import run
 from .staging import current_snapshot
 
+_TRACK_MISSING_INPUTS = "missing_inputs" in signature(merge_snapshots).parameters
 _INPUT_ERRORS = (AutomationError, ExtensionError, InventoryValidationError, OSError)
 _STALE_INPUT = "snapshot is stale or has invalid future timestamps"
 
@@ -81,7 +83,7 @@ def _input_failure(state, source, exc):
     state["failures"].append(category + ":" + source.id)
 
 
-def _drop_unavailable(inputs, state, *, omissions=()):
+def _drop_unavailable(inputs, state, *, missing=()):
     """Apply one cutoff to every source and account for files lost during merge."""
     cutoff = contract.utc_now()
     failed = []
@@ -90,9 +92,7 @@ def _drop_unavailable(inputs, state, *, omissions=()):
         age = (cutoff - contract.timestamp(entry["observed_at"])).total_seconds()
         if age > source.max_age_seconds or contract.timestamp(entry["generated_at"]) > cutoff:
             _input_failure(state, source, ExtensionError(_STALE_INPUT))
-        elif "missing-input" in omissions and source.id in omissions:
-            # Partial results can declare their own omissions. A missing file
-            # also leaves the expected source ID out of the merged inventory.
+        elif path in missing:
             _input_failure(state, source, FileNotFoundError())
         else:
             continue
@@ -108,20 +108,28 @@ def _publish_current(config, core, state, inputs, candidate):
     """Exclude expired sources before checking conflicts and again before publishing."""
     while True:
         _drop_unavailable(inputs, state)
+        missing = set()
         try:
             manifest = merge_snapshots(
                 list(inputs), candidate, source_id="automation-merged",
                 expected_sources=[source.id for source in config.sources],
                 max_age_seconds=max(source.max_age_seconds for source in inputs.values()),
-                allow_partial=True,
+                allow_partial=True, **({"missing_inputs": missing} if _TRACK_MISSING_INPUTS else {}),
             )
-        except ExtensionError as exc:
-            if str(exc) != _STALE_INPUT or not _drop_unavailable(inputs, state):
+        except _INPUT_ERRORS as exc:
+            # Even an empty merge can identify a missing source. Retry only
+            # after an expiry, never after a conflict or validation failure.
+            removed = _drop_unavailable(inputs, state, missing=missing)
+            if not removed or not isinstance(exc, ExtensionError) or str(exc) != _STALE_INPUT:
                 raise
             continue
+        if not _TRACK_MISSING_INPUTS and "missing-input" in manifest["omissions"]:
+            # Extensions 0.7.0 reports only omission names. Treat an ambiguous
+            # expected source as unavailable rather than publish an unverified subset.
+            missing.update(path for path, source in inputs.items() if source.id in manifest["omissions"])
         load_inventory(replace(core.inventory, path=candidate, web_snapshots=False))
         pair = read_bytes(candidate), read_bytes(manifest_path(candidate), 65536)
-        if not _drop_unavailable(inputs, state, omissions=manifest["omissions"]):
+        if not _drop_unavailable(inputs, state, missing=missing):
             publish_pair(config.inventory_path, *pair)
             return
 

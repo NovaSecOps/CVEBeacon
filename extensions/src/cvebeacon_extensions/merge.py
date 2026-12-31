@@ -32,7 +32,8 @@ def _slot(row):
 
 def merge_snapshots(paths: list[Path], output: Path, *, source_id: str,
                     expected_sources: list[str] | None = None, max_age_seconds: int = 86400,
-                    allow_partial: bool = False) -> dict:
+                    allow_partial: bool = False, missing_inputs: set[Path] | None = None) -> dict:
+    """Optionally report missing paths separately from upstream omission labels."""
     if not paths:
         raise ExtensionError("at least one snapshot is required")
     label(source_id)
@@ -57,6 +58,8 @@ def merge_snapshots(paths: list[Path], output: Path, *, source_id: str,
         except FileNotFoundError:
             if not allow_partial:
                 raise ExtensionError("required snapshot or manifest is missing") from None
+            if missing_inputs is not None:
+                missing_inputs.add(path)
             omissions.add("missing-input")
             continue
         source = snapshot.manifest["source_id"]

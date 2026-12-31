@@ -86,7 +86,10 @@ def test_stale_partial_missing_and_freshness_propagation(tmp_path):
     with pytest.raises(ExtensionError, match="missing required"):
         merge_snapshots([a], out, source_id="central", expected_sources=["b"])
     assert not out.exists()
-    merge_snapshots([a, tmp_path / "absent.json"], out, source_id="central", expected_sources=["b"], allow_partial=True)
+    missing = set()
+    merge_snapshots([a, tmp_path / "absent.json"], out, source_id="central", expected_sources=["b"],
+                    allow_partial=True, missing_inputs=missing)
+    assert missing == {tmp_path / "absent.json"}
     with pytest.raises(ExtensionError, match="partial"):
         read_snapshot(out)
     result = read_snapshot(out, allow_partial=True)
