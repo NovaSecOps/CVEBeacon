@@ -19,7 +19,7 @@
 {% set change_labels = {'new': 'New finding', 'changed': 'Finding changed'} %}
 {% call page_header('Home') %}
 <label class="home-shortcut-choice" hidden>Shortcuts
-<select id="home-shortcuts" aria-describedby="shortcut-note">
+<select id="home-shortcuts" autocomplete="off" aria-describedby="shortcut-note">
   <option value="default">Default</option>
   <option value="personal">Home / personal</option>
   <option value="business">Small business</option>
@@ -32,7 +32,7 @@
 {% if nav_can.view %}
 <span class="home-shortcut-links" data-shortcuts="{{ 'personal' if inventory_configured else 'personal business' }}" hidden>
   {% if inventory_configured %}
-  <a class="btn" href="{{ url_for('assets') }}">My assets</a>
+  <a class="btn" href="{{ url_for('assets') }}">View assets</a>
   <a class="btn btn-secondary" href="{{ url_for('findings', view='coverage') }}">Check coverage</a>
   {% else %}
   <a class="btn" href="{{ url_for('client_inventory.index') }}">Inventory</a>
@@ -43,7 +43,7 @@
 <span class="home-shortcut-links" data-shortcuts="business" hidden>
   <a class="btn" href="{{ url_for('findings', current='yes', work='open' if accounts else none) }}">{{ 'Open findings' if accounts else 'Current findings' }}</a>
   {% if nav_can.run %}<a class="btn btn-secondary" href="{{ url_for('reports') }}">Reports</a>
-  {% else %}<a class="btn btn-secondary" href="{{ url_for('history') }}">Scan history</a>{% endif %}
+  {% else %}<a class="btn btn-secondary" href="{{ url_for('history') }}">Finding history</a>{% endif %}
 </span>
 {% endif %}
 <span class="home-shortcut-links" data-shortcuts="clients" hidden>

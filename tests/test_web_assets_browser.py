@@ -150,8 +150,10 @@ def test_home_shortcuts_change_only_the_links(tmp_path, setup, storage):
           return Array.from(document.querySelectorAll("[data-shortcuts] a"))
             .filter(function (a) { return a.offsetWidth; }).map(function (a) { return a.textContent; });
         }
+        menu.focus();
         var result = {visible: !!menu.offsetWidth, initial: links(), personal: links("personal"),
                       business: links("business"), clients: links("clients")};
+        result.focused = document.activeElement === menu;
         if (!blocked) result.saved = localStorage.getItem(key);
         result.reset = links("default");
         if (!blocked) {
@@ -166,8 +168,8 @@ def test_home_shortcuts_change_only_the_links(tmp_path, setup, storage):
     """.replace("BLOCKED", json.dumps(storage == "blocked")))
     url = render_page(tmp_path, client, {}, harness, path="/")
     result = report(dump_dom(url, width=540, height=800))
-    assert result["visible"]
-    assert result["personal"] == ["My assets", "Check coverage"]
+    assert result["visible"] and result["focused"]
+    assert result["personal"] == ["View assets", "Check coverage"]
     assert result["business"] == ["Current findings", "Reports"]
     assert result["clients"] == ["Client progress", "Reported to clients"]
     assert result["reset"] == ["Client progress"]
@@ -448,6 +450,25 @@ def frame_report(tmp_path, url, script, width=390):
     measurements = report(dump_dom(wrapper.as_uri(), width=1400, height=1800))
     assert measurements["width"] == width
     return measurements
+
+
+def test_home_without_scripts_keeps_default_action_and_attention_list(tmp_path, setup):
+    _, store, client = setup
+    store.record_scan([scan_result()])
+    path, url = render_page(tmp_path, client, {}, "", path="/", return_path=True)
+    policy = """<meta http-equiv="Content-Security-Policy" content="script-src 'none'">"""
+    path.write_text(path.read_text(encoding="utf-8").replace("<head>", "<head>" + policy, 1),
+                    encoding="utf-8", newline="\n")
+    result = frame_report(tmp_path, url, """
+        finish({width, menu: !!doc.getElementById('home-shortcuts').offsetWidth,
+                links: Array.from(doc.querySelectorAll('[data-shortcuts] a'))
+                  .filter(a => a.offsetWidth).map(a => a.textContent),
+                attention: doc.querySelector('.attention-item').innerText,
+                page: doc.documentElement.scrollWidth});
+    """, width=320)
+    assert not result["menu"] and result["links"] == ["Client progress"]
+    assert "CVE-2026-1234" in result["attention"]
+    assert result["page"] == result["width"]
 
 
 def test_long_site_filter_fits_phone(tmp_path, web):

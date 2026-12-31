@@ -44,7 +44,7 @@ def test_home_shortcuts_respect_view_only_access(accounts):
     assert 'class="home-shortcut-choice" hidden' in header
     assert 'data-shortcuts="default clients">' in header
     assert 'data-shortcuts="business" hidden' in header
-    assert "Open findings" in header and "Scan history" in header
+    assert "Open findings" in header and "Finding history" in header
     assert 'href="/reports"' not in header
 
 

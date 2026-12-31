@@ -96,7 +96,7 @@ Use **Shortcuts** beside the Home heading to choose what you do most often.
 
 - **Home / personal** links to assets and gaps in scan coverage.
 - **Small business** links to current findings and reports. Viewers without
-  report access get scan history. With accounts, the findings link opens
+  report access get finding history. With accounts, the findings link opens
   outstanding work.
 - **Multiple clients** links to client progress and previous reports to clients.
 
