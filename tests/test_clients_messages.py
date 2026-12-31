@@ -131,6 +131,25 @@ def test_html_email_shows_the_affected_clients_line():
     assert "Clientes afetados: Acme, Globex (revisão), Initech" in visible
 
 
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("channel, character", [("discord", "*"), ("discord", "🌏"), ("slack", "&"), ("ntfy", "🌏")])
+def test_each_chat_part_keeps_whole_client_names_with_the_scan_warning(initial, channel, character):
+    from dataclasses import replace
+
+    note = "A newer scan is incomplete. Verify current owners."
+    item = replace(event(initial=initial), inventory_note=note, inventory_warning=True)
+    impacts = tuple(ClientImpact(f"Office{i:02d}-" + character * 104 + "-End", 1, "affected") for i in range(10))
+    messages = render(item, channel, clients={item.cve_id: impacts})
+    labelled = [message.text for message in messages if "Office" in message.text or "-End" in message.text]
+    assert labelled
+    for part in labelled:
+        assert note in part and item.cve_id in part and "Affected clients:" in part
+        assert part.count("Office") == part.count("-End")
+        assert "and " in part and " more" in part
+        size = len(part.encode()) if channel == "ntfy" else len(part.encode("utf-16-le")) // 2
+        assert size <= CHANNEL_LIMITS[channel]
+
+
 def test_the_clients_line_is_bounded():
     impacts = tuple(
         ClientImpact(f"Client {index:02d} " + "x" * 100, 1, "affected")

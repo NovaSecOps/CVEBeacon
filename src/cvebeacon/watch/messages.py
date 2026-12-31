@@ -178,17 +178,19 @@ def _client_escape(style: str):
     return None
 
 
-def _client_line(
-    impacts: ClientImpacts,
-    style: str,
-    language: str,
-) -> str:
-    return format_affected_clients(
-        impacts,
-        language=language,
-        limit=10,
-        escape=_client_escape(style),
-    )
+def _client_line(facts: _EventFacts, style: str, limit: int | None, byte_limit: bool) -> str:
+    # The splitter keeps lines together. Budget after escaping and keep the
+    # scan context with every name, even when this line starts a new part.
+    prefix = "  "
+    if facts.inventory_note:
+        prefix += _dynamic(facts.cve_id, style) + " · " + _dynamic(facts.inventory_note, style) + " · "
+    for count in range(min(10, len(facts.client_impacts)), 0, -1):
+        line = prefix + format_affected_clients(
+            facts.client_impacts, language=facts.language, limit=count, escape=_client_escape(style),
+        )
+        if limit is None or _size(line, byte_limit) <= limit - 8:
+            return line
+    return ""
 
 
 def _unassigned_line(
@@ -496,6 +498,7 @@ class _EventFacts:
     date_line: str
     description: str
     extras: tuple[str, ...]
+    inventory_note: str
     client_impacts: ClientImpacts
     unassigned_impacts: UnassignedAssetImpacts
     language: str
@@ -547,6 +550,7 @@ def _event_facts(
         ),
         description=_clean(view.description, DESCRIPTION_LIMIT),
         extras=tuple(extras),
+        inventory_note=event.inventory_note,
         client_impacts=impacts_for(clients, event.cve_id),
         unassigned_impacts=unassigned_impacts_for(
             unassigned_assets, event.cve_id
@@ -577,7 +581,7 @@ def _event_summary(
 
 
 def _event_lines(
-    facts: _EventFacts, style: str, catalog: Mapping[str, str]
+    facts: _EventFacts, style: str, catalog: Mapping[str, str], *, limit=None, byte_limit=False,
 ) -> list[str]:
     lines = [
         _event_summary(facts, style, catalog),
@@ -586,14 +590,12 @@ def _event_lines(
     ]
     if facts.description:
         lines.append(f"  {_dynamic(facts.description, style)}")
-    if facts.extras:
-        lines.append(
-            "  " + " · ".join(_dynamic(item, style) for item in facts.extras)
-        )
-    if facts.client_impacts:
-        lines.append(
-            "  " + _client_line(facts.client_impacts, style, facts.language)
-        )
+    clients = _client_line(facts, style, limit, byte_limit) if facts.client_impacts else ""
+    extras = facts.extras[1:] if clients and facts.inventory_note else facts.extras
+    if extras:
+        lines.append("  " + " · ".join(_dynamic(item, style) for item in extras))
+    if clients:
+        lines.append(clients)
     if facts.unassigned_impacts:
         lines.append(
             "  " + _unassigned_line(
@@ -701,16 +703,15 @@ def _event_subject(
 
 
 def _size(value: str, byte_limit: bool) -> int:
-    return len(value.encode("utf-8")) if byte_limit else len(value)
+    # For character limits, also fit providers that count UTF-16 code units.
+    return len(value.encode("utf-8")) if byte_limit else len(value.encode("utf-16-le")) // 2
 
 
 def _head(value: str, size_limit: int, byte_limit: bool) -> str:
-    if not byte_limit:
-        return value[:size_limit]
     used = 0
     output: list[str] = []
     for character in value:
-        width = len(character.encode("utf-8"))
+        width = _size(character, byte_limit)
         if used + width > size_limit:
             break
         output.append(character)
@@ -1066,7 +1067,7 @@ def _event_body_and_html(
         ]
         lines: list[str] = []
         for item in facts:
-            lines.extend(_event_lines(item, style, catalog))
+            lines.extend(_event_lines(item, style, catalog, limit=limit, byte_limit=byte_limit))
         omitted = len(listed) - len(shown)
         if omitted:
             lines.append(translate(catalog, "and_more", count=omitted))
@@ -1196,7 +1197,7 @@ def _initial_body_and_html(
         ]
         lines.append("")
         for item in facts:
-            lines.extend(_event_lines(item, style, catalog))
+            lines.extend(_event_lines(item, style, catalog, limit=limit, byte_limit=byte_limit))
         shown_cves = len({event.cve_id for group in shown for event in group})
         omitted = max(0, cves - shown_cves)
         hint = _digest_hint(totals, names, style, catalog)
