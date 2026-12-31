@@ -524,32 +524,36 @@ def disputed_clients(db, run_id, include_cvedb_only):
     # Earlier history can hold only a version or an asset ID. Such a record
     # supplies no second label. Verify the membership key and any fields present.
     db.create_function("scan_owner_agrees", 3, owner_agrees)
-    sources = [("scan_assets", "", ())]
+    sources = [("scan_assets", "")]
     tables = {row[0] for row in db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('scan_finding_details','events')")}
-    details = None
-    if "scan_finding_details" in tables and db.execute(
-            "SELECT 1 FROM scan_finding_details WHERE run_id=? LIMIT 1", (run_id,)).fetchone():
-        details = "scan_finding_details"
-    elif "events" in tables and db.execute("SELECT 1 FROM scan_findings WHERE run_id=? LIMIT 1", (run_id,)).fetchone():
-        # Full details expire. Only a new event for this very observation can
-        # supply a second owner. Changed events may retain an older assessment.
-        details = """(SELECT a.run_id,e.asset_id,e.cve_id AS advisory_id,e.payload_json
-            FROM scan_assets a CROSS JOIN events e ON e.asset_id=a.asset_id AND e.run_id=a.run_id
-            WHERE e.event_type='new' AND EXISTS (
-                SELECT 1 FROM scan_findings f WHERE f.run_id=a.run_id AND f.asset_id=a.asset_id
-                AND f.advisory_id=upper(trim(e.cve_id))))"""
+    details = []
+    if "scan_finding_details" in tables:
+        details.append("scan_finding_details")
+    if "events" in tables:
+        # Only consult history for missing observations, even if other details
+        # from this run remain. Changed events can carry an earlier assessment.
+        covered = """EXCEPT SELECT asset_id,upper(trim(advisory_id))
+                     FROM scan_finding_details WHERE run_id=:run""" if details else ""
+        details.append(f"""(
+            WITH missing AS (
+                SELECT asset_id,advisory_id FROM scan_findings WHERE run_id=:run {covered}
+            )
+            SELECT e.run_id,e.asset_id,e.cve_id AS advisory_id,e.payload_json
+            FROM (SELECT DISTINCT asset_id FROM missing) m CROSS JOIN events e ON e.asset_id=m.asset_id
+            WHERE e.run_id=:run AND e.event_type='new'
+            AND (e.asset_id,upper(trim(e.cve_id))) IN (SELECT asset_id,advisory_id FROM missing))""")
     if details:
         hidden = "" if include_cvedb_only else (
             " AND CASE WHEN json_valid(d.payload_json) THEN "
             "json_extract(d.payload_json,'$.applicability') IS NOT 'needs_review' OR "
-            "json_extract(d.payload_json,'$.reason') IS NOT ? OR "
+            "json_extract(d.payload_json,'$.reason') IS NOT :reason OR "
             # A review-only reason cannot hide a conflicting owner for an
             # affected finding that the client page and workbook still count.
             "EXISTS (SELECT 1 FROM scan_findings f WHERE f.run_id=d.run_id AND f.asset_id=d.asset_id "
             "AND f.advisory_id=upper(trim(d.advisory_id)) AND f.applicability='affected') END"
         )
-        sources.append((details, hidden, () if include_cvedb_only else (CVEDB_ONLY_REASON,)))
+        sources.extend((table, hidden) for table in details)
     # The checks below start from saved records. Also catch an indexed member
     # whose corresponding asset is missing or unreadable.
     disputed = {
@@ -562,16 +566,16 @@ def disputed_clients(db, run_id, include_cvedb_only):
         )
         for value in row if isinstance(value, str) and value.strip()
     }
-    for table, visibility, args in sources:
+    for table, visibility in sources:
         for row in db.execute(
             "SELECT c.client_key,c.client,json_extract(d.payload_json,'$.asset.client') "
             f"FROM {table} d LEFT JOIN scan_asset_clients c USING (run_id,asset_id) "
-            f"WHERE d.run_id=?{visibility} AND CASE WHEN json_valid(d.payload_json) THEN "
+            f"WHERE d.run_id=:run{visibility} AND CASE WHEN json_valid(d.payload_json) THEN "
             "(json_type(d.payload_json,'$.asset.asset_id') IS NOT NULL AND "
             "json_extract(d.payload_json,'$.asset.asset_id') IS NOT d.asset_id) OR "
             "NOT scan_owner_agrees(c.client_key,c.client,CASE WHEN json_type(d.payload_json,'$.asset.client') IS NULL "
             "THEN c.client ELSE json_extract(d.payload_json,'$.asset.client') END) END",
-            (run_id, *args),
+            {"run": run_id, "reason": CVEDB_ONLY_REASON},
         ):
             disputed.update(value.strip().casefold() for value in row if isinstance(value, str) and value.strip())
     return disputed
@@ -597,7 +601,7 @@ def _detail_conflicts(db, run_id, identifiers):
 
 
 def unverified_owners(db, run_id, identifiers, source, *, by_asset=False, selected=()):
-    """Check both sides of a client filter, including assets the index would leave out."""
+    """Verify every visible row, including negative findings shown beside a ticket."""
     def conflict(key, label, owner):
         if owner_agrees(key, label, owner):
             return False
@@ -610,14 +614,13 @@ def unverified_owners(db, run_id, identifiers, source, *, by_asset=False, select
     db.create_function("scan_owner_conflict", 3, conflict)
     detail, params = _detail_conflicts(db, run_id, identifiers)
     target = "f.asset_id" if by_asset else "f.identifier"
-    applicable = "" if by_asset else "AND f.applicability IN ('affected','needs_review') "
     scope = "AND f.identifier IN (SELECT value FROM json_each(?)) " if identifiers is not None else ""
     args = (json.dumps(list(identifiers)),) if identifiers is not None else ()
     return {row[0] for row in db.execute(
         f"SELECT DISTINCT {target} FROM {source.table} f "
         "LEFT JOIN scan_asset_clients c ON c.run_id=f.run_id AND c.asset_id=f.asset_id "
         "LEFT JOIN scan_assets a ON a.run_id=f.run_id AND a.asset_id=f.asset_id "
-        f"WHERE f.run_id=? {scope}{applicable}"
+        f"WHERE f.run_id=? {scope}"
         "AND (CASE WHEN json_valid(a.payload_json) THEN "
         "json_extract(a.payload_json,'$.asset.asset_id') IS NOT f.asset_id OR "
         "scan_owner_conflict(c.client_key,c.client,json_extract(a.payload_json,'$.asset.client')) ELSE 1 END "
@@ -1232,8 +1235,7 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
             "WHERE sf.run_id=? AND sf.identifier=? ORDER BY sf.asset_id LIMIT ?",
             (*source.parameters, scan.run_id, identifier, max(1, min(int(limit), 100))),
         ).fetchall()
-        # The table includes negative results as well as actionable findings.
-        if unverified_owners(db, scan.run_id, (identifier,), source, by_asset=True):
+        if unverified_owners(db, scan.run_id, (identifier,), source):
             if filter_status is not None:
                 filter_status["ownership_unknown"] = True
             return scan, attempt, (), tuple(dict(row, client=None) for row in rows), ()

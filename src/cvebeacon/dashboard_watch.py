@@ -368,7 +368,7 @@ def _scan_assets(path, run_id, asset_ids):
 
 
 def _scan_matches(path, run_id, identifiers, *, include_cvedb_only, clients=(), unassigned=False, owners=False,
-                  filter_status=None):
+                  filter_status=None, ticket=False):
     """Describe the software behind each CVE in one successful scan.
 
     Counts and software follow the selected clients. ``owners`` also lists every
@@ -381,7 +381,9 @@ def _scan_matches(path, run_id, identifiers, *, include_cvedb_only, clients=(), 
 
     def read(db):
         source = _scan_source(db, include_cvedb_only, filter_status, clients=keys, batch=len(names) > 1)
-        unknown = unverified_owners(db, run_id, names, source)
+        # A ticket includes the all-client table. A filtered alert names only
+        # the selected client, even if another client has the same advisory.
+        unknown = unverified_owners(db, run_id, names, source, selected=() if ticket else set(keys))
         matches = {key: {"affected": 0, "needs_review": 0, "assets": [], "ownership_unknown": key in unknown}
                    for key in names}
         for row in db.execute(
@@ -651,7 +653,7 @@ def _cve_context(
         selected_status = {} if clients or unassigned else filter_status
         matches = _scan_matches(inventory, scan.run_id, (identifier,),
                                 include_cvedb_only=config.cvedb_active(), clients=clients,
-                                unassigned=bool(unassigned), filter_status=selected_status) if scan else None
+                                unassigned=bool(unassigned), filter_status=selected_status, ticket=True) if scan else None
         # A filtered ticket may list assets beyond the first page of findings.
         asset_ids = {row["asset_id"] for row in (*findings, *ticket_assets)}
         assets = _scan_assets(inventory, scan.run_id, asset_ids) if asset_ids else {}
@@ -727,7 +729,7 @@ def _cve_context(
         banner=banner,
         error=error,
         can_report=_can_report(),
-        can_statement=_can_statement(),
+        can_statement=_can_statement() and not filter_status.get("ownership_unknown"),
         nvd_url=nvd_url, cve_org_url=cve_url, euvd_url=euvd_url,
     ), status
 

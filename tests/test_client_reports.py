@@ -104,9 +104,13 @@ def test_same_scan_owner_dispute_survives_detail_retention(page, capsys):
     scan(store, EARLY, result("a"), result("b", client="Birch"), result("c", client="Cedar"))
     item = result("a", "CVE-2024-1111", client="Birch")
     disputed = replace(item, asset=replace(item.asset, client="Alder"))
-    late = scan(store, LATE, disputed, result("b", client="Birch"), result("c", client="Cedar"))
-    for pruned in (False, True):
-        if pruned:
+    late = scan(store, LATE, disputed, result("b", client="Birch"), result("c", "CVE-2024-2222", client="Cedar"))
+    for pruned in ("none", "one", "all"):
+        if pruned == "one":
+            with store.transaction() as db:
+                db.execute("DELETE FROM scan_finding_details WHERE run_id=? AND asset_id='a'", (late,))
+                assert db.execute("SELECT COUNT(*) FROM scan_finding_details WHERE run_id=?", (late,)).fetchone()[0] == 1
+        if pruned == "all":
             scan(store, "2025-01-01T00:01:00+00:00", result("a", client="Cedar"))
             with store.transaction() as db:
                 assert not db.execute("SELECT 1 FROM scan_finding_details WHERE run_id=?", (late,)).fetchone()

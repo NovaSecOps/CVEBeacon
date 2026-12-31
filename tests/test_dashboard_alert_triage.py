@@ -138,6 +138,42 @@ def test_whitespace_index_cannot_make_a_named_asset_unassigned(scanned):
     assert "Results incomplete" in page.text and f'/watch/cve/{CVE}' not in page.text
 
 
+def test_mixed_results_share_one_ownership_warning_for_the_ticket_and_statement(tmp_path):
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    store = StateStore(config.database_path)
+    mail = Asset("a", "Acme", "Mail", "1", client="North")
+    docs = Asset("b", "Acme", "Docs", "2", client="West")
+    store.record_scan([
+        QueryResult(mail, (Finding(mail, Vulnerability(CVE), Applicability.AFFECTED, "high", "test"),), ()),
+        QueryResult(docs, (Finding(docs, Vulnerability(CVE), Applicability.NOT_AFFECTED, "high", "test"),), ()),
+    ])
+    with store.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='South',client_key='south' WHERE asset_id='b'")
+    path = f"/watch/cve/{CVE}"
+    for selection in ("", "?client=North"):
+        page = browser.get(path + selection)
+        assert page.status_code == 200 and "No client matched" not in page.text
+        assert "No matching assets" not in page.text and "Client ownership could not be verified" in page.text
+        assert "could not verify client ownership" in plain(block(browser, path + selection, "next"))
+        assert "Generate statement" not in page.text
+    statement = path + "/statement"
+    response = browser.post(statement, data={"csrf": csrf(browser, statement), "template": "builtin"})
+    assert response.status_code == 409 and "Content-Disposition" not in response.headers
+
+
+def test_filtered_alert_keeps_a_verified_client_outside_another_dispute(scanned):
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"),
+         Asset("b", "Acme", "DocsVerified", "2", client="West"))
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='South',client_key='south' WHERE asset_id='a'")
+    west = plain(context(browser, client="West"))
+    assert "DocsVerified" in west and "MailPrivate" not in west
+    assert "could not verify client ownership" not in west
+    assert "could not verify client ownership" in plain(context(browser))
+
+
 def test_negative_finding_does_not_show_a_disputed_owner(scanned):
     from cvebeacon.clients import cve_scan
 
