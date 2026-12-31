@@ -553,6 +553,37 @@ def test_warning_cannot_block_a_previously_fitting_alert_or_its_successor(tmp_pa
     assert "Verify current owners" in json.loads(wire.calls[1][3])["content"]
 
 
+def test_client_lookup_batches_distinct_alerts_and_scopes_ownership_warnings(tmp_path, secrets, monkeypatch):
+    cfg = replace(config(tmp_path), notifications=tuple(channel(p, batch_size=256) for p in ("slack", "discord")))
+    path = tmp_path / "core.db"
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    names = [f"CVE-2026-{i}" for i in range(1000, 1256)]
+    findings = tuple(Finding(asset, Vulnerability(name), Applicability.AFFECTED, "high", "exact") for name in names)
+    StateStore(path).record_scan([QueryResult(asset, findings, ())])
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE scan_finding_details SET advisory_id=lower(advisory_id)")
+        db.execute("UPDATE scan_finding_details SET payload_json=json_set(payload_json,'$.asset.client','Other') "
+                   "WHERE advisory_id='cve-2026-1111'")
+    calls = []
+    original = service.affected_clients_and_unassigned
+
+    def counted(reader, identifiers, **kwargs):
+        calls.append(identifiers)
+        return original(reader, identifiers, **kwargs)
+
+    monkeypatch.setattr(service, "affected_clients_and_unassigned", counted)
+    result = dispatch(cfg, path, Wire(), Clock())
+    assert result["attempted"] == service.MAX_ATTEMPTS_PER_RUN and not result["errors"]
+    assert len(calls) == 1 and sorted(calls[0]) == names
+    with ledger(cfg, readonly=True) as db:
+        messages = [row[0] for row in db.execute("SELECT text FROM deliveries")]
+    assert len(messages) == 512
+    assert sum("could not be verified" in text for text in messages) == 2
+    for text in messages:
+        assert ("Affected clients: North" in text) == ("CVE-2026-1111" not in text)
+        assert "Other" not in text
+
+
 def test_repeated_events_share_one_client_lookup_per_read_snapshot(tmp_path, secrets, monkeypatch):
     cfg, clock, wire = config(tmp_path, ("discord", "slack")), Clock(), Wire()
     path = core(tmp_path, count=3)

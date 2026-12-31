@@ -615,6 +615,7 @@ def _verified_names(db, run_id, requested, source=_ALL_SCAN_ROWS, status=None):
     if unknown and status is not None:
         status["incomplete"] = True
         status["ownership_unknown"] = True
+        status["unverified_identifiers"] = unknown
     return {key: name for key, name in requested.items() if key not in unknown}
 
 
