@@ -24,7 +24,7 @@ from ..clients import (
     inventory_note,
     unassigned_impacts_for,
 )
-from ..errors import ConfigurationError
+from ..errors import ConfigurationError, StateError
 from ..http import HttpClient, HttpResult
 from .channels import ChannelConfig, channel_map, validate_webhook_url
 from .messages import (
@@ -917,8 +917,11 @@ def _channel_messages(
     store: WatchStore | None = None,
     initial: InitialDigest | None = None,
 ) -> tuple[OutgoingMessage, ...]:
+    if initial and initial.saved_messages:
+        # Retry and count the original cards even when inventory context changed.
+        return initial.saved_messages
     saved = ()
-    if channel.type == "teams_bot" and store is not None:
+    if initial is None and channel.type == "teams_bot" and store is not None:
         try:
             saved = store.teams_bot_saved_messages(
                 channel.name, channel.options["tenant_id"], channel.options["app_id"],
@@ -926,9 +929,6 @@ def _channel_messages(
             )
         except Exception:
             raise DeliveryFailure("Teams bot batch state could not be read") from None
-        if initial and saved:
-            # Retry and count the original cards even if current scan context would change the split.
-            return saved
         covered = {identifier for message in saved for identifier in message.event_ids}
         events = tuple(event for event in events if event.event_id not in covered)
     return saved + build_messages(
@@ -1215,15 +1215,22 @@ def deliver_pending(
                     events_sent += len(chunk)
                     pace_needed = True
             else:
-                digest = store.claim_initial_digest(
-                    channel.name,
-                    catalogs=config.watch.sources,
-                    now=now,
-                    max_items=channel.max_items,
-                    include_ambiguous=include_ambiguous,
-                    **({"bot_identity": (channel.options["tenant_id"], channel.options["app_id"])}
-                       if channel.type == "teams_bot" else {}),
-                )
+                try:
+                    digest = store.claim_initial_digest(
+                        channel.name,
+                        catalogs=config.watch.sources,
+                        now=now,
+                        max_items=channel.max_items,
+                        include_ambiguous=include_ambiguous,
+                        **({"bot_identity": (channel.options["tenant_id"], channel.options["app_id"])}
+                           if channel.type == "teams_bot" else {}),
+                    )
+                except StateError:
+                    if channel.type != "teams_bot":
+                        raise
+                    error = "Teams bot batch state could not be read"
+                    stop_channel = True
+                    digest = None
                 if digest is not None:
                     sample, digest_clients, digest_unassigned = _inventory_context(config, digest.events, language)
                     digest = replace(digest, events=sample)
@@ -1347,8 +1354,14 @@ def deliver_pending(
                         unassigned_assets=batch_unassigned,
                         store=store,
                     )
-                except (MessageTooLarge, DeliveryFailure) as exc:
-                    error = exc.category if isinstance(exc, DeliveryFailure) else MESSAGE_TOO_LARGE
+                except DeliveryFailure as exc:
+                    # No group could be selected from the saved cards. Leave all
+                    # rows due, including those beyond this run's message cap.
+                    error = exc.category
+                    stop_channel = True
+                    break
+                except MessageTooLarge:
+                    error = MESSAGE_TOO_LARGE
                     identifiers = tuple(event.event_id for event in batch)
                     was_ambiguous = any(
                         event.status == "ambiguous" for event in batch

@@ -678,8 +678,41 @@ def test_presend_storage_failure_is_retryable(raw, tmp_path, monkeypatch, stage,
         raise StateError("synthetic storage failure")
     monkeypatch.setattr(store, stage, fail)
     report = deliver_pending(cfg, store, mock_client(connector), clock=lambda: NOW)
-    assert report.failed and rows(store)[0][1] == "failed"
+    assert report.failed and report.channels[0].error
+    if stage == "teams_bot_saved_messages":
+        assert rows(store) == [("bot", "pending", 0, None)]
+    else:
+        assert rows(store)[0][1] == "failed"
     assert not connector.matching("/activities")
+
+
+@pytest.mark.parametrize("initial", [False, True])
+def test_unreadable_saved_cards_preserve_every_due_retry(raw, tmp_path, monkeypatch, initial):
+    raw["grouping"] = "event"
+    cfg = config(raw, tmp_path)
+    ids = tuple(f"CVE-2026-{i:04}" for i in range(1, 12))
+    store = seed(cfg, identifiers=ids, initial=initial)
+    connector = Connector()
+
+    def snapshot():
+        with sqlite3.connect(store.path) as db:
+            return db.execute("SELECT * FROM watch_delivery ORDER BY event_id").fetchall()
+
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE watch_delivery SET status='failed',attempts=9,last_error='Connection failed',updated_at=?",
+                   ((NOW - timedelta(days=1)).isoformat(),))
+    before = snapshot()
+
+    def fail(*args, **kwargs):
+        raise StateError("synthetic storage failure")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "teams_bot_saved_messages", fail)
+        report = deliver_pending(cfg, store, mock_client(connector), clock=lambda: NOW)
+    assert report.failed and report.channels[0].error and not connector.requests
+    assert report.channels[0].given_up == 0 and snapshot() == before
+    retried = deliver_pending(cfg, store, mock_client(connector), clock=lambda: NOW, sleep=lambda _: None)
+    assert not retried.failed and retried.channels[0].events == (11 if initial else 10)
 
 
 @pytest.mark.parametrize("initial", [False, True])

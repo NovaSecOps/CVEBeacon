@@ -3002,7 +3002,7 @@ class WatchStore:
             return conversation_id
 
     def teams_bot_saved_messages(
-        self, channel: str, tenant: str, app: str, event_ids: Iterable[int],
+        self, channel: str, tenant: str, app: str, event_ids: Iterable[int], *, db=None,
     ) -> tuple[Any, ...]:
         """Restore immutable card batches so new pending events cannot merge into retries."""
         from .messages import OutgoingMessage
@@ -3011,7 +3011,7 @@ class WatchStore:
         if not selected:
             return ()
         output = []
-        with closing(self._connect_readonly()) as db:
+        with (nullcontext(db) if db is not None else closing(self._connect_readonly())) as db:
             rows = db.execute(
                 "SELECT b.event_ids_json,b.messages_json FROM watch_teams_bot_batch b "
                 "WHERE b.channel=? AND b.tenant_id=? AND b.app_id=? AND EXISTS ("
@@ -3444,6 +3444,16 @@ class WatchStore:
                     ", ".join(order),
                     (*parameters, *sampled_cves),
                 ).fetchall()
+                # Read saved cards before claiming the digest. A read failure
+                # rolls back the transaction without spending any retry attempts.
+                saved_messages = ()
+                if bot_identity is not None:
+                    try:
+                        saved_messages = self.teams_bot_saved_messages(
+                            channel, *bot_identity, (row["id"] for row in sampled), db=db,
+                        )
+                    except Exception:
+                        raise StateError("Teams bot batch state could not be read") from None
                 if bot_identity is not None and frozen is None:
                     # SQL owns the full backlog; only the display sample becomes views.
                     db.execute(
@@ -3483,6 +3493,7 @@ class WatchStore:
                     cves,
                     total,
                     prior_ambiguous,
+                    saved_messages,
                 )
         except _ClaimConflict:
             return None
