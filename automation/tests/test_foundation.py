@@ -98,7 +98,8 @@ def test_permitted_partial_input_is_visible_on_operational_run(tmp_path):
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_declared_nested_omissions_are_not_missing_private_inputs(tmp_path, monkeypatch, legacy):
+@pytest.mark.parametrize("identical", [False, True])
+def test_declared_nested_omissions_are_not_missing_private_inputs(tmp_path, monkeypatch, legacy, identical):
     from cvebeacon_automation import pipeline
 
     if legacy:
@@ -107,9 +108,18 @@ def test_declared_nested_omissions_are_not_missing_private_inputs(tmp_path, monk
     config = replace(config, sources=(replace(config.sources[0], allow_partial=True),))
     write_snapshot(source, [dict(asset_id="a", purl="pkg:pypi/example@1.0")], source_id="host-a",
                    collector="merge", omissions=["host-a", "missing-input"])
+    original = manifest_path(source).read_bytes()
+    if identical:
+        other = tmp_path / "other.json"
+        write_snapshot(other, [dict(asset_id="a", purl="pkg:pypi/example@1.0")],
+                       source_id="other", collector="synthetic")
+        config = replace(config, sources=(*config.sources, Source("other", snapshot=other)))
     assert run_pipeline(config, scanner=lambda _: 0) == 0
     assert status(config.state_dir)["sources"]["host-a"]["status"] == "partial"
-    assert read_snapshot(config.inventory_path, allow_partial=True).manifest["omissions"] == ["host-a", "missing-input"]
+    assert manifest_path(source).read_bytes() == original
+    merged = read_snapshot(config.inventory_path, allow_partial=True)
+    assert len(merged.records) == 1
+    assert merged.manifest["omissions"] == ["host-a", "missing-input"]
 
 
 @pytest.mark.parametrize("partial", ["omitted", "declared", "complete"])

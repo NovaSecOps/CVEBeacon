@@ -74,6 +74,7 @@ def _check_input(filename, source, entry):
     entry.update(status="using_previous" if entry.get("collection") == "failed" else manifest["status"],
                  snapshot_status=manifest["status"], observed_at=manifest["observed_at"],
                  generated_at=manifest["generated_at"])
+    return manifest
 
 
 def _input_failure(state, source, exc):
@@ -107,54 +108,43 @@ def _drop_unavailable(inputs, state, *, missing=()):
     return bool(failed)
 
 
-def _legacy_missing(inputs, candidate, manifest, max_age):
-    """Extensions 0.7.0 combines missing files and upstream omissions in one list."""
-    omissions = set(manifest["omissions"])
-    suspects = {path for path, source in inputs.items() if source.id in omissions}
-    if not suspects or "missing-input" not in omissions:
-        return set()
-    # A missing input adds both its name and "missing-input". Accept those
-    # labels as upstream only when declared and the source demonstrably took
-    # part. Identical records from different inputs coalesce during a merge.
-    rows = {row["asset_id"]: row for row in read_snapshot(
-        candidate, allow_partial=True, max_age_seconds=max_age).records}
-    declared, owners, missing = set(), {}, set()
+def _merge_labels(sources, inputs, manifests):
+    """Keep legacy missing-file labels distinct from upstream omissions."""
+    labels = {path: source.id for path, source in inputs.items()}
+    if _TRACK_MISSING_INPUTS:
+        return labels
+    # Extensions 0.7.0 reports missing inputs by source ID in the omissions
+    # list. Only rename collisions in the validated scratch copies. Neither
+    # the original sources nor the published omissions use these local IDs.
+    declared = {"missing-input"}
+    for manifest in manifests.values():
+        declared.update(manifest["omissions"])
+    reserved = declared | {source.id for source in sources}
+    names = (str(i) for i in range(len(reserved) + len(inputs)) if str(i) not in reserved)
     for path, source in inputs.items():
-        try:
-            snapshot = read_snapshot(path, allow_partial=source.allow_partial, max_age_seconds=max_age)
-        except FileNotFoundError:
-            missing.add(path)
-            continue
-        if snapshot.manifest["source_id"] != source.id:
-            missing.add(path)
-            continue
-        declared.update(snapshot.manifest["omissions"])
-        for row in snapshot.records:
-            key = row["asset_id"]
-            if rows.get(key) != row:
-                missing.add(path)
-            else:
-                owners[key] = path if key not in owners else None
-    proven = set(owners.values())
-    return missing | {path for path in suspects if path not in proven
-                      or inputs[path].id not in declared or "missing-input" not in declared}
+        if source.id in declared:
+            labels[path] = next(names)
+            atomic(manifest_path(path), contract.json_bytes(dict(manifests[path], source_id=labels[path])))
+    return labels
 
 
-def _publish_current(config, core, state, inputs, candidate):
+def _publish_current(config, core, state, inputs, candidate, manifests):
     """Exclude expired sources before checking conflicts and again before publishing."""
+    labels = _merge_labels(config.sources, inputs, manifests)
     while True:
         _drop_unavailable(inputs, state)
+        active = {source.id: labels[path] for path, source in inputs.items()}
         max_age = max(source.max_age_seconds for source in inputs.values())
         missing = set()
         try:
             manifest = merge_snapshots(
                 list(inputs), candidate, source_id="automation-merged",
-                expected_sources=[source.id for source in config.sources],
+                expected_sources=[active.get(source.id, source.id) for source in config.sources],
                 max_age_seconds=max_age, allow_partial=True,
                 **({"missing_inputs": missing} if _TRACK_MISSING_INPUTS else {}),
             )
             if not _TRACK_MISSING_INPUTS:
-                missing = _legacy_missing(inputs, candidate, manifest, max_age)
+                missing.update(path for path in inputs if labels[path] in manifest["omissions"])
         except _INPUT_ERRORS:
             if not _TRACK_MISSING_INPUTS:
                 # A merge with no surviving records cannot return an omissions list.
@@ -237,21 +227,23 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                 raise AutomationError("required_inventory_unavailable")
             directory(config.inventory_path.parent)
             with tempfile.TemporaryDirectory(prefix=".pipeline-", dir=config.state_dir) as scratch:
-                inputs = {}
+                inputs, manifests = {}, {}
                 for index, (filename, source) in enumerate(accepted):
                     private = Path(scratch) / f"source-{index}.json"
                     try:
                         atomic(private, read_bytes(filename))
                         atomic(manifest_path(private), read_bytes(manifest_path(filename), 65536))
                         # The copy may have changed or expired since the first read.
-                        _check_input(private, source, state["sources"][source.id])
+                        manifest = _check_input(private, source, state["sources"][source.id])
+                        if not _TRACK_MISSING_INPUTS:
+                            manifests[private] = manifest
                     except _INPUT_ERRORS as exc:
                         _input_failure(state, source, exc)
                         if source.required:
                             raise
                         continue
                     inputs[private] = source
-                partial = _publish_current(config, core, state, inputs, Path(scratch) / "merged.json")
+                partial = _publish_current(config, core, state, inputs, Path(scratch) / "merged.json", manifests)
             code = scanner(config) if scanner else core_scan(config, partial_inventory=partial)
             state["core_exit"] = code
             if code != 0:
