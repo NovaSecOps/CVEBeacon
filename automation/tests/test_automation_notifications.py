@@ -453,6 +453,55 @@ def test_only_visible_reviews_contribute_client_names_to_notifications(tmp_path,
         assert "Affected clients: North, South" in json.loads(wire.calls[-1][3])["content"]
 
 
+def test_legacy_warning_still_applies_with_another_uncertain_advisory(monkeypatch):
+    from cvebeacon.clients import ClientImpact, ClientImpacts
+
+    def legacy(reader, identifiers, *, include_cvedb_only, filter_status):
+        filter_status.update(uncertain={"TWO"}, incomplete=True)
+        return {"ONE": ClientImpacts((ClientImpact("North", 1, "affected"),))}, {}
+
+    monkeypatch.setattr(service, "affected_clients_and_unassigned", legacy)
+    context = service._client_context(None, ("ONE", "TWO", "THREE"), False)
+    assert context["ONE"][0] is None
+    assert "could not be verified" in context["ONE"][1]
+    assert "could not be verified" in context["TWO"][1]
+    assert context["THREE"] == (None, "")
+
+
+@pytest.mark.parametrize("damaged", ["bad", b"bad"])
+def test_valid_held_alert_precedes_unreadable_alert_without_replay(tmp_path, secrets, damaged):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg = replace(config(tmp_path), notifications=(channel("discord", batch_size=2),))
+    path, clock, wire = core(tmp_path, count=2), Clock(), Wire()
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE events SET cve_id='CVE-2026-120'||event_id, "
+                   "payload_json=json_set(payload_json,'$.reason',?)", (CVEDB_ONLY_REASON,))
+    assert dispatch(cfg, path, wire, clock)["channels"]["discord"]["waiting_for_source"] == 2
+    with ledger(cfg) as db, db:
+        row, saved = db.execute("SELECT rowid,text FROM deliveries ORDER BY rowid DESC LIMIT 1").fetchone()
+        db.execute("UPDATE deliveries SET text=? WHERE rowid=?", (damaged, row))
+
+    def resume():
+        enabled = SimpleNamespace(cvedb_active=lambda: True)
+        return service.dispatch(cfg, path, enabled, transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+
+    for attempts in (1, 0):
+        result = resume()
+        assert result["attempted"] == attempts
+        assert result["errors"] == {"discord": "event_preparation_failed"}
+        assert result["channels"]["discord"]["waiting_for_source"] == 1
+    with ledger(cfg) as db, db:
+        assert db.execute("SELECT text FROM deliveries WHERE rowid=?", (row,)).fetchone()[0] == damaged
+        db.execute("UPDATE deliveries SET text=? WHERE rowid=?", (saved, row))
+    result = resume()
+    assert result["attempted"] == 1 and not result["errors"]
+    assert resume()["attempted"] == 0
+    assert len(wire.calls) == 2
+    for index, call in enumerate(wire.calls, 1):
+        assert f"CVE-2026-120{index}" in json.loads(call[3])["content"]
+
+
 def test_held_alert_omits_labels_from_core_without_owner_verification(tmp_path, secrets, monkeypatch):
     from cvebeacon.clients import ClientImpact, ClientImpacts
     from cvebeacon.optional_sources import CVEDB_ONLY_REASON

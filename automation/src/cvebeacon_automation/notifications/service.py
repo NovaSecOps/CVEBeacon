@@ -131,6 +131,7 @@ def _client_context(reader, identifiers, cvedb):
     uncertain = disputed | status.get("uncertain", set())
     # Older Core versions supplied labels without checking saved ownership.
     if clients and not (status.get("ownership_verified") or disputed):
+        uncertain.update(clients)
         clients = {}
         status["incomplete"] = True
     result = {}
@@ -159,10 +160,19 @@ def _prepare_events(reader, connection, target, cursor, clock, core_config, clie
             yield key, split_message(with_clients(text, clients, warning, limit=message_limit(channel)), channel)
 
     if cvedb:
-        held = [(row, *waiting_event(row["text"])) for row in waiting(connection, target)]
+        held = []
+        failure = None
+        try:
+            for row in waiting(connection, target):
+                held.append((row, *waiting_event(row["text"])))
+        except AutomationError as exc:
+            # Release the valid prefix and leave the damaged row untouched.
+            failure = exc
         for row, parts in with_parts(held):
             prepare(connection, target, row["event_key"], parts, _timestamp(clock),
                     other=True, waiting_row=row["rowid"])
+        if failure:
+            raise failure
     position = (cursor["cursor_id"], cursor["cursor_run"])
     resume = None
     confirmed, other, deferred, groups = [], [], [], {}

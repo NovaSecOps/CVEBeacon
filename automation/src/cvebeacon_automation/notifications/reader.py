@@ -115,6 +115,8 @@ def waiting_event(text):
     """Read the fixed, single-line fields saved by this and earlier ledgers."""
     # Labels are flattened before deferral. Discard any old client lines and
     # warnings after KEV, even when retention has removed the original event.
+    if not isinstance(text, str):
+        raise AutomationError("invalid_waiting_event")
     lines = text.split("\n", 8)
     if len(lines) < 8 or not lines[3].startswith("Advisory: ") or not lines[7].startswith("KEV: "):
         raise AutomationError("invalid_waiting_event")
