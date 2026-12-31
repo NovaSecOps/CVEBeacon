@@ -56,6 +56,22 @@ def test_priorities_span_pages_keep_links_and_leave_table_and_print_alone(page, 
     assert printed.count('<article class="card progress-client break"') == 7
 
 
+def test_departed_priority_shows_same_inventory_notice_as_table(tmp_path):
+    from cvebeacon import dashboard
+    from watch_support import write_config
+    config = write_config(tmp_path)
+    config.inventory.path.write_text("asset_id,vendor,product,version,client\nb,Acme,Example,1,Birch\n")
+    app = dashboard.create_app(config)
+    store = StateStore(config.database_path)
+    scan(store, THEN, result("a", client="Alder"), result("b", client="Birch"))
+    scan(store, NOW, result("a", "CVE-2026-1234", client="Alder"), result("b", client="Birch"))
+    text = body(app.test_client(), date="2026-10-02")
+    assert "Alder No longer in the inventory" in plain(overview(text)[0][0])
+    assert "Birch No longer in the inventory" not in plain(text)
+    assert "Alder" in plain(section(text))
+    assert "No longer in the inventory" in plain(section(text))
+
+
 def test_priority_order_is_bounded_and_deterministic_without_reordering_rows():
     rows = [row("Zulu", now=(1, 1, 0, 0, 0, 0, 0)), row("New", added=2),
             row("Affected", now=(3, 0, 0, 3, 0, 0, 0)),

@@ -45,7 +45,7 @@ you save the inventory.
 
 The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
-snapshot file. Its detail reads “An inventory is set up.” The check does not
+snapshot file. Its detail reads “Inventory file found.” The check does not
 read the inventory. If a snapshot folder cannot be listed, Home shows Unknown;
 individual snapshots that fail validation are skipped and make the scan incomplete.
 Check scan status at the top of Home. A client is optional. A no-client-only inventory can complete

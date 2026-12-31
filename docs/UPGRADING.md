@@ -426,8 +426,8 @@ allow `CVEBeacon/0.7.0`, `CVEBeacon-web-detect/0.7.0` and
   a finding. Dismissed findings stay in the totals. Check the scan date and
   coverage before treating a short list as a complete picture.
 - Current scan results follow save order, even after a clock correction.
-  If scans were saved with incorrect times on 0.6.x, check the clock and
-  run a successful scan to refresh the saved evidence. If 0.6.0 already
+  If scans were saved with incorrect times on 0.6.x or earlier, check the clock and
+  run a successful scan to refresh the saved evidence. If a previous version already
   discarded details needed for a STIX export, the export stops and keeps
   your previous file until the evidence can be verified. Date and month
   comparisons still use recorded UTC times.

@@ -173,7 +173,7 @@ Dismissed findings are included.</p>
 <p class="muted">Showing {{ report.priorities|length }} of {{ report.priority_total }} clients with known exploitation, new advisories or rising counts.</p>
 <ol>
 {% for item in report.priorities %}
-<li><a href="{{ url_for(endpoint, client=item.name, **selection) }}">{{ item.name }}</a>
+<li><a href="{{ url_for(endpoint, client=item.name, **selection) }}">{{ item.name }}</a>{{ inventory_status(item) }}
 <p>{{ item.reasons|join(' · ') }}</p>
 {% if item.notes %}<p class="muted">{{ item.notes|join(' ') }}</p>{% endif %}
 </li>
