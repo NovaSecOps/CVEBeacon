@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import sys
 import tempfile
@@ -37,13 +37,49 @@ def core_scan(config: Config) -> int:
     return code
 
 
+@contextmanager
+def _run_health(config):
+    """Keep the saved status running until the last notification has settled."""
+    previous = status(config.state_dir)
+    state = dict(version=1, status="running", started_at=now(), ended_at=None, core_exit=None,
+                 sources={}, failures=[], consecutive_failures=previous.get("consecutive_failures", 0))
+    save(config.state_dir, state)
+    try:
+        yield state, previous
+    except BaseException:
+        state["status"] = "interrupted"
+        state["failures"].append("pipeline_interrupted")
+        raise
+    finally:
+        state["ended_at"] = now()
+        failures = state["consecutive_failures"]
+        state["consecutive_failures"] = 0 if state["status"] == "operational" else min(failures + 1, 10**9)
+        save(config.state_dir, state)
+
+
+def _check_input(filename, source, entry):
+    snapshot = read_snapshot(filename, max_age_seconds=source.max_age_seconds, allow_partial=source.allow_partial)
+    manifest = snapshot.manifest
+    if manifest["source_id"] != source.id:
+        raise AutomationError("source_identity_mismatch")
+    entry.update(status="using_previous" if entry.get("collection") == "failed" else manifest["status"],
+                 snapshot_status=manifest["status"], observed_at=manifest["observed_at"],
+                 generated_at=manifest["generated_at"])
+
+
+def _input_failure(state, source, exc):
+    category = "source_invalid"
+    if isinstance(exc, FileNotFoundError):
+        category = "source_missing"
+    elif str(exc) == "snapshot is stale or has invalid future timestamps":
+        category = "source_stale_or_future"
+    state["sources"][source.id].update(status="stale_missing_or_invalid", failure_category=category)
+    state["failures"].append(category + ":" + source.id)
+
+
 def run_pipeline(config: Config, *, scanner=None) -> int:
     directory(config.state_dir)
-    with lock(config.state_dir / "automation.lock"), ExitStack() as resources:
-        previous = status(config.state_dir)
-        state = dict(version=1, status="running", started_at=now(), ended_at=None, core_exit=None,
-                     sources={}, failures=[], consecutive_failures=previous.get("consecutive_failures", 0))
-        save(config.state_dir, state)
+    with lock(config.state_dir / "automation.lock"), ExitStack() as resources, _run_health(config) as (state, previous):
         code = 2
         try:
             core = load_core(config.core_config)
@@ -76,7 +112,7 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                 prior = previous.get("sources", {}).get(source.id, {})
                 if "last_collection_success" in prior:
                     entry["last_collection_success"] = prior["last_collection_success"]
-                acquisition_failed = False
+                state["sources"][source.id] = entry
                 try:
                     outcome = collect(config, source)
                     if source.kind in {"ssh", "registry", "kubernetes"}:
@@ -85,27 +121,18 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                         if isinstance(outcome, dict):
                             entry.update((key, outcome[key]) for key in ("generation", "images") if key in outcome)
                 except (AutomationError, ExtensionError, OSError):
-                    acquisition_failed = True
                     entry["collection"] = "failed"
                     state["failures"].append("collection_failure:" + source.id)
                     if source.required:
                         required_failed = True
                 try:
                     filename = source.snapshot if source.kind == "snapshot" else current_snapshot(config.staging_dir, source.id)
-                    snapshot = read_snapshot(filename, max_age_seconds=source.max_age_seconds, allow_partial=source.allow_partial)
-                    if snapshot.manifest["source_id"] != source.id:
-                        raise AutomationError("source_identity_mismatch")
-                    entry.update(status="using_previous" if acquisition_failed else snapshot.manifest["status"],
-                                 observed_at=snapshot.manifest["observed_at"], generated_at=snapshot.manifest["generated_at"])
+                    _check_input(filename, source, entry)
                     # Private copies prevent a concurrent upload/replacement changing merge inputs.
                     accepted.append((filename, source))
                 except (AutomationError, ExtensionError, OSError) as exc:
-                    category = "source_missing" if isinstance(exc, FileNotFoundError) else "source_stale_or_future" if str(exc) == "snapshot is stale or has invalid future timestamps" else "source_invalid"
-                    entry["status"] = "stale_missing_or_invalid"
-                    entry["failure_category"] = category
-                    state["failures"].append(category + ":" + source.id)
+                    _input_failure(state, source, exc)
                     required_failed |= source.required
-                state["sources"][source.id] = entry
             if required_failed or not accepted:
                 raise AutomationError("required_inventory_unavailable")
             directory(config.inventory_path.parent)
@@ -113,18 +140,14 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                 inputs = []
                 for index, (filename, source) in enumerate(accepted):
                     private = Path(scratch) / f"source-{index}.json"
-                    atomic(private, read_bytes(filename))
-                    atomic(manifest_path(private), read_bytes(manifest_path(filename), 65536))
-                    # Same freshness/source policy after copy; altered pairs fail before publication.
-                    copied = read_snapshot(private, max_age_seconds=source.max_age_seconds, allow_partial=source.allow_partial)
-                    if copied.manifest["source_id"] != source.id:
-                        raise AutomationError("source_identity_mismatch")
-                    # Describe the validated copy actually used for the merge, including fallback inputs.
-                    entry = state["sources"][source.id]
-                    entry.update(snapshot_status=copied.manifest["status"], observed_at=copied.manifest["observed_at"],
-                                 generated_at=copied.manifest["generated_at"])
-                    if entry["status"] != "using_previous":
-                        entry["status"] = copied.manifest["status"]
+                    try:
+                        atomic(private, read_bytes(filename))
+                        atomic(manifest_path(private), read_bytes(manifest_path(filename), 65536))
+                        # The copy may have changed or expired since the first read.
+                        _check_input(private, source, state["sources"][source.id])
+                    except (AutomationError, ExtensionError, OSError) as exc:
+                        _input_failure(state, source, exc)
+                        raise
                     inputs.append(private)
                 candidate = Path(scratch) / "merged.json"
                 merge_snapshots(inputs, candidate, source_id="automation-merged", expected_sources=[source.id for source in config.sources],
@@ -155,15 +178,6 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
             state["status"] = "skipped_locked" if isinstance(exc, AutomationError) and exc.category == "locked" else "failed"
             state["failures"].append(exc.category if isinstance(exc, AutomationError) else "pipeline_validation_failure")
             code = 75 if isinstance(exc, AutomationError) and exc.category == "locked" else 2
-        except BaseException:
-            state["status"] = "interrupted"
-            state["failures"].append("pipeline_interrupted")
-            code = 130
-            raise
-        finally:
-            state["ended_at"] = now()
-            state["consecutive_failures"] = 0 if code == 0 else state["consecutive_failures"] + 1
-            save(config.state_dir, state)
         if config.operations.get("enabled") and config.notifications and state["status"] in {"operational", "coverage_warning", "degraded", "failed"}:
             from .notifications.service import operational
             try:
@@ -175,6 +189,4 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                 state["failures"].append("operational_notification_failure")
             if code == 0 and state["operations"]["unhealthy"]:
                 code, state["status"] = 5, "degraded"
-            state["consecutive_failures"] = 0 if code == 0 else previous.get("consecutive_failures", 0) + 1
-            save(config.state_dir, state)
         return code

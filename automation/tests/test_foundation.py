@@ -97,6 +97,85 @@ def test_permitted_partial_input_is_visible_on_operational_run(tmp_path):
     assert summary["partial_sources"] == ["host-a"] and summary["unavailable_sources"] == []
 
 
+def test_health_waits_for_the_final_notification(tmp_path, monkeypatch, capsys):
+    from cvebeacon_automation import cli, config as configuration, pipeline
+    from cvebeacon_automation.notifications import service
+
+    config, _ = setup(tmp_path)
+    config = replace(config, notifications=({"id": "test"},), operations={"enabled": True})
+    monkeypatch.setattr(configuration, "load_config", lambda _: config)
+    monkeypatch.setattr(service, "dispatch", lambda *args: {"unhealthy": False})
+    completed = datetime.now(timezone.utc).isoformat()
+
+    def notify(*args):
+        assert cli.main(["doctor", "--max-age-seconds", "60"]) == 4
+        saved = json.loads(capsys.readouterr().out)
+        assert saved["status"] == "running" and saved["ended_at"] is None
+        monkeypatch.setattr(pipeline, "now", lambda: completed)
+        return {"unhealthy": True}
+
+    monkeypatch.setattr(service, "operational", notify)
+    assert run_pipeline(config, scanner=lambda _: 0) == 5
+    saved = status(config.state_dir)
+    assert saved["status"] == "degraded" and saved["ended_at"] == completed
+    assert saved["consecutive_failures"] == 1
+
+
+def test_interrupted_final_notification_cannot_leave_healthy_state(tmp_path, monkeypatch):
+    from cvebeacon_automation.notifications import service
+
+    config, _ = setup(tmp_path)
+    config = replace(config, notifications=({"id": "test"},), operations={"enabled": True})
+    monkeypatch.setattr(service, "dispatch", lambda *args: {"unhealthy": False})
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(service, "operational", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        run_pipeline(config, scanner=lambda _: 0)
+    saved = status(config.state_dir)
+    assert saved["status"] == "interrupted" and saved["ended_at"] is not None
+    assert saved["core_exit"] == 0 and saved["consecutive_failures"] == 1
+
+
+def test_source_expires_before_merge(tmp_path, monkeypatch):
+    from cvebeacon_automation import health, pipeline
+
+    config, source = setup(tmp_path)
+    config.inventory_path.write_bytes(b"last good inventory")
+
+    def read(path, **options):
+        if path != source:
+            options["now"] = datetime.now(timezone.utc) + timedelta(days=2)
+        return read_snapshot(path, **options)
+
+    monkeypatch.setattr(pipeline, "read_snapshot", read)
+    assert run_pipeline(config, scanner=lambda _: pytest.fail("unexpected scan")) == 2
+    saved = health.report(config.state_dir)
+    assert saved["unavailable_sources"] == ["host-a"]
+    assert saved["sources"]["host-a"]["failure_category"] == "source_stale_or_future"
+    assert config.inventory_path.read_bytes() == b"last good inventory"
+
+
+def test_partial_fallback_is_visible_even_when_required_collection_fails(tmp_path, monkeypatch):
+    from cvebeacon_automation import health, pipeline
+
+    config, source = setup(tmp_path)
+    config = replace(config, sources=(replace(config.sources[0], allow_partial=True),))
+    write_snapshot(source, [dict(asset_id="a", purl="pkg:pypi/example@1.0")], source_id="host-a",
+                   collector="synthetic", omissions=["missing-component"])
+
+    def unavailable(*args):
+        raise OSError("collection failed")
+
+    monkeypatch.setattr(pipeline, "collect", unavailable)
+    assert run_pipeline(config, scanner=lambda _: pytest.fail("unexpected scan")) == 2
+    saved = health.report(config.state_dir)
+    assert saved["partial_sources"] == ["host-a"]
+    assert saved["sources"]["host-a"]["status"] == "using_previous"
+
+
 def test_required_failure_preserves_previous_inventory(tmp_path):
     config, source = setup(tmp_path)
     assert run_pipeline(config, scanner=lambda c: 0) == 0
