@@ -1497,7 +1497,12 @@ def deliver_pending(
                     store.mark_delivery(event_ids, channel.name, "sent", jira_ticket=jira_ticket)
                     events_sent += len(event_ids)
         if channel.type == "teams_bot":
-            store.prune_teams_bot_batches(channel.name, channel.options["tenant_id"], channel.options["app_id"])
+            try:
+                store.prune_teams_bot_batches(channel.name, channel.options["tenant_id"], channel.options["app_id"])
+            except (StateError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                # Cleanup rolls back separately. Preserve prior outcomes and
+                # let other channels continue without replaying sent cards.
+                error = error or "Teams bot batch cleanup failed"
         final_status = _channel_status(store, channel.name)
         summaries.append(
             ChannelSummary(

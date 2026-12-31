@@ -686,6 +686,33 @@ def test_presend_storage_failure_is_retryable(raw, tmp_path, monkeypatch, stage,
     assert not connector.matching("/activities")
 
 
+@pytest.mark.parametrize("column", ["event_ids_json", "messages_json"])
+def test_damaged_saved_batch_does_not_interrupt_other_channels(raw, tmp_path, column):
+    cfg = config(raw, tmp_path)
+    extra = parse_channels({"later": {"type": "webhook", "url": "https://example.com/hook"}}, base=tmp_path)
+    rule = replace(cfg.watch.rules[0], channels=("bot", "later"))
+    cfg = replace(cfg, watch=replace(cfg.watch, channels=(*cfg.watch.channels, *extra), rules=(rule,)))
+    store = seed(cfg)
+    store.save_teams_bot_messages("bot", TENANT, APP, (MESSAGE,))
+    with sqlite3.connect(store.path) as db:
+        db.execute(f"UPDATE watch_teams_bot_batch SET {column}='broken'")
+        if column == "messages_json":
+            db.execute("UPDATE watch_delivery SET status='sent' WHERE channel='bot'")
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        return httpx.Response(200)
+
+    report = deliver_pending(cfg, store, mock_client(respond), clock=lambda: NOW)
+    assert report.failed and report.channels[0].error and "broken" not in report.channels[0].error
+    assert report.channels[1].events == 1 and calls == ["example.com"]
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM watch_teams_bot_batch").fetchone() == (1,)
+        state = db.execute("SELECT status,attempts FROM watch_delivery WHERE channel='bot'").fetchone()
+        assert state == ("sent" if column == "messages_json" else "pending", 0)
+
+
 @pytest.mark.parametrize("initial", [False, True])
 def test_unreadable_saved_cards_preserve_every_due_retry(raw, tmp_path, monkeypatch, initial):
     raw["grouping"] = "event"
