@@ -525,7 +525,21 @@ def disputed_clients(db, run_id, include_cvedb_only):
     # supplies no second label. Verify the membership key and any fields present.
     db.create_function("scan_owner_agrees", 3, owner_agrees)
     sources = [("scan_assets", "", ())]
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'").fetchone():
+    tables = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('scan_finding_details','events')")}
+    details = None
+    if "scan_finding_details" in tables and db.execute(
+            "SELECT 1 FROM scan_finding_details WHERE run_id=? LIMIT 1", (run_id,)).fetchone():
+        details = "scan_finding_details"
+    elif "events" in tables and db.execute("SELECT 1 FROM scan_findings WHERE run_id=? LIMIT 1", (run_id,)).fetchone():
+        # Full details expire. Only a new event for this very observation can
+        # supply a second owner. Changed events may retain an older assessment.
+        details = """(SELECT a.run_id,e.asset_id,e.cve_id AS advisory_id,e.payload_json
+            FROM scan_assets a CROSS JOIN events e ON e.asset_id=a.asset_id AND e.run_id=a.run_id
+            WHERE e.event_type='new' AND EXISTS (
+                SELECT 1 FROM scan_findings f WHERE f.run_id=a.run_id AND f.asset_id=a.asset_id
+                AND f.advisory_id=upper(trim(e.cve_id))))"""
+    if details:
         hidden = "" if include_cvedb_only else (
             " AND CASE WHEN json_valid(d.payload_json) THEN "
             "json_extract(d.payload_json,'$.applicability') IS NOT 'needs_review' OR "
@@ -535,7 +549,7 @@ def disputed_clients(db, run_id, include_cvedb_only):
             "EXISTS (SELECT 1 FROM scan_findings f WHERE f.run_id=d.run_id AND f.asset_id=d.asset_id "
             "AND f.advisory_id=upper(trim(d.advisory_id)) AND f.applicability='affected') END"
         )
-        sources.append(("scan_finding_details", hidden, () if include_cvedb_only else (CVEDB_ONLY_REASON,)))
+        sources.append((details, hidden, () if include_cvedb_only else (CVEDB_ONLY_REASON,)))
     # The checks below start from saved records. Also catch an indexed member
     # whose corresponding asset is missing or unreadable.
     disputed = {
@@ -1218,7 +1232,8 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
             "WHERE sf.run_id=? AND sf.identifier=? ORDER BY sf.asset_id LIMIT ?",
             (*source.parameters, scan.run_id, identifier, max(1, min(int(limit), 100))),
         ).fetchall()
-        if unverified_owners(db, scan.run_id, (identifier,), source):
+        # The table includes negative results as well as actionable findings.
+        if unverified_owners(db, scan.run_id, (identifier,), source, by_asset=True):
             if filter_status is not None:
                 filter_status["ownership_unknown"] = True
             return scan, attempt, (), tuple(dict(row, client=None) for row in rows), ()

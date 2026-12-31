@@ -98,6 +98,24 @@ def test_disputed_ownership_withholds_client_totals_and_workbooks(page, capsys, 
     assert not list((path.parent / "out").iterdir())
 
 
+def test_same_scan_owner_dispute_survives_detail_retention(page, capsys):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, EARLY, result("a"), result("b", client="Birch"), result("c", client="Cedar"))
+    item = result("a", "CVE-2024-1111", client="Birch")
+    disputed = replace(item, asset=replace(item.asset, client="Alder"))
+    late = scan(store, LATE, disputed, result("b", client="Birch"), result("c", client="Cedar"))
+    for pruned in (False, True):
+        if pruned:
+            scan(store, "2025-01-01T00:01:00+00:00", result("a", client="Cedar"))
+            with store.transaction() as db:
+                assert not db.execute("SELECT 1 FROM scan_finding_details WHERE run_id=?", (late,)).fetchone()
+        for client, expected in (("Alder", 503), ("Birch", 503), ("Cedar", 200)):
+            response = browser.get(URL, query_string=dict(month=MONTH, client=client, excel="yes"))
+            assert response.status_code == expected
+        assert run(path) == 2 and "No ZIP written" in capsys.readouterr().err
+
+
 def test_hidden_review_does_not_block_an_unrelated_affected_finding(page):
     path, browser = page
     store = StateStore(path)

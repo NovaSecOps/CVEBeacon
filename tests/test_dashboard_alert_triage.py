@@ -138,6 +138,21 @@ def test_whitespace_index_cannot_make_a_named_asset_unassigned(scanned):
     assert "Results incomplete" in page.text and f'/watch/cve/{CVE}' not in page.text
 
 
+def test_negative_finding_does_not_show_a_disputed_owner(scanned):
+    from cvebeacon.clients import cve_scan
+
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "Mail", "1", client="North"), status=Applicability.NOT_AFFECTED)
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='South',client_key='south' WHERE asset_id='a'")
+    status = {}
+    _, _, clients, findings, ticket = cve_scan(config.database_path, CVE, filter_status=status)
+    assert status.get("ownership_unknown") and not clients and not ticket
+    assert findings[0]["applicability"] == "not_affected" and findings[0]["client"] is None
+    table = plain(block(browser, f"/watch/cve/{CVE}", "findings"))
+    assert "Ownership unknown" in table and "South" not in table
+
+
 def test_disputed_cve_links_to_the_same_all_client_review(scanned):
     config, _, browser = scanned
     scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"))
