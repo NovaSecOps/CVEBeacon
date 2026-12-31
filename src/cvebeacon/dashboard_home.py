@@ -12,6 +12,7 @@ import time
 
 from .alert_groups import risk
 from .errors import CVEBeaconError
+from .inventory import configured_manifest_path
 from .notifications import configured_channels
 from .state import coverage_week_keys
 from .watch.reported import NOTICE_KINDS
@@ -218,6 +219,7 @@ def home_cache_key(config) -> tuple:
         _path_fingerprint(config.watch.database),
         bool(config.watch.enabled),
         _path_fingerprint(inventory_path),
+        _path_fingerprint(configured_manifest_path(inventory)),
         inventory_settings,
         _directory_fingerprint(managed_directory),
         _directory_fingerprint(snapshot_directory) if inventory and inventory.web_snapshots else (),

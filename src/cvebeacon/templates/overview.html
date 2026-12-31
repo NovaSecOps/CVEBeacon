@@ -77,7 +77,9 @@
 {% elif attempt.status == 'failed' %} · Scan saved. A later step failed.{% endif %}</div>
 {% endif %}
 {% if data.inventory_incomplete or data.failed or (data.latest and data.stale) %}
-<div class="home-run">{% if data.inventory_incomplete %}Inventory unavailable. An inventory source could not be read. {% for warning in data.inventory_warnings %}{{ warning }} {% endfor %}{% endif %}
+<div class="home-run">{% if data.inventory_incomplete %}
+{% if data.partial_snapshot %}Inventory incomplete.{% else %}Inventory unavailable. An inventory source could not be read.{% endif %}
+{% for warning in data.inventory_warnings %}{{ warning }} {% endfor %}{% endif %}
 {{ scan_warning(data, show_failure=false, show_stale=not clock_warning) }}{% if data.latest and home.inventory_state == 'uncertain' %}The numbers below come from the last stored result and may be incomplete.{% else %}Current coverage is not known.{% endif %}</div>
 {% endif %}
 {% endif %}
