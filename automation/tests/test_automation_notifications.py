@@ -453,6 +453,30 @@ def test_only_visible_reviews_contribute_client_names_to_notifications(tmp_path,
         assert "Affected clients: North, South" in json.loads(wire.calls[-1][3])["content"]
 
 
+def test_held_alert_omits_labels_from_core_without_owner_verification(tmp_path, secrets, monkeypatch):
+    from cvebeacon.clients import ClientImpact, ClientImpacts
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg, clock, wire = config(tmp_path, ("discord",)), Clock(), Wire()
+    path = tmp_path / "core.db"
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.NEEDS_REVIEW, "high", CVEDB_ONLY_REASON)
+    StateStore(path).record_scan([QueryResult(asset, (finding,), ())])
+    assert dispatch(cfg, path, wire, clock)["channels"]["discord"]["waiting_for_source"] == 1
+
+    def legacy(reader, identifiers, *, include_cvedb_only, filter_status):
+        assert include_cvedb_only
+        filter_status["report_warning"] = ""
+        return {identifiers[0]: ClientImpacts((ClientImpact("South", 1, "needs_review"),))}, {}
+
+    monkeypatch.setattr(service, "affected_clients_and_unassigned", legacy)
+    enabled = SimpleNamespace(cvedb_active=lambda: True)
+    sent = service.dispatch(cfg, path, enabled, transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+    assert sent["attempted"] == 1
+    text = json.loads(wire.calls[0][3])["content"]
+    assert "South" not in text and "Client impact could not be verified" in text
+
+
 @pytest.mark.parametrize("change", ["same", "moved", "legacy"])
 def test_waiting_alert_refreshes_owners_before_first_attempt(tmp_path, secrets, change):
     from cvebeacon.optional_sources import CVEDB_ONLY_REASON

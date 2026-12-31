@@ -571,6 +571,8 @@ def unverified_owners(db, run_id, identifiers, source, *, by_asset=False, select
 
 def _verified_names(db, run_id, requested, source=_ALL_SCAN_ROWS, status=None):
     unknown = unverified_owners(db, run_id, requested, source)
+    if status is not None:
+        status["ownership_verified"] = not unknown
     if unknown and status is not None:
         status["incomplete"] = True
         status["ownership_unknown"] = True

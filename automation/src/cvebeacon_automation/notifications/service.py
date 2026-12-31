@@ -127,6 +127,10 @@ def _client_context(reader, identifier, cvedb):
     clients, _ = affected_clients_and_unassigned(
         reader, (identifier,), include_cvedb_only=cvedb, filter_status=status)
     warnings = [status.get("report_warning") or ""]
+    # Older Core versions supplied labels without checking saved ownership.
+    if clients and not status.get("ownership_verified"):
+        clients = {}
+        status["incomplete"] = True
     if status.get("incomplete") or status.get("unreadable"):
         warnings.append("Client impact could not be verified. Check the inventory before reporting.")
     return clients.get(identifier), "\n".join(filter(None, warnings))

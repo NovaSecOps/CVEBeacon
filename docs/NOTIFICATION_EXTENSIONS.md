@@ -131,7 +131,9 @@ The individual alert contains the asset ID, bounded product/version labels, advi
 ID, material event type, applicability, CVSS score and CISA/EU KEV flags.
 New alerts show clients from the latest successful Core scan for enabled sources.
 If the scan may be incomplete or out of date, or ownership cannot be verified,
-the warning comes before any names. Automation shortens the list or leaves it
+the warning comes before any names. With an older Core that cannot verify
+ownership, Automation sends the alert with a warning and omits the names.
+Automation shortens the list or leaves it
 out to keep whole names and the warning together. A long event may show just
 “Verify owners” in the heading. Unknown fields remain labelled unknown. Payload metadata,
 evidence, references, reasons, source identifiers, collector paths and host
