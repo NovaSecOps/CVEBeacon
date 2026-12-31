@@ -43,9 +43,11 @@ look removed. Older Core versions that lack this option reject a partial run.
 Upgrade Core alongside Automation before using partial inventories.
 
 Keep the published JSON file and its `.manifest.json` together. A scan
-started in the dashboard or directly in Core also checks the manifest.
-If it lists omissions, the scan keeps the previous baseline until a complete
-snapshot arrives. A mismatched pair stops the scan. If you copy only the
+started in the dashboard or directly in Core also checks the manifest,
+including for JSON read through the YAML parser. If it lists omissions, the
+scan keeps the previous baseline until a complete snapshot arrives. Core
+stops if the files disagree or change during the read. Choose a separate
+path for report and STIX exports. If you copy only the
 JSON file, Core cannot infer that the inventory was partial. Use
 `scan --partial-inventory` in that case.
 

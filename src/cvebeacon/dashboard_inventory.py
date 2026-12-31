@@ -659,7 +659,9 @@ def create_blueprint(config):
                 configured_inventory = replace_dataclass(
                     config.inventory, web_snapshots=False, managed_directory=None, managed_users_path=None,
                 )
-                configured = {"count": len(load_inventory(configured_inventory)), "readable": True}
+                warnings = []
+                rows = load_inventory(configured_inventory, managed_warnings=warnings)
+                configured = {"count": len(rows), "readable": True, "warnings": warnings}
             except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                 configured = {"count": None, "readable": False}
             configured["last_saved"] = _saved_at(config.inventory.path)

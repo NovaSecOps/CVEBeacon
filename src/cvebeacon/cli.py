@@ -33,7 +33,8 @@ from .engine import QueryEngine
 from .errors import CVEBeaconError, InventoryValidationError, SchedulingError, SourceError
 from .http import HttpClient
 from .inventory import (
-    PARTIAL_SNAPSHOT, EmptyInventoryError, inspect_inventory, load_inventory, normalize_version, version_note,
+    PARTIAL_SNAPSHOT, EmptyInventoryError, configured_manifest_path, inspect_inventory, load_inventory,
+    normalize_version, version_note,
 )
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id, dashboard_scan_id
@@ -1020,6 +1021,8 @@ def _run_stix_export(args, config: AppConfig) -> int:
         )
     if config.inventory is not None and config.inventory.path is not None:
         protected.add(config.inventory.path)
+        if manifest := configured_manifest_path(config.inventory):
+            protected.add(manifest)
     if destination in protected or destination.is_relative_to(config.inventory_directory):
         raise CVEBeaconError(
             "STIX output cannot overwrite the configuration, inventory or "
@@ -2006,10 +2009,11 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             if warnings:
                 return _ScanWarning(ASSET_WARNINGS)
             return _ScanWarning(OPTIONAL_WARNINGS) if failed or partial else 0
-        results = _run_query(config, assets)
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
-        if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):
+        protected = {inventory_config.path, configured_manifest_path(inventory_config), config.config_path, config.database_path}
+        if path in protected or path.is_relative_to(config.inventory_directory):
             raise CVEBeaconError("report output cannot overwrite inventory, configuration or state")
+        results = _run_query(config, assets)
         (write_xlsx if args.format == "xlsx" else write_json)(
             results, path, vulncheck=config.vulncheck_active(),
             cvedb=config.cvedb_active(),

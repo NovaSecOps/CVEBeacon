@@ -52,6 +52,30 @@ def test_configured_snapshot_checks_the_bytes_used_for_a_scan(tmp_path, state):
     assert bool(warnings) is (state == "partial")
 
 
+@pytest.mark.parametrize("restored", [None, "different", "same"])
+def test_buffered_inventory_cannot_outlive_a_rolled_back_publication(tmp_path, monkeypatch, restored):
+    from cvebeacon import web_inventory
+    from test_web_inventory import snapshot
+
+    path = snapshot(tmp_path / "input", partial=True)
+    data = path.read_bytes()
+    sidecar = path.with_name(path.name + ".manifest.json")
+    original = web_inventory.configured_snapshot_partial
+
+    def rollback(source, buffered, count):
+        assert buffered == data
+        if restored is None:
+            path.unlink()
+        elif restored == "different":
+            path.write_bytes(b'[]')
+        sidecar.unlink()
+        return original(source, buffered, count)
+
+    monkeypatch.setattr(web_inventory, "configured_snapshot_partial", rollback)
+    with pytest.raises(InventoryValidationError, match="changed"):
+        load_inventory(InventoryConfig(path), managed_warnings=[])
+
+
 def test_core_has_no_extension_import_or_dependency():
     root = Path(__file__).parents[1]
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))

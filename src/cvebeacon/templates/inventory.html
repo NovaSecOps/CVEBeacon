@@ -65,6 +65,13 @@
 {% endif %}
 {% if session.pop('review_import', false) %}{% call callout('warning') %}Your session ended before we could process that request. Check the saved lists below.{% endcall %}{% endif %}
 {% if storage_warning %}{% call callout('warning', 'Inventory storage could not be read') %}<p>Check inventory storage and try again.</p>{% endcall %}{% endif %}
+{% if configured and not configured.readable %}
+{% call callout('warning', 'Could not read the configured inventory') %}Check the file and its permissions. If it has a manifest, publish both files together and try again.{% endcall %}
+{% elif configured and configured.warnings %}
+{% call callout('warning', 'Configured inventory is incomplete') %}
+{% for warning in configured.warnings %}<p>{{ warning }}</p>{% endfor %}
+{% endcall %}
+{% endif %}
 {% if web_warnings %}
 {% call callout('warning', 'Some web results are missing') %}
 {% for warning in web_warnings %}<p class="break">{{ warning }}</p>{% endfor %}

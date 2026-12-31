@@ -564,7 +564,7 @@ def _check_manifest(data, manifest):
 
 
 def configured_snapshot_partial(path: Path, data: bytes, count: int) -> bool:
-    """Check a configured JSON inventory against its optional exchange manifest."""
+    """Check a structured inventory against its optional exchange manifest."""
     sidecar = path.with_name(path.name + ".manifest.json")
     try:
         try:

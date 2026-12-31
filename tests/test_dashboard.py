@@ -719,15 +719,16 @@ def test_pending_inventory_without_accounts_renders_home_or_error(setup, path, s
 
 
 @pytest.mark.parametrize("managed", [False, True])
-def test_report_availability_tracks_manifest_only_changes(tmp_path, monkeypatch, managed):
+@pytest.mark.parametrize("suffix", ["json", "yaml"])
+def test_report_availability_tracks_manifest_only_changes(tmp_path, monkeypatch, managed, suffix):
     import hashlib
 
-    path = tmp_path / "inventory.json"
-    sidecar = tmp_path / "inventory.json.manifest.json"
+    path = tmp_path / f"inventory.{suffix}"
+    sidecar = tmp_path / f"{path.name}.manifest.json"
     data = b'[{"asset_id":"a","purl":"pkg:pypi/example@1"}]'
     path.write_bytes(data)
     config_path = tmp_path / "config.toml"
-    config_path.write_text(f"[inventory]\npath='inventory.json'\nmanaged={str(managed).lower()}\n"
+    config_path.write_text(f"[inventory]\npath='{path.name}'\nmanaged={str(managed).lower()}\n"
                            "[state]\ndatabase='state.db'\n", encoding="utf-8")
     config = load_config(config_path)
     app = dashboard.create_app(config)
@@ -747,11 +748,16 @@ def test_report_availability_tracks_manifest_only_changes(tmp_path, monkeypatch,
     assert "Some sources or records were skipped" in blocked and "Generate and download" not in blocked
     home = client.get("/").text
     assert "Some sources or records were skipped" in home and "An inventory source could not be read" not in home
+    assert "Some sources or records were skipped" in client.get("/inventory").text
     response = client.post("/reports", data={"format": "json", "csrf": token})
     assert response.status_code == 409 and "Content-Disposition" not in response.headers
     sidecar.write_text(json.dumps(manifest), encoding="utf-8")
     assert "Generate and download" in client.get("/reports").text
     assert "Some sources or records were skipped" not in client.get("/").text
+    assert "Some sources or records were skipped" not in client.get("/inventory").text
+    path.write_bytes(data + b" ")
+    inventory = client.get("/inventory").text
+    assert "Could not read" in inventory.split("Set in the configuration file")[1].split("</tr>")[0]
 
 
 @pytest.mark.parametrize("kind", ["json", "xlsx"])

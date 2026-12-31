@@ -123,7 +123,8 @@ def test_declared_nested_omissions_are_not_missing_private_inputs(tmp_path, monk
 
 
 @pytest.mark.parametrize("partial", ["omitted", "lost_copy", "declared", "complete"])
-def test_only_complete_merges_advance_the_successful_core_scan(tmp_path, monkeypatch, partial):
+@pytest.mark.parametrize("suffix", ["json", "yaml", "yml"])
+def test_only_complete_merges_advance_the_successful_core_scan(tmp_path, monkeypatch, partial, suffix):
     from cvebeacon import cli
     from cvebeacon.clients import latest_successful_scan
     from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
@@ -131,6 +132,11 @@ def test_only_complete_merges_advance_the_successful_core_scan(tmp_path, monkeyp
     from cvebeacon_automation import pipeline
 
     config, source = setup(tmp_path)
+    if suffix != "json":
+        config = replace(config, inventory_path=tmp_path / f"merged.{suffix}")
+        settings = config.core_config.read_text(encoding="utf-8")
+        config.core_config.write_text(settings.replace("merged.json", config.inventory_path.name)
+                                      .replace('format="json"', 'format="auto"'), encoding="utf-8")
     write_snapshot(source, [dict(asset_id="a", purl="pkg:pypi/example@1.0", client="Alder")],
                    source_id="host-a", collector="synthetic", omissions=["package"] if partial == "declared" else [])
     sources = (replace(config.sources[0], allow_partial=True),)

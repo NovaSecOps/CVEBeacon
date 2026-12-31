@@ -426,16 +426,35 @@ PARTIAL_SNAPSHOT = "Some sources or records were skipped. Collect a complete inv
 
 def configured_manifest_path(inventory: InventoryConfig | None) -> Path | None:
     path = inventory.path if inventory else None
-    if path and (inventory.format == "json" or (inventory.format == "auto" and path.suffix.casefold() == ".json")):
+    if path is None:
+        return None
+    kind = path.suffix if inventory.format == "auto" else inventory.format
+    if kind.casefold().lstrip(".") in {"json", "yaml", "yml"}:
         return path.with_name(path.name + ".manifest.json")
     return None
+
+
+def _snapshot_generation(config: InventoryConfig):
+    """Detect a publication or rollback between reading the two files."""
+    stamps = []
+    for path in (config.path, configured_manifest_path(config)):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            stamps.append(None)
+        except OSError as exc:
+            raise InventoryValidationError([ValidationIssue("Cannot check the inventory and manifest.")]) from exc
+        else:
+            stamps.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    return stamps
 
 
 def _structured_rows(config: InventoryConfig, kind: str, *, unmapped: bool = False,
                      warnings: list[str] | None = None) -> Iterable[tuple[str, Mapping[str, Any]]]:
     try:
         # Keep the original bytes for the manifest check, including any CRLF or BOM.
-        data = config.path.read_bytes() if kind == "json" and warnings is not None else None
+        generation = _snapshot_generation(config) if warnings is not None else None
+        data = config.path.read_bytes() if generation is not None else None
         text = data.decode(config.encoding) if data is not None else config.path.read_text(encoding=config.encoding)
         if unmapped:
             from .inventory_preview import decode_upload_records
@@ -453,7 +472,10 @@ def _structured_rows(config: InventoryConfig, kind: str, *, unmapped: bool = Fal
     if data is not None:
         from .web_inventory import configured_snapshot_partial
 
-        if configured_snapshot_partial(config.path, data, len(records)):
+        partial = configured_snapshot_partial(config.path, data, len(records))
+        if generation != _snapshot_generation(config):
+            raise InventoryValidationError([ValidationIssue("The inventory or manifest changed while reading. Try again.")])
+        if partial:
             warnings.append(PARTIAL_SNAPSHOT)
         del data
     for index, record in enumerate(records):

@@ -94,6 +94,28 @@ def test_export_cannot_overwrite_operational_files(local_config, monkeypatch, ta
     assert path.read_bytes() == original
 
 
+@pytest.mark.parametrize("suffix", ["json", "yaml"])
+@pytest.mark.parametrize("command", [["stix"], ["--format", "json"]])
+def test_export_protects_the_configured_inventory_manifest(local_config, monkeypatch, suffix, command):
+    from cvebeacon.state import StateStore
+    from test_web_inventory import snapshot
+
+    root = local_config.parent
+    source = snapshot(root / "input", name="assets", partial=command == ["stix"])
+    target = source.with_suffix("." + suffix)
+    manifest = target.with_name(target.name + ".manifest.json")
+    if target != source:
+        target.write_bytes(source.read_bytes())
+        manifest.write_bytes(source.with_name(source.name + ".manifest.json").read_bytes())
+    original = manifest.read_bytes()
+    settings = local_config.read_text(encoding="utf-8")
+    local_config.write_text(settings.replace("inventory.csv", "input/" + target.name), encoding="utf-8")
+    StateStore(root / "state.db").record_scan([QueryResult(Asset("a", "Acme", "Mail", "1"), (), ())])
+    monkeypatch.setattr(cli, "_run_query", lambda config, assets: [])
+    assert cli.main(["--config", str(local_config), "export", *command, "--output", str(manifest)]) == 2
+    assert manifest.read_bytes() == original
+
+
 def test_live_doctor_failure_exits_nonzero(local_config, monkeypatch):
     monkeypatch.setattr(cli, "_live_source_checks", lambda config: {"nvd": "failed: timeout"})
     assert cli.main(["--config", str(local_config), "doctor", "--live"]) == 2
