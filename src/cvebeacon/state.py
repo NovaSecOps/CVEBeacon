@@ -1343,13 +1343,13 @@ class StateStore:
         keys = {}
         # A missing ownership record must not look like a known blank client.
         selected = " AND (client_key=? OR client_key IS NULL)" if client else scope
-        for asset, advisory, status, owner in db.execute(f"""
-                SELECT DISTINCT asset_id, advisory_id, applicability, client_key FROM scan_findings
+        for asset, advisory, status, owner, name in db.execute(f"""
+                SELECT DISTINCT asset_id, advisory_id, applicability, client_key, client FROM scan_findings
                 LEFT JOIN scan_asset_clients USING (run_id, asset_id) WHERE run_id=?{selected}{exact}""", membership):
-            if owner is None:
+            if not isinstance(name, str) or owner != name.casefold():
                 data["findings_incomplete"] = True
             else:
-                keys[asset, advisory] = status
+                keys[asset, advisory] = status, name.strip()
         results = []
         if keys:
             # A partial scan may have changed the evidence, even on a tied clock.
@@ -1378,7 +1378,8 @@ class StateStore:
                     continue
                 saved_asset = _decode(encoded)
                 finding = _list_finding(payload, saved_asset) if _valid_asset(saved_asset) else None
-                if not finding or finding["applicability"] != keys[key]:
+                status, owner = keys[key]
+                if not finding or finding["applicability"] != status:
                     continue
                 del keys[key]
                 if not data["cvedb_on"] and is_cvedb_only(finding):
@@ -1386,7 +1387,10 @@ class StateStore:
                 item = dict(key=(asset, advisory), current_inventory=False,
                             superseded=data["latest"]["run_id"] != scan["run_id"],
                             last_seen=stamp, finding=finding, scan_run=scan["run_id"])
-                item["display_client"] = client or finding["asset"].get("client", "")
+                item["display_client"] = owner
+                if owner.casefold() != finding["asset"].get("client", "").strip().casefold():
+                    item["owner_conflict"] = True
+                    data["findings_incomplete"] = True
                 results.append(item)
             if keys:
                 data["findings_incomplete"] = True

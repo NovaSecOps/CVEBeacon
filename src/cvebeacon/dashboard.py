@@ -1014,7 +1014,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             elif "dismiss_findings" in g.permissions:
                 row["blocked"] = decisions.blocked(data, row, Asset(**row["finding"]["asset"]), confirm_in=db)
             observed = (row["finding"]["asset"].get("client") or "").strip()
-            if row["display_client"] != observed:
+            if row.get("owner_conflict"):
+                row["current_inventory"] = False
+            elif row["display_client"] != observed:
                 row["scanned_for"] = observed or "No client"
             row["stale"] = _old(row["last_seen"], now)
         return rows

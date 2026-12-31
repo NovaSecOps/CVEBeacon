@@ -92,6 +92,27 @@ def test_ticket_keeps_exact_id_when_software_is_unknown(tmp_path):
     assert "No client · Acme Mail (version unknown) · asset-7 · Affected" in ticket
 
 
+@pytest.mark.parametrize("prior,damage", [("", False), ("North", False), ("North", True)])
+def test_saved_owner_agrees_across_findings_alerts_and_export(scanned, prior, damage):
+    from cvebeacon.clients import affected_clients_and_unassigned
+    config, _, browser = scanned
+    scan(config, Asset("unique-test", "Sample", "TrackedWidget", "1", client=prior))
+    if damage:
+        with StateStore(config.database_path).transaction() as db:
+            db.execute("UPDATE scan_asset_clients SET client='',client_key='' WHERE asset_id='unique-test'")
+    by_client, unassigned = affected_clients_and_unassigned(config.database_path, (CVE,))
+    snapshot = read_latest_successful_scan(config.database_path)
+    assert len(snapshot.findings) == 1
+    assert (snapshot.findings[0].client == "") == (damage or not prior)
+    assert (CVE in unassigned) == (damage or not prior)
+    response = browser.get("/findings", query_string=dict(successful="unassigned", scan_run=snapshot.run_id))
+    assert response.status_code == 200
+    assert ("TrackedWidget" in response.text) == (CVE in unassigned)
+    assert ("Saved client details disagree" in response.text) is damage
+    if damage:
+        assert "Scanned for North" not in response.text and "Totals are incomplete" in response.text
+
+
 def test_alert_names_software_clients_reason_and_next_step(scanned):
     _, _, client = scanned
     markup = context(client)

@@ -34,6 +34,8 @@ def finding_ids(vuln):
 
 
 def pair(row):
+    if row.get("owner_conflict"):
+        return None
     finding = row["finding"]
     client = finding["asset"].get("client", "")
     if client.strip() and finding["applicability"] in ("affected", "needs_review"):
