@@ -150,6 +150,23 @@ def test_each_chat_part_keeps_whole_client_names_with_the_scan_warning(initial, 
         assert size <= CHANNEL_LIMITS[channel]
 
 
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("channel, character, size", [("discord", "*", 90), ("slack", "&", 92), ("ntfy", "🌏", 98)])
+def test_no_client_counts_keep_their_advisory_and_inventory_warning(initial, channel, character, size):
+    from dataclasses import replace
+    from cvebeacon.clients import UnassignedAssetImpacts
+
+    note = "A newer scan is incomplete. Verify current owners."
+    item = replace(event(initial=initial), inventory_note=note, inventory_warning=True)
+    impacts = tuple(ClientImpact(f"Office{i:02d}-" + character * size + "-End", 1, "affected") for i in range(10))
+    for clients in ({}, {item.cve_id: impacts}):
+        messages = render(item, channel, clients=clients,
+                          unassigned_assets={item.cve_id: UnassignedAssetImpacts(2, 1)})
+        counts, = (message.text for message in messages if "no client:" in message.text)
+        assert item.cve_id in counts and note in counts and "2 affected, 1 needs review" in counts
+        assert counts.count("Office") == counts.count("-End")
+
+
 def test_the_clients_line_is_bounded():
     impacts = tuple(
         ClientImpact(f"Client {index:02d} " + "x" * 100, 1, "affected")

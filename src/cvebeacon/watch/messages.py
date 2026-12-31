@@ -178,27 +178,22 @@ def _client_escape(style: str):
     return None
 
 
-def _client_line(facts: _EventFacts, style: str, limit: int | None, byte_limit: bool) -> str:
-    # The splitter keeps lines together. Budget after escaping and keep the
-    # scan context with every name, even when this line starts a new part.
+def _impact_lines(facts: _EventFacts, style: str, limit: int | None, byte_limit: bool) -> list[str]:
+    # The splitter keeps lines together. Give both names and counts the
+    # same scan context, reserving room for counts before fitting names.
     prefix = "  "
+    counts = _dynamic(format_unassigned_assets(facts.unassigned_impacts, language=facts.language), style)
     if facts.inventory_note:
         prefix += _dynamic(facts.cve_id, style) + " · " + _dynamic(facts.inventory_note, style) + " · "
     for count in range(min(10, len(facts.client_impacts)), 0, -1):
         line = prefix + format_affected_clients(
             facts.client_impacts, language=facts.language, limit=count, escape=_client_escape(style),
         )
+        if counts and facts.inventory_note:
+            line += " · " + counts
         if limit is None or _size(line, byte_limit) <= limit - 8:
-            return line
-    return ""
-
-
-def _unassigned_line(
-    impacts: UnassignedAssetImpacts,
-    style: str,
-    language: str,
-) -> str:
-    return _dynamic(format_unassigned_assets(impacts, language=language), style)
+            return [line, "  " + counts] if counts and not facts.inventory_note else [line]
+    return [prefix + counts] if counts else []
 
 
 def _dynamic(value: Any, style: str, limit: int | None = None) -> str:
@@ -590,18 +585,11 @@ def _event_lines(
     ]
     if facts.description:
         lines.append(f"  {_dynamic(facts.description, style)}")
-    clients = _client_line(facts, style, limit, byte_limit) if facts.client_impacts else ""
-    extras = facts.extras[1:] if clients and facts.inventory_note else facts.extras
+    impacts = _impact_lines(facts, style, limit, byte_limit)
+    extras = facts.extras[1:] if impacts and facts.inventory_note else facts.extras
     if extras:
         lines.append("  " + " · ".join(_dynamic(item, style) for item in extras))
-    if clients:
-        lines.append(clients)
-    if facts.unassigned_impacts:
-        lines.append(
-            "  " + _unassigned_line(
-                facts.unassigned_impacts, style, facts.language
-            )
-        )
+    lines.extend(impacts)
     if facts.reported:
         lines.append("  " + _dynamic(facts.reported, style))
     rules = ", ".join(_dynamic(name, style, 80) for name in facts.rules)
