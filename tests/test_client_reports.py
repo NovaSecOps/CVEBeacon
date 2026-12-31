@@ -89,6 +89,35 @@ def test_disputed_ownership_withholds_client_totals_and_workbooks(page, capsys, 
     assert not list((path.parent / "out").iterdir())
 
 
+def test_disputed_progress_keeps_dates_and_verified_clients_accessible(page):
+    path, browser = page
+    store = StateStore(path)
+    clients = [result(f"asset-{i}", client=f"Office {i:02d}") for i in range(52)]
+    early = scan(store, EARLY, result("a"), *clients)
+    late = scan(store, LATE, result("a", "CVE-2024-1111"), *clients)
+    with store.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='Other',client_key='other' "
+                   "WHERE run_id=? AND asset_id='a'", (late,))
+        db.execute("UPDATE scan_asset_clients SET client='Moved',client_key='moved' "
+                   "WHERE run_id=? AND asset_id='asset-0'", (early,))
+    for query in ({}, {"month": MONTH}):
+        text = browser.get(URL, query_string=query).text
+        assert 'name="date"' in text and 'name="month"' in text
+        assert "Comparison unavailable" in text and "CVE-2024-1111" not in text and "Excel" not in text
+        assert "Alder" not in text and "Other" not in text
+        links = [unescape(href) for href in re.findall(r'href="([^"]+)">Office 01</a>', text)]
+        assert len(links) == 1
+        if query:
+            assert "Office 00" not in text and "Moved" not in text
+            assert f"month={MONTH}" in links[0] and "Download Excel" in browser.get(links[0]).text
+        else:
+            assert "date=" in links[0]
+            assert "Office 51" not in text
+            second = browser.get(URL, query_string={"page": 2}).text
+            assert "Office 51" in second and "Office 01" not in second
+        assert "Advisories by client" not in text
+
+
 def test_month_table_links_download_only_the_named_client(page):
     path, browser = page
     store = StateStore(path)
