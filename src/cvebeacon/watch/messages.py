@@ -516,7 +516,7 @@ def _event_facts(
     view = event.view
     published = _date_text(view.published, catalog)
     first_seen = _date_text(view.first_seen, catalog)
-    extras: list[str] = []
+    extras: list[str] = [event.inventory_note] if event.inventory_note else []
     if event.kind == "kev_added" and view.cisa_kev_added is not None:
         if view.cisa_kev_due:
             extras.append(

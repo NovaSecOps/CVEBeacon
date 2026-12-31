@@ -7,7 +7,7 @@ import json
 import smtplib
 import ssl
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
@@ -21,6 +21,7 @@ from ..clients import (
     ClientImpacts,
     UnassignedAssetImpacts,
     affected_clients_and_unassigned,
+    inventory_note,
     unassigned_impacts_for,
 )
 from ..errors import ConfigurationError
@@ -410,6 +411,24 @@ def _send_gotify(
     _accepted(result, (200,), "Gotify rejected the message")
 
 
+def _inventory_context(config, events, language):
+    """Attach transient scan context without modifying stored events or delivery identities."""
+    status = {}
+    clients, unassigned = affected_clients_and_unassigned(
+        config.database_path, (event.cve_id for event in events),
+        include_cvedb_only=config.cvedb_active(), filter_status=status,
+    )
+    warning = bool(status.get("report_warning") or status.get("incomplete") or status.get("unreadable"))
+    note = inventory_note(status, language)
+    if note:
+        events = tuple(
+            replace(event, inventory_note=note, inventory_warning=warning)
+            if warning or event.cve_id in clients or event.cve_id in unassigned else event
+            for event in events
+        )
+    return events, clients, unassigned
+
+
 def _webhook_body(
     events: Sequence[DeliveryEvent],
     names: Mapping[str, str],
@@ -422,7 +441,10 @@ def _webhook_body(
         ).encode("utf-8")
 
     payload = webhook_payload(events, names, clients)
-    if clients and len(serialize(webhook_payload(events, names, None))) > CHANNEL_LIMITS["webhook"]:
+    context = next((event for event in events if event.inventory_note), None)
+    if context and context.inventory_warning:
+        payload["inventory_note"] = context.inventory_note
+    if (clients or (context and context.inventory_warning)) and len(serialize(webhook_payload(events, names, None))) > CHANNEL_LIMITS["webhook"]:
         # The budget governs only client details. When the document is over
         # it even without them, trimming cannot help: send it unchanged, as
         # documents were sent before client correlation existed.
@@ -464,6 +486,13 @@ def _webhook_body(
         candidate = serialize(payload)
         if len(candidate) <= CHANNEL_LIMITS["webhook"]:
             body = candidate
+    if context and context.inventory_warning and len(body) > CHANNEL_LIMITS["webhook"]:
+        # Never send historical names without their warning to make them fit.
+        return serialize(webhook_payload(events, names, None))
+    if context and not context.inventory_warning:
+        candidate = serialize(dict(payload, inventory_note=context.inventory_note))
+        if len(candidate) <= CHANNEL_LIMITS["webhook"]:
+            return candidate
     return body
 
 
@@ -1111,12 +1140,7 @@ def deliver_pending(
                     timeout = max(0.5, min(channel.timeout_seconds, remaining))
                     failure: DeliveryFailure | None = None
                     try:
-                        chunk_clients, chunk_unassigned = (
-                            affected_clients_and_unassigned(
-                                config.database_path,
-                                (event.cve_id for event in chunk),
-                            )
-                        )
+                        chunk, chunk_clients, chunk_unassigned = _inventory_context(config, chunk, "en")
                         _send_webhook(
                             channel,
                             chunk,
@@ -1166,12 +1190,8 @@ def deliver_pending(
                        if channel.type == "teams_bot" else {}),
                 )
                 if digest is not None:
-                    digest_clients, digest_unassigned = (
-                        affected_clients_and_unassigned(
-                            config.database_path,
-                            (event.cve_id for event in digest.events),
-                        )
-                    )
+                    sample, digest_clients, digest_unassigned = _inventory_context(config, digest.events, language)
+                    digest = replace(digest, events=sample)
                     try:
                         initial_messages = build_messages(
                             (),
@@ -1284,13 +1304,9 @@ def deliver_pending(
             elif alerts:
                 batches.append(alerts)
             for batch in batches:
+                batch, batch_clients, batch_unassigned = _inventory_context(
+                    config, batch, "en" if channel.type == "webhook" else language)
                 index = _event_index(batch)
-                batch_clients, batch_unassigned = (
-                    affected_clients_and_unassigned(
-                        config.database_path,
-                        (event.cve_id for event in batch),
-                    )
-                )
                 claim_statuses = (
                     ("ambiguous",)
                     if batch

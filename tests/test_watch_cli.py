@@ -164,6 +164,11 @@ def test_watch_events_shows_affected_clients(tmp_path, capsys):
     assert cli.main(["--config", str(config.config_path), "watch", "events"]) == 0
     output = capsys.readouterr().out
     assert "Affected clients: Acme, Globex (review)" in output
+    assert "Last successful inventory scan:" in output
+    state.record_scan([QueryResult(acme, (), ())], inventory_incomplete=True)
+    assert cli.main(["--config", str(config.config_path), "watch", "events"]) == 0
+    output = capsys.readouterr().out
+    assert "A newer scan is incomplete" in output and "Globex (review)" in output
 
 
 def test_watch_events_pending_filter(tmp_path, capsys):

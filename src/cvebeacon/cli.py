@@ -25,7 +25,7 @@ from . import __version__, scheduling
 from .config import AppConfig, ConfigurationError, InventoryConfig, load_config
 from .clients import (
     OWNER_CHECK,
-    affected_clients,
+    inventory_note,
     affected_clients_and_unassigned,
     format_affected_clients,
     unassigned_impacts_for,
@@ -784,7 +784,7 @@ def _run_watch(args, config: AppConfig) -> int:
         # Client impacts and no-client counts come from the same scan run.
         status = {}
         client_impacts, unassigned = affected_clients_and_unassigned(
-            config.database_path, (args.cve_id,), filter_status=status
+            config.database_path, (args.cve_id,), include_cvedb_only=config.cvedb_active(), filter_status=status
         )
         warning = status.get("report_warning", "")
         if status.get("incomplete") or status.get("unreadable"):
@@ -837,9 +837,13 @@ def _run_watch(args, config: AppConfig) -> int:
         display = {rule.name.casefold(): rule.name for rule in config.watch.rules}
         rows = store.events(limit=args.limit, rule=args.rule, pending=args.pending)
         marks = store.reported_marks(row.cve_id for row in rows)
-        row_clients = affected_clients(
-            config.database_path, (row.cve_id for row in rows)
+        status = {}
+        row_clients, _ = affected_clients_and_unassigned(
+            config.database_path, (row.cve_id for row in rows),
+            include_cvedb_only=config.cvedb_active(), filter_status=status,
         )
+        if note := inventory_note(status):
+            print(note)
         for row in rows:
             print(
                 _event_line(

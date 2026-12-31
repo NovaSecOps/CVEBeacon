@@ -362,6 +362,8 @@ class DeliveryEvent:
     details: Mapping[str, Any] = field(default_factory=dict)
     status: str = ""
     reported: ReportedMark | None = None
+    inventory_note: str = ""
+    inventory_warning: bool = False
 
 
 @dataclass(frozen=True, slots=True)

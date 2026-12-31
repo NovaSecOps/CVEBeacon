@@ -858,7 +858,17 @@ timestamps. Alerts follow message order. Notices come last.
   Watch sends it with the original details.
 - `unassigned_assets` adds only integer counts if either is nonzero and the final
   document fits. It never drives trimming or appears on notices. Notices can include
-  clients. With neither impact, version 2 output is unchanged.
+  clients.
+- The optional top-level `inventory_note` gives the successful scan time in UTC
+  and flags incomplete or outdated coverage. When space is tight, the time
+  alone can be omitted. If a warning cannot fit, Watch omits the inventory
+  details with it. An absent field never proves there is no exposure.
+
+Watch alerts, initial digests and `watch events` use the last successful
+inventory scan at the time of preparation. If a newer scan is incomplete,
+the named clients can be historical. Check current owners and installed
+versions before contacting anyone. An unreadable scan leaves exposure unknown.
+Reviews from a disabled source follow the same filter as the dashboard.
 
 Impact uses one SQLite `mode=ro` transaction on live scan state. SQLite can need
 directory writes for WAL sidecars. If unreadable, impact fields and lines disappear.

@@ -492,7 +492,11 @@ def affected_clients_and_unassigned(
     def read(db: sqlite3.Connection):
         scan = _latest_successful_scan(db)
         if filter_status is not None:
-            filter_status["report_warning"] = scan_report_warning(scan, newer_scan_attempt(db, scan))
+            filter_status["scan_completed_at"] = scan.completed_at if scan else None
+            attempt = newer_scan_attempt(db, scan)
+            filter_status["report_warning"] = scan_report_warning(scan, attempt)
+            filter_status["newer_incomplete"] = bool(
+                scan and attempt and attempt["run_id"] != scan.run_id and attempt["status"] in {"running", "failed"})
         if scan is None:
             return {}, {}
         source = _scan_source(db, include_cvedb_only, filter_status)
@@ -504,6 +508,29 @@ def affected_clients_and_unassigned(
         )
 
     return _read(path, read, ({}, {}), status=filter_status)
+
+
+def inventory_note(status, language=DEFAULT_LANGUAGE):
+    """Describe the same scan that supplied the impact counts, without exposing raw metadata."""
+    catalog = catalog_for(language)
+    if status.get("unreadable"):
+        return catalog["inventory_unverified"]
+    stamp = status.get("scan_completed_at")
+    if not stamp:
+        return catalog["inventory_unverified"] if status.get("report_warning") else ""
+    try:
+        completed = datetime.fromisoformat(stamp)
+        if completed.tzinfo is None:
+            return catalog["inventory_unverified"]
+        when = completed.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    except (TypeError, ValueError, OverflowError):
+        return catalog["inventory_unverified"]
+    note = translate(catalog, "inventory_scan", when=when)
+    if status.get("newer_incomplete"):
+        note += " " + catalog["inventory_newer"]
+    elif status.get("incomplete") or status.get("report_warning"):
+        note += " " + catalog["inventory_caution"]
+    return note
 
 
 def _client_cves_from_run(

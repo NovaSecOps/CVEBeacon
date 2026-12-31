@@ -19,6 +19,10 @@ CATALOGS: dict[str, dict[str, str]] = {
         "unknown": "unknown",
         "unknown_date": "unknown",
         "date_line": "Published {published} · first seen {first_seen}",
+        "inventory_newer": "A newer scan is incomplete. Verify owners and versions.",
+        "inventory_scan": "Last successful inventory scan: {when}.",
+        "inventory_caution": "Coverage may be incomplete or out of date. Verify owners and versions.",
+        "inventory_unverified": "Inventory scan unavailable or unverified. Exposure is unknown.",
         "affected_clients": "Affected clients: {clients}",
         "unassigned_assets_line": (
             "Your assets with no client: {affected} affected, "
@@ -147,6 +151,10 @@ CATALOGS: dict[str, dict[str, str]] = {
         "unknown": "autor desconhecido",
         "unknown_date": "data desconhecida",
         "date_line": "Publicado: {published} · visto pela primeira vez: {first_seen}",
+        "inventory_newer": "Há uma análise mais recente incompleta. Confirme os responsáveis e as versões.",
+        "inventory_scan": "Última análise de inventário bem-sucedida: {when}.",
+        "inventory_caution": "A cobertura pode estar incompleta ou desatualizada. Confirme os responsáveis e as versões.",
+        "inventory_unverified": "Análise de inventário indisponível ou por confirmar. A exposição é desconhecida.",
         "affected_clients": "Clientes afetados: {clients}",
         "unassigned_assets_line": (
             "Os seus ativos sem cliente: {affected} afetados, "

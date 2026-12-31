@@ -148,6 +148,38 @@ def test_success_marks_the_delivery_sent(tmp_path):
     assert "unassigned_assets" not in payload["events"][0]
 
 
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("channel", ["webhook", "slack"])
+def test_alert_distinguishes_historical_clients_from_an_incomplete_scan(tmp_path, monkeypatch, initial, channel):
+    monkeypatch.setenv("SLACK_URL", "https://hooks.slack.com/services/T000/B000/abcdefghijklmnop")
+    config = make_config(tmp_path, channels=WEBHOOK if channel == "webhook" else """
+[watch.channels.hook]
+type = "slack"
+language = "pt-PT"
+webhook_url_env = "SLACK_URL"
+""")
+    store = seed(config, initial=initial)
+    state = StateStore(config.database_path)
+    for client in ("North", "South"):
+        asset = Asset("private-id", "Acme", "Mail", "1", client=client)
+        finding = Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test")
+        state.record_scan([QueryResult(asset, (finding,), ())], inventory_incomplete=client == "South")
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, content=b"ok")
+
+    assert not deliver(config, store, handler).failed
+    assert len(requests) == 1
+    assert "North" in str(requests) and "South" not in str(requests) and "private-id" not in str(requests)
+    if channel == "webhook":
+        assert "A newer scan is incomplete" in requests[0]["inventory_note"]
+        assert " UTC" in requests[0]["inventory_note"]
+    else:
+        assert "análise mais recente incompleta" in requests[0]["text"]
+
+
 def test_webhook_lists_affected_clients(tmp_path):
     config = make_config(tmp_path)
     store = seed(config)
@@ -197,6 +229,17 @@ def test_webhook_lists_affected_clients(tmp_path):
         {"name": "Acme", "assets": 1, "status": "affected"},
         {"name": "Globex", "assets": 1, "status": "needs_review"},
     ]
+
+
+def test_unreadable_scan_does_not_block_delivery_or_imply_no_exposure(tmp_path):
+    config = make_config(tmp_path)
+    store = seed(config)
+    config.database_path.write_bytes(b"invalid")
+    requests = []
+    assert not deliver(config, store, size_capped_handler(requests)).failed
+    payload = json.loads(requests[0])
+    assert "Exposure is unknown" in payload["inventory_note"]
+    assert "affected_clients" not in payload["events"][0]
 
 
 def test_webhook_reports_no_client_assets_without_exposing_them(tmp_path):
