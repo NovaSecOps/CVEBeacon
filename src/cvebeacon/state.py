@@ -1394,7 +1394,12 @@ class StateStore:
                             superseded=data["latest"]["run_id"] != scan["run_id"],
                             last_seen=stamp, finding=finding, scan_run=scan["run_id"])
                 item["display_client"] = client or owner or ""
-                if (asset in conflicts or owner is None
+                if finding["asset"]["asset_id"] != asset:
+                    # Keep the indexed observation, never identify it with
+                    # software or a host saved under a different asset ID.
+                    item["asset_conflict"] = True
+                    finding["asset"] = Asset(asset).to_dict()
+                if (item.get("asset_conflict") or asset in conflicts or owner is None
                         or owner.casefold() != finding["asset"].get("client", "").strip().casefold()):
                     data["findings_incomplete"] = True
                     if client:
@@ -1434,7 +1439,10 @@ class StateStore:
             elif "scan_run" in row:
                 saved = db.execute("SELECT payload_json FROM scan_finding_details WHERE run_id=? AND asset_id=? "
                                    "AND advisory_id=?", (row["scan_run"], *row["key"])).fetchone()
-                yield _display_finding(saved[0], row) if saved else None
+                finding = _display_finding(saved[0], row) if saved else None
+                if finding and row.get("asset_conflict"):
+                    finding["asset"] = row["finding"]["asset"]
+                yield finding
             else:
                 yield _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
 

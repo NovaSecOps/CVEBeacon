@@ -153,6 +153,23 @@ def test_negative_finding_does_not_show_a_disputed_owner(scanned):
     assert "Ownership unknown" in table and "South" not in table
 
 
+def test_all_client_review_never_attributes_a_finding_to_another_asset(scanned):
+    config, _, browser = scanned
+    scan(config, Asset("indexed-id", "Acme", "Mail", "1", client="North"))
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_finding_details SET payload_json=json_set(payload_json, "
+                   "'$.asset.asset_id','other-id','$.asset.product','OtherSoftware',"
+                   "'$.asset.system_id','other-host')")
+    steps = block(browser, f"/watch/cve/{CVE}", "next")
+    link = unescape(re.search(r'href="(/findings[^"]+)">Review findings for all clients', steps)[1])
+    review = browser.get(link)
+    assert review.status_code == 200 and "Ownership unknown" in review.text
+    assert "ID · indexed-id" in plain(review.text) and "Saved asset IDs disagree" in review.text
+    assert not any(word in review.text for word in ("other-id", "OtherSoftware", "other-host"))
+    assert "ID · indexed-id" in plain(browser.get(link + "&exact_asset=indexed-id").text)
+    assert "ID · indexed-id" not in plain(browser.get(link + "&exact_asset=other-id").text)
+
+
 def test_disputed_cve_links_to_the_same_all_client_review(scanned):
     config, _, browser = scanned
     scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"))
@@ -232,6 +249,21 @@ def test_filtered_findings_keep_one_client_spelling(scanned):
         data["cvedb_on"] = False
         rows = store.client_scan_findings(db, data, "North", identifier=CVE)
     assert len(rows) == 2 and {row["display_client"] for row in rows} == {"North"}
+
+
+def test_ticket_distinguishes_named_and_unassigned_assets(scanned):
+    config, _, browser = scanned
+    scan(config, Asset("one", "Acme", "Mail", "1", client="No client"), Asset("two", "Acme", "Docs", "2"))
+    page = browser.get(f"/watch/cve/{CVE}")
+    assert page.status_code == 200
+    ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    review = plain(page.text.split("Assets in this ticket")[1].split("</details>")[0])
+    for text in (ticket, review):
+        assert "Client “No client” · one" in text and "No client · two" in text
+    for section in ("clients", "findings"):
+        assert "Client “No client”" in plain(block(browser, f"/watch/cve/{CVE}", section))
+    groups = browser.get("/findings?successful=yes").text
+    assert "Client “No client”" in groups and ">No client</span>" in groups
 
 
 def test_ticket_names_only_selected_software_beyond_the_findings_page(tmp_path):

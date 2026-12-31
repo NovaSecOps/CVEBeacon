@@ -152,7 +152,7 @@ path = "inventory.csv"</pre>
 </tr></thead>
 <tbody role="rowgroup">
 {% for row in rows %}{% set f = row.finding %}{% set score = f.vulnerability.cvss_score %}<tr class="finding-row" role="row">
-<td role="cell" headers="{{ table_id }}-advisory" data-label="Advisory">{% if show_row_identity %}<p class="finding-row-identity"><span class="muted">Observed as</span> {% if row.current_inventory %}<a href="{{ url_for('asset', asset_id=f.asset.asset_id) }}">{{ asset_name(f.asset) }}</a>{% else %}<span class="break">{{ asset_name(f.asset) }}</span>{% endif %} · {{ asset_identity(f.asset) }}<span class="asset-ref">ID · {{ f.asset.asset_id }}</span>{% if not row.current_inventory %}<br>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.{% endif %}</p>{% endif %}{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}{% if row.saved_alias %}<br>Matched {{ row.saved_alias }} through a previously recorded alias.{% endif %}{% if row.owner_conflict %}<br>Saved client details disagree. Verify ownership and run a complete scan.{% elif row.scanned_for %}<br>Scanned for {{ row.scanned_for }}{% endif %}</td>
+<td role="cell" headers="{{ table_id }}-advisory" data-label="Advisory">{% if show_row_identity %}<p class="finding-row-identity"><span class="muted">Observed as</span> {% if row.current_inventory %}<a href="{{ url_for('asset', asset_id=f.asset.asset_id) }}">{{ asset_name(f.asset) }}</a>{% else %}<span class="break">{{ asset_name(f.asset) }}</span>{% endif %} · {{ asset_identity(f.asset) }}<span class="asset-ref">ID · {{ f.asset.asset_id }}</span>{% if not row.current_inventory %}<br>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.{% endif %}</p>{% endif %}{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}{% if row.saved_alias %}<br>Matched {{ row.saved_alias }} through a previously recorded alias.{% endif %}{% if row.asset_conflict %}<br>Saved asset IDs disagree. Verify this asset and run a complete scan.{% elif row.owner_conflict %}<br>Saved client details disagree. Verify ownership and run a complete scan.{% elif row.scanned_for %}<br>Scanned for {{ row.scanned_for }}{% endif %}</td>
 {% set uncertain = row.observation != 'latest' or row.stale or not row.current_inventory %}
 <td role="cell" headers="{{ table_id }}-applies" data-label="Does it apply?">{{ finding_status(f, uncertain) }}
 {% if row.superseded and row.prior %}<p class="muted">Current decision</p>{% endif %}
@@ -181,7 +181,7 @@ path = "inventory.csv"</pre>
 {% for client in groups %}{% set client_index = loop.index %}
 <details class="product-group finding-group" open>
 <summary>
-{% if client.profile %}<a class="client-profile" href="{{ client.profile }}" aria-label="Client profile for {{ client.name }}">{% endif %}<span class="group-title">{{ 'Ownership unknown' if client.owner_conflict else client.name or 'No client' }}</span>{% if client.profile %}</a>{% endif %}
+{% if client.profile %}<a class="client-profile" href="{{ client.profile }}" aria-label="Client profile for {{ client.name }}">{% endif %}<span class="group-title">{{ 'Ownership unknown' if client.owner_conflict else (client.name or '') | inventory_owner }}</span>{% if client.profile %}</a>{% endif %}
 <span class="group-meta">{{ client['asset_count'] }} asset{{ '' if client['asset_count'] == 1 else 's' }} · {{ client['finding_count'] }} finding{{ '' if client['finding_count'] == 1 else 's' }}</span>{% if not focused %}{% for item in client['badges'] %}<span class="badge badge-{{ item['tone'] }}">{{ item['label'] }}</span>{% endfor %}{% endif %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <div class="group-body">
 {% for asset in client['assets'] %}{% set table_id = 'findings-' ~ client_index ~ '-' ~ loop.index %}
@@ -189,12 +189,12 @@ path = "inventory.csv"</pre>
 <header class="finding-asset-head">
 <div class="finding-asset-identity">
 <h3 class="finding-asset-title" id="{{ table_id }}-title">{% if asset['current'] %}<a href="{{ url_for('asset', asset_id=asset['asset_id']) }}">{{ asset_name(asset['asset']) }}</a>{% else %}<span class="break">{{ asset_name(asset['asset']) }}</span>{% endif %}</h3>
-<p class="finding-asset-meta">{% set a = asset['asset'] %}{% if a.version %}Version {{ a.version }}{% elif is_commit_only(a) %}Commit {{ a.commit[:12] }}{% else %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}{% if a.system_id %} · {{ system_name(a) }}{% endif %}{% if a.ecosystem %} · {{ a.ecosystem }}{% endif %}
+<p class="finding-asset-meta">{% set a = asset['asset'] %}{% if asset['rows'][0].asset_conflict %}Software and host unverified{% elif a.version %}Version {{ a.version }}{% elif is_commit_only(a) %}Commit {{ a.commit[:12] }}{% else %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}{% if a.system_id %} · {{ system_name(a) }}{% endif %}{% if a.ecosystem %} · {{ a.ecosystem }}{% endif %}
 <span class="asset-ref">ID · {{ asset['asset_id'] }}</span></p>
 </div>
 <div class="finding-asset-badges">{% for item in asset['badges'] %}<span class="badge badge-{{ item['tone'] }}">{{ item['label'] }}</span>{% endfor %}</div>
 </header>
-{% if asset['show_section_history'] %}<p>{{ badge('Historical observation', 'warning') }} {{ 'Could not verify the current inventory.' if inventory_incomplete else 'Inventory changed or asset removed.' }}{% if asset['changed'] %} <a href="{{ url_for('asset', asset_id=asset['asset_id']) }}">View current asset</a>{% endif %}</p>{% endif %}
+{% if asset['show_section_history'] and not asset['rows'][0].asset_conflict %}<p>{{ badge('Historical observation', 'warning') }} {{ 'Could not verify the current inventory.' if inventory_incomplete else 'Inventory changed or asset removed.' }}{% if asset['changed'] %} <a href="{{ url_for('asset', asset_id=asset['asset_id']) }}">View current asset</a>{% endif %}</p>{% endif %}
 {% if focused %}
 {% set row = asset['rows'][0] %}
 <div class="finding-focus">
