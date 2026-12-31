@@ -43,6 +43,7 @@ from .messages import (
 from .records import DeliveryEvent, InitialDigest
 from .reported import NOTICE_KINDS
 from .store import (
+    DeliveryClaim,
     DeliveryStatusRow,
     WatchStore,
 )
@@ -1144,18 +1145,20 @@ def deliver_pending(
                     if monotonic() >= deadline:
                         stop_channel = True
                         break
+                    claim = DeliveryClaim()
                     chunk = store.claim_initial_chunk(
                         channel.name,
                         catalogs=config.watch.sources,
                         now=now,
                         include_ambiguous=include_ambiguous,
                         limit=INITIAL_WEBHOOK_CHUNK,
+                        claim=claim,
                     )
                     if not chunk:
                         break
                     remaining = deadline - monotonic()
                     if remaining <= 0:
-                        store.release_initial(channel.name, now=now)
+                        store.release_delivery(claim)
                         stop_channel = True
                         break
                     failure: DeliveryFailure | None = None
@@ -1163,7 +1166,7 @@ def deliver_pending(
                         chunk, chunk_clients, chunk_unassigned = _inventory_context(config, chunk, "en")
                         remaining = deadline - monotonic()
                         if remaining <= 0:
-                            store.release_initial(channel.name, now=now)
+                            store.release_delivery(claim)
                             stop_channel = True
                             break
                         timeout = max(0.5, min(channel.timeout_seconds, remaining))
@@ -1179,7 +1182,7 @@ def deliver_pending(
                             monotonic=monotonic,
                         )
                     except _WebhookDeadline:
-                        store.release_initial(channel.name, now=now)
+                        store.release_delivery(claim)
                         stop_channel = True
                         break
                     except DeliveryFailure as exc:
@@ -1395,6 +1398,7 @@ def deliver_pending(
                     covered = [index[value] for value in event_ids if value in index]
                     if not covered:
                         continue
+                    claim = DeliveryClaim()
                     if (
                         len(event_ids) == 1
                         and covered[0].kind in NOTICE_KINDS
@@ -1407,7 +1411,7 @@ def deliver_pending(
                         claimed = store.claim_notice(
                             event_ids[0],
                             channel.name,
-                            statuses=claim_statuses,
+                            statuses=claim_statuses, claim=claim,
                         )
                     else:
                         claim_statuses = (
@@ -1416,7 +1420,7 @@ def deliver_pending(
                             else ("pending", "failed")
                         )
                         claimed = store.claim_delivery(
-                            event_ids, channel.name, statuses=claim_statuses,
+                            event_ids, channel.name, statuses=claim_statuses, claim=claim,
                             jira_cve=covered[0].cve_id if jira_channels else None,
                             jira_channels=jira_channels,
                         )
@@ -1441,16 +1445,11 @@ def deliver_pending(
                     if expired:
                         # Nothing left this run: undo the claim without an
                         # attempt or a failure.
-                        store.release_delivery(
-                            event_ids,
-                            channel.name,
-                            status=claim_statuses[0],
-                        )
+                        store.release_delivery(claim)
                         stop_channel = True
                         break
                     if failure is not None and failure.deferred:
-                        store.release_delivery(event_ids, channel.name,
-                                               status="ambiguous" if claim_statuses == ("ambiguous",) else "pending")
+                        store.release_delivery(claim)
                         error = failure.category
                         stop_channel = True
                         break

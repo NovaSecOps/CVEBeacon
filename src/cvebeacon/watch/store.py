@@ -124,6 +124,21 @@ DELIVERY_PREDECESSORS = {
 class _ClaimConflict(Exception):
     """Another run already owns at least one row in this claim."""
 
+
+@dataclass(slots=True)
+class DeliveryClaim:
+    """Previous delivery state for a bounded group, captured inside the claim transaction."""
+
+    rows: list[sqlite3.Row] = field(default_factory=list, repr=False)
+
+    def capture(self, db, channel, identifiers, stamp):
+        self.rows = db.execute(
+            "SELECT status,last_error,first_attempt_at,updated_at,channel,event_id,? "
+            "FROM watch_delivery WHERE channel=? AND event_id IN (SELECT value FROM json_each(?))",
+            (stamp, channel, json.dumps(identifiers)),
+        ).fetchall()
+
+
 _NVD_CONTENT_COLUMNS = (
     "published",
     "last_modified",
@@ -3480,6 +3495,7 @@ class WatchStore:
         now: datetime | None = None,
         include_ambiguous: bool = False,
         limit: int = DELIVERY_SELECT_LIMIT,
+        claim: DeliveryClaim | None = None,
     ) -> tuple[DeliveryEvent, ...]:
         """Claim and return one bounded chunk of initial rows for a webhook."""
         if limit < 1:
@@ -3503,6 +3519,8 @@ class WatchStore:
                 if not rows:
                     return ()
                 identifiers = [int(row["id"]) for row in rows]
+                if claim is not None:
+                    claim.capture(db, channel, identifiers, stamp)
                 placeholders = ",".join("?" for _ in identifiers)
                 cursor = db.execute(
                     "UPDATE watch_delivery SET status='sending', "
@@ -3604,33 +3622,15 @@ class WatchStore:
             )
             return cursor.rowcount
 
-    def release_delivery(
-        self,
-        event_ids: Iterable[int],
-        channel: str,
-        *,
-        status: str = "pending",
-    ) -> int:
-        """Undo a claim before its first message, without counting an attempt."""
-        if status not in {"pending", "ambiguous"}:
-            raise StateError(f"cannot release a delivery to {status!r}")
-        identifiers = sorted({int(value) for value in event_ids})
-        if not identifiers:
-            return 0
-        now = _timestamp(self._clock)
-        changed = 0
+    def release_delivery(self, claim: DeliveryClaim) -> int:
+        """Undo an unsent claim without changing a previous failure or its retry time."""
         with self.transaction() as db:
-            for start in range(0, len(identifiers), 500):
-                chunk = identifiers[start : start + 500]
-                placeholders = ",".join("?" for _ in chunk)
-                cursor = db.execute(
-                    "UPDATE watch_delivery SET status=?, last_error=NULL, "
-                    f"updated_at=? WHERE event_id IN ({placeholders}) "
-                    "AND channel=? AND status='sending'",
-                    (status, now, *chunk, channel),
-                )
-                changed += cursor.rowcount
-        return changed
+            cursor = db.executemany(
+                "UPDATE watch_delivery SET status=?,last_error=?,first_attempt_at=?,updated_at=? "
+                "WHERE channel=? AND event_id=? AND status='sending' AND updated_at=?",
+                claim.rows,
+            )
+            return cursor.rowcount
 
     def claim_notice(
         self,
@@ -3638,6 +3638,7 @@ class WatchStore:
         channel: str,
         *,
         statuses: Sequence[str] = ("pending", "failed", "ambiguous"),
+        claim: DeliveryClaim | None = None,
     ) -> bool:
         """Claim one notice after earlier notices for the CVE are resolved.
 
@@ -3682,6 +3683,8 @@ class WatchStore:
             ).fetchone()
             if blocking is not None:
                 return False
+            if claim is not None:
+                claim.capture(db, channel, [event_id], now)
             cursor = db.execute(
                 "UPDATE watch_delivery SET status='sending', "
                 "first_attempt_at=COALESCE(first_attempt_at, ?), updated_at=? "
@@ -3710,6 +3713,7 @@ class WatchStore:
         statuses: Sequence[str] = ("pending", "failed", "ambiguous"),
         jira_cve: str | None = None,
         jira_channels: Sequence[str] = (),
+        claim: DeliveryClaim | None = None,
     ) -> bool:
         """Atomically move this run's rows to ``sending``.
 
@@ -3748,6 +3752,8 @@ class WatchStore:
                     if any(row["status"] == "sending" or "ambiguous" not in allowed
                            or cutoff < datetime.fromisoformat(row["updated_at"]) <= ahead for row in waiting):
                         return False
+                if claim is not None:
+                    claim.capture(db, channel, identifiers, now)
                 changed = 0
                 # Keep each statement well below SQLite's variable limit while
                 # still claiming the whole group in one transaction.

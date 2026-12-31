@@ -256,6 +256,60 @@ def test_webhook_budget_includes_serialization(tmp_path, monkeypatch, initial, e
         assert timeouts == [0.25] and rows(store) == [("hook", "sent", 0, None)]
 
 
+@pytest.mark.parametrize("initial", [False, True])
+def test_webhook_deadline_preserves_existing_failure_on_unsent_retry(tmp_path, monkeypatch, initial):
+    from cvebeacon.watch import delivery
+
+    config = make_config(tmp_path)
+    store = seed(config, identifiers=("CVE-2026-0001", "CVE-2026-0002"), initial=initial)
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE watch_delivery SET status='failed',attempts=1,last_error='Connection failed',"
+                   "updated_at=? WHERE event_id=(SELECT MIN(event_id) FROM watch_delivery)",
+                   ((NOW - timedelta(minutes=10)).isoformat(),))
+
+    def snapshot():
+        with sqlite3.connect(store.path) as db:
+            return db.execute("SELECT * FROM watch_delivery ORDER BY event_id").fetchall()
+
+    before = snapshot()
+    clock = [0]
+    original = delivery._webhook_body
+
+    def serialize(*args, **kwargs):
+        body = original(*args, **kwargs)
+        clock[0] = 60
+        return body
+
+    monkeypatch.setattr(delivery, "_webhook_body", serialize)
+    report = deliver(config, store, lambda _: pytest.fail("deadline passed"),
+                     monotonic=lambda: clock[0], budget_seconds=60)
+    assert report.channels[0].messages == 0
+    assert snapshot() == before
+    monkeypatch.setattr(delivery, "_webhook_body", original)
+    assert deliver(config, store, lambda _: httpx.Response(200)).channels[0].events == 2
+
+
+def test_unsent_claim_cannot_roll_back_a_confirmation_or_later_claim(tmp_path):
+    from cvebeacon.watch.store import DeliveryClaim
+
+    config = make_config(tmp_path)
+    store = seed(config, identifiers=("CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"))
+    with sqlite3.connect(store.path) as db:
+        ids = [row[0] for row in db.execute("SELECT event_id FROM watch_delivery ORDER BY event_id")]
+        db.execute("UPDATE watch_delivery SET status='ambiguous',attempts=2,last_error='Confirmation pending' "
+                   "WHERE event_id=?", (ids[0],))
+    claim = DeliveryClaim()
+    assert store.claim_delivery(ids, "hook", claim=claim)
+    assert store.mark_delivery([ids[1]], "hook", "sent") == 1
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE watch_delivery SET updated_at=? WHERE event_id=?",
+                   ((NOW + timedelta(seconds=30)).isoformat(), ids[2]))
+    assert store.release_delivery(claim) == 1
+    assert store.release_delivery(claim) == 0
+    assert {row[1] for row in rows(store)} == {"ambiguous", "sent", "sending"}
+    assert ("hook", "ambiguous", 2, "Confirmation pending") in rows(store)
+
+
 def test_initial_webhook_rechecks_time_after_inventory_lookup(tmp_path, monkeypatch):
     from cvebeacon.watch import delivery
 
