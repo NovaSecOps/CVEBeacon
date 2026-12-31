@@ -446,6 +446,102 @@ def test_only_visible_reviews_contribute_client_names_to_notifications(tmp_path,
     bodies = [call[3].decode() for call in wire.calls]
     assert any("Affected clients: North" in body for body in bodies)
     assert any("South" in body for body in bodies) is enabled
+    if not enabled:
+        result = service.dispatch(cfg, path, SimpleNamespace(cvedb_active=lambda: True),
+                                  transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+        assert result["attempted"] == 1
+        assert "Affected clients: North, South" in json.loads(wire.calls[-1][3])["content"]
+
+
+@pytest.mark.parametrize("change", ["same", "moved", "legacy"])
+def test_waiting_alert_refreshes_owners_before_first_attempt(tmp_path, secrets, change):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg, clock, wire = config(tmp_path, ("discord",)), Clock(), Wire()
+    path = tmp_path / "core.db"
+    store = StateStore(path)
+
+    def save(owner):
+        asset = Asset("a", "Acme", "Mail", "1", client=owner)
+        finding = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.NEEDS_REVIEW, "high", CVEDB_ONLY_REASON)
+        store.record_scan([QueryResult(asset, (finding,), ())])
+
+    save("North")
+    assert dispatch(cfg, path, wire, clock)["channels"]["discord"]["waiting_for_source"] == 1
+    if change != "same":
+        save("South")
+    if change == "legacy":
+        with ledger(cfg) as db, db:
+            db.execute("UPDATE deliveries SET text=text || char(10) || 'Affected clients: North'")
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM events")
+    enabled = SimpleNamespace(cvedb_active=lambda: True)
+    for count in (1, 0):
+        result = service.dispatch(cfg, path, enabled, transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+        assert not result["errors"] and result["attempted"] == count
+    text = json.loads(wire.calls[0][3])["content"]
+    assert ("Affected clients: North" in text) == (change == "same")
+    assert ("Affected clients: South" in text) == (change != "same")
+
+
+@pytest.mark.parametrize("max_parts", [1, 4])
+def test_long_client_list_keeps_warning_and_whole_names_in_first_message(tmp_path, secrets, max_parts):
+    cfg = replace(config(tmp_path), notifications=(channel("discord", batch_size=1, max_parts=max_parts),))
+    path = tmp_path / "core.db"
+    store = StateStore(path)
+    results = []
+    for i in range(10):
+        asset = Asset(f"a{i}", "Acme", "Mail", "1", client=f"North{i}" + "🌏" * 90)
+        finding = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "Match")
+        results.append(QueryResult(asset, (finding,), ()))
+    store.record_scan(results)
+    store.record_scan([], inventory_incomplete=True)
+    clock, wire = Clock(), Wire()
+    for _ in range(2):
+        result = dispatch(cfg, path, wire, clock)
+        assert not result["errors"] and result["attempted"] == 1
+        text = json.loads(wire.calls[-1][3])["content"]
+        assert text.index("Verify current owners") < text.index("Affected clients: North0")
+        assert "🌏" * 90 in text and "more" in text and "[1/" not in text
+    assert "Asset: a0" in json.loads(wire.calls[0][3])["content"]
+    assert "Asset: a1" in json.loads(wire.calls[1][3])["content"]
+
+
+def test_warning_cannot_block_a_previously_fitting_alert_or_its_successor(tmp_path, secrets):
+    cfg = replace(config(tmp_path), notifications=(channel("discord", max_parts=1),))
+    path = tmp_path / "core.db"
+    store = StateStore(path)
+    asset = Asset("a", "Acme", "Mail", "1")
+    findings = tuple(Finding(asset, Vulnerability(cve), Applicability.AFFECTED, "high", "Match")
+                     for cve in ("CVE-2026-1234", "CVE-2026-1235"))
+    store.record_scan([QueryResult(asset, findings, ())])
+    store.record_scan([], inventory_incomplete=True)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE events SET asset_id=?,payload_json=json_set(payload_json,'$.asset.product',?,"
+                   "'$.asset.version',?) WHERE event_id=1", ("🌏" * 160, "🌏" * 160, "1" * 70))
+    with core_reader(path) as db:
+        _, body = render_event(event_batch(db)[0])
+    assert 830 < len(body.encode("utf-16-le")) // 2 <= 900
+    wire = Wire()
+    result = dispatch(cfg, path, wire, Clock())
+    assert result["attempted"] == 2 and not result["errors"]
+    assert "Verify" in json.loads(wire.calls[0][3])["content"]
+    assert "Verify current owners" in json.loads(wire.calls[1][3])["content"]
+
+
+def test_repeated_events_share_one_client_lookup_per_read_snapshot(tmp_path, secrets, monkeypatch):
+    cfg, clock, wire = config(tmp_path, ("discord", "slack")), Clock(), Wire()
+    path = core(tmp_path, count=3)
+    calls = []
+    original = service.affected_clients_and_unassigned
+
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "affected_clients_and_unassigned", counted)
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 6
+    assert calls == [("CVE-2026-1234",)]
 
 
 def test_automation_marks_historical_client_names_after_incomplete_scan(tmp_path, secrets):
