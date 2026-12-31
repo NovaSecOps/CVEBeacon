@@ -170,7 +170,7 @@ def _atomic(path: Path, data: bytes):
 def write_snapshot(path: Path, records: list[dict], *, source_id: str, collector: str,
                    observed_at: str | None = None, omissions: list[str] | None = None,
                    lock: bool = True) -> dict:
-    """Publish inventory then manifest; interrupted pairs fail hash verification.
+    """Publish the manifest first so partial records always carry their omissions.
 
     Parent directory must already exist and be controlled by the administrator.
     A per-output exclusive lock prevents concurrent cooperating writers. Pass
@@ -316,8 +316,8 @@ def _write_snapshot_files(path: Path, data: bytes, metadata: bytes) -> None:
     for destination in (path, manifest_path(path)):
         if destination.exists() or destination.is_symlink():
             _regular(destination)
-    _atomic(path, data)
     _atomic(manifest_path(path), metadata)
+    _atomic(path, data)
 
 
 @dataclass(frozen=True)

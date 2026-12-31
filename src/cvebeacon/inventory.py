@@ -475,6 +475,8 @@ class EmptyInventoryError(InventoryValidationError):
 def load_inventory(config: InventoryConfig, *, snapshot_directory: Path | None = None,
                    managed_warnings: list[str] | None = None, managed_candidate=None,
                    require_all=False) -> list[Asset]:
+    if require_all and managed_warnings is None:
+        managed_warnings = []
     assets = _validate_rows(inventory_rows(config, warnings=managed_warnings), config.columns) if config.path else []
     if config.web_snapshots:
         if snapshot_directory is None:
@@ -483,14 +485,12 @@ def load_inventory(config: InventoryConfig, *, snapshot_directory: Path | None =
         assets = append_snapshots(assets, snapshot_directory, require_all=require_all, warnings=managed_warnings)
     if config.managed_directory is not None:
         from .managed_inventory import append_managed_inventory
-        if require_all:
-            managed_warnings = []
         assets = append_managed_inventory(
             assets, config.managed_directory, configured=config.path, users_path=config.managed_users_path,
             warnings=managed_warnings, candidate=managed_candidate,
         )
-        if require_all and managed_warnings:
-            raise InventoryValidationError([ValidationIssue("Some inventories could not be checked.")])
+    if require_all and managed_warnings:
+        raise InventoryValidationError([ValidationIssue("Some inventories could not be checked.")])
     if not assets:
         raise EmptyInventoryError([ValidationIssue("inventory contains no valid records")])
     return assets

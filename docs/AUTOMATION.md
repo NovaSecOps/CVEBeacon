@@ -84,8 +84,9 @@ backup plan. Do not edit generation files or reset pointers to bypass replay
 protection. Retention requires an explicit administrator policy; the service
 does not automatically delete historical evidence.
 
-The merged inventory and its v1 manifest are two files. Ordinary publication
-errors restore their previous bytes. An abrupt process or power failure between
+Automation replaces the v1 manifest first, so even the first partial inventory
+carries its omissions as soon as it appears. Ordinary publication errors
+restore the previous pair. An abrupt process or power failure between
 the two replacements can leave a hash mismatch: the frozen reader refuses that
 pair, and the next successful pipeline rebuilds it from accepted source
 generations. This boundary does not provide crash-atomic two-file rollback.

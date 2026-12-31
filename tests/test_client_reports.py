@@ -600,6 +600,25 @@ def test_unusable_output_path_explains_how_to_recover(ready, capsys):
     assert output.read_bytes() == b"unchanged"
 
 
+@pytest.mark.parametrize("managed", ["true", "false"])
+def test_partial_current_inventory_keeps_history_without_claiming_departures(page, capsys, managed):
+    from test_web_inventory import snapshot
+
+    path, _ = page
+    store = StateStore(path)
+    for stamp in (EARLY, LATE):
+        scan(store, stamp, result("a"), result("b", client="Birch"))
+    snapshot(path.parent / "input", name="assets", client="Birch", partial=True)
+    with (path.parent / "config.toml").open("a", encoding="utf-8") as config:
+        config.write(f'\n[inventory]\npath = "input/assets.json"\nmanaged = {managed}\n')
+    assert run(path) == 0
+    output = capsys.readouterr().out
+    assert "2 workbooks" in output and "Could not check the current inventory" in output
+    assert "No longer in the current inventory" not in output
+    with ZipFile(next((path.parent / "out").glob("*.zip"))) as archive:
+        assert len([name for name in archive.namelist() if name.endswith(".xlsx")]) == 2
+
+
 def test_batch_distinguishes_comparison_limits_from_findings(page, capsys):
     path, _ = page
     store = StateStore(path)

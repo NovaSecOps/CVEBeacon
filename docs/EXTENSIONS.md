@@ -350,13 +350,13 @@ does not refresh the age of old data. No sidecar field influences applicability
 or enters vulnerability lookups. Source IDs should be administrator-chosen
 stable aliases, not credentials or sensitive hostnames.
 
-Writers fsync temporary files and replace inventory then manifest atomically.
-Two files cannot be replaced as one transaction: interruption between replacements
-produces a detectable hash mismatch. The inventory is replaced before the manifest,
-so if the manifest write fails or is interrupted the pair is left mismatched, is
-rejected by the hash check on the next read, and is recovered only by publishing
-again; it is not rolled back automatically. A failed collection leaves the previous
-snapshot unchanged and aging. Monitor exit codes as well as snapshot age.
+Writers sync temporary files and replace the manifest before the inventory.
+This keeps omissions visible even when the inventory contents stay the same.
+Each replacement is atomic. If publication stops between them, the inventory
+may be missing or its hash may disagree with the manifest. Readers reject
+either case. Publish again to recover. A collection failure before publication
+leaves the previous snapshot unchanged and aging. Monitor exit codes as well
+as snapshot age.
 Concurrent cooperating writers are excluded by an exclusive output lock. After
 a crash, confirm the writer has stopped before removing its stale `.lock` file.
 Use administrator-controlled directories; hostile shared-directory races and

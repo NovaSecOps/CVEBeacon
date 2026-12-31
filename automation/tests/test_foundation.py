@@ -577,22 +577,69 @@ def test_manifest_destination_preflight_preserves_good_inventory(tmp_path):
     assert config.inventory_path.read_bytes() == b"previous-good-inventory"
 
 
-def test_second_publication_failure_rolls_back_first_side(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing", ["absent", "different", "identical"])
+def test_partial_inventory_is_never_visible_as_complete(tmp_path, monkeypatch, existing):
+    from cvebeacon.config import InventoryConfig
+    from cvebeacon.errors import InventoryValidationError
+    from cvebeacon.inventory import load_inventory
     from cvebeacon_automation import common
+
+    config, _ = setup(tmp_path)
+    output = config.inventory_path
+    if existing != "absent":
+        version = "1.0" if existing == "identical" else "0.9"
+        write_snapshot(output, [dict(asset_id="a", purl=f"pkg:pypi/example@{version}")],
+                       source_id="automation-merged", collector="merge")
+    optional = Source("other", snapshot=tmp_path / "missing.json", required=False)
+    config = replace(config, sources=(*config.sources, optional))
+    original = common.atomic
+    observed = []
+
+    def observe(destination, data):
+        original(destination, data)
+        if destination not in (output, manifest_path(output)):
+            return
+        warnings = []
+        try:
+            load_inventory(InventoryConfig(output), managed_warnings=warnings)
+        except InventoryValidationError:
+            observed.append("unavailable")
+        else:
+            observed.append("partial" if warnings else "complete")
+
+    monkeypatch.setattr(common, "atomic", observe)
+    assert run_pipeline(config, scanner=lambda _: 0) == 5
+    assert observed == ["partial" if existing == "identical" else "unavailable", "partial"]
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("filename", ["merged.json", "merged.json.manifest.json"])
+@pytest.mark.parametrize("after_replace", [False, True])
+def test_publication_failure_restores_both_files(tmp_path, monkeypatch, existing, filename, after_replace):
+    from cvebeacon_automation import common
+
     config, source = setup(tmp_path)
-    assert run_pipeline(config, scanner=lambda c: 0) == 0
-    before = config.inventory_path.read_bytes()
-    side_before = manifest_path(config.inventory_path).read_bytes()
-    real_atomic = common.atomic
-    def fail_manifest(destination, data):
-        if destination == manifest_path(config.inventory_path):
+    if existing:
+        assert run_pipeline(config, scanner=lambda _: 0) == 0
+    pair = (config.inventory_path, manifest_path(config.inventory_path))
+    before = [path.read_bytes() if path.exists() else None for path in pair]
+    original = common.atomic
+    failed = False
+
+    def fail_once(destination, data):
+        nonlocal failed
+        if not failed and destination == tmp_path / filename:
+            failed = True
+            if after_replace:
+                original(destination, data)
             raise OSError("synthetic failure")
-        return real_atomic(destination, data)
-    monkeypatch.setattr(common, "atomic", fail_manifest)
+        return original(destination, data)
+
+    monkeypatch.setattr(common, "atomic", fail_once)
     write_snapshot(source, [dict(asset_id="a", purl="pkg:pypi/example@2.0")], source_id="host-a", collector="synthetic")
-    assert run_pipeline(config, scanner=lambda c: pytest.fail("failed publish must not scan")) == 2
-    assert config.inventory_path.read_bytes() == before
-    assert manifest_path(config.inventory_path).read_bytes() == side_before
+    assert run_pipeline(config, scanner=lambda _: pytest.fail("failed publish must not scan")) == 2
+    assert failed
+    assert [path.read_bytes() if path.exists() else None for path in pair] == before
 
 
 def test_different_state_dirs_lock_shared_resources(tmp_path):
