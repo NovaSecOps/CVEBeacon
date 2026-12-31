@@ -262,6 +262,17 @@ class _ScanSource:
 _ALL_SCAN_ROWS = _ScanSource()
 
 
+def _saved_detail_value(value):
+    """Use the primary key first, then the original spelling of a package alias."""
+    def lookup(key):
+        return (
+            f"(SELECT {value} FROM scan_finding_details d "
+            f"WHERE d.run_id=f.run_id AND d.asset_id=f.asset_id AND {key}=f.advisory_id)"
+        )
+
+    return f"coalesce({lookup('d.advisory_id')},{lookup('upper(trim(d.advisory_id))')})"
+
+
 def _scan_source(db, include_cvedb_only, filter_status=None, *, bulk_run=None, clients=()):
     """Keep unknown reviews visible and flag only the rows actually considered."""
     if include_cvedb_only:
@@ -303,14 +314,7 @@ def _scan_source(db, include_cvedb_only, filter_status=None, *, bulk_run=None, c
                 (bulk_run, CVEDB_ONLY_REASON),
             )
         if bulk_run is None or not clients:
-            # Try the primary key first. Older package aliases can differ in case.
-            def lookup(key):
-                return (
-                    f"(SELECT coalesce({value},'') FROM scan_finding_details d "
-                    f"WHERE d.run_id=f.run_id AND d.asset_id=f.asset_id AND {key}=f.advisory_id)"
-                )
-
-            reason = f"coalesce({lookup('d.advisory_id')},{lookup('upper(trim(d.advisory_id))')})"
+            reason = _saved_detail_value(f"coalesce({value},'')")
         else:
             # SQLite builds each membership set once, even with missing details.
             def known(condition):
@@ -484,6 +488,26 @@ def owner_agrees(key, label, owner):
             and label.strip().casefold() == owner.strip().casefold())
 
 
+def _detail_conflicts(db, run_id, *, bulk):
+    """Cross-check a saved detail when it contains an asset, using the visible finding's key."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'").fetchone():
+        return "0", ()
+    disputed = (
+        "CASE WHEN json_valid(d.payload_json) THEN CASE WHEN json_type(d.payload_json,'$.asset') IS NOT NULL THEN "
+        "json_extract(d.payload_json,'$.asset.asset_id') IS NOT d.asset_id OR "
+        "scan_owner_conflict(c.client_key,c.client,json_extract(d.payload_json,'$.asset.client')) END END"
+    )
+    if not bulk:
+        return _saved_detail_value(f"coalesce({disputed},0)"), ()
+    # Normalize each saved advisory once, even when a single asset has thousands of aliases.
+    return (
+        "(f.asset_id,f.advisory_id) IN (SELECT d.asset_id,upper(trim(d.advisory_id)) "
+        "FROM scan_finding_details d LEFT JOIN scan_asset_clients c USING (run_id,asset_id) "
+        f"WHERE d.run_id=? AND {disputed})",
+        (run_id,),
+    )
+
+
 def unverified_owners(db, run_id, identifiers, source, *, by_asset=False, selected=()):
     """Check both sides of a client filter, including assets the index would leave out."""
     def conflict(key, label, owner):
@@ -496,6 +520,7 @@ def unverified_owners(db, run_id, identifiers, source, *, by_asset=False, select
         return key in selected or owner.strip().casefold() in selected or label.strip().casefold() in selected
 
     db.create_function("scan_owner_conflict", 3, conflict)
+    detail, params = _detail_conflicts(db, run_id, bulk=identifiers is None)
     target = "f.asset_id" if by_asset else "f.identifier"
     applicable = "" if by_asset else "AND f.applicability IN ('affected','needs_review') "
     scope = "AND f.identifier IN (SELECT value FROM json_each(?)) " if identifiers is not None else ""
@@ -505,10 +530,11 @@ def unverified_owners(db, run_id, identifiers, source, *, by_asset=False, select
         "LEFT JOIN scan_asset_clients c ON c.run_id=f.run_id AND c.asset_id=f.asset_id "
         "LEFT JOIN scan_assets a ON a.run_id=f.run_id AND a.asset_id=f.asset_id "
         f"WHERE f.run_id=? {scope}{applicable}"
-        "AND CASE WHEN json_valid(a.payload_json) THEN "
+        "AND (CASE WHEN json_valid(a.payload_json) THEN "
         "json_extract(a.payload_json,'$.asset.asset_id') IS NOT f.asset_id OR "
-        "scan_owner_conflict(c.client_key,c.client,json_extract(a.payload_json,'$.asset.client')) ELSE 1 END",
-        (*source.parameters, run_id, *args),
+        "scan_owner_conflict(c.client_key,c.client,json_extract(a.payload_json,'$.asset.client')) ELSE 1 END "
+        f"OR {detail})",
+        (*source.parameters, run_id, *args, *params),
     )}
 
 

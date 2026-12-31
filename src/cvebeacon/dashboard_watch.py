@@ -879,18 +879,18 @@ def _events(config, store, inventory, filter_status):
     results_incomplete = False
     if filters["client"]:
         chosen = client_name(inventory, filters["client"], status=filter_status)
-        if chosen is None:
-            if not filter_status.get("unreadable"):
-                return invalid("Choose a client from the list.")
-            chosen = filters["client"]
-            filter_status["incomplete"] = True
-        filters["client"] = chosen
-        if chosen not in available_clients:
-            available_clients = (*available_clients, chosen)
+        selection = chosen or filters["client"]
         client_cves_filter, results_incomplete = client_cve_filter(
-            inventory, chosen, cve_id=cve, include_cvedb_only=config.cvedb_active(),
+            inventory, selection, cve_id=cve, include_cvedb_only=config.cvedb_active(),
             filter_status=filter_status,
         )
+        if chosen is None:
+            if not (filter_status.get("unreadable") or filter_status.get("ownership_unknown")):
+                return invalid("Choose a client from the list.")
+            filter_status["incomplete"] = True
+        filters["client"] = selection
+        if selection not in available_clients:
+            available_clients = (*available_clients, selection)
     pending = (
         None
         if filters["pending"] == "no"

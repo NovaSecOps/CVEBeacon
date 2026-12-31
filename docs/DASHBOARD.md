@@ -2451,8 +2451,9 @@ sharing. **Assets in this ticket** shows the saved software, version or
 commit and system ID when available. These details stay outside the ticket
 text. An empty list cannot rule out exposure.
 Client filters limit this list. Other clients may also be affected.
-If client records are missing or disagree with the saved assets for this CVE,
-the ticket withholds inventory details and statement generation stops.
+If client records are missing or disagree with the saved assets or findings
+for this CVE, the ticket withholds inventory details and statement generation
+stops.
 Filtered results warn when ownership is uncertain. Open Findings for all
 clients in the last successful scan to review **Ownership unknown** separately
 from **No client**. Check the inventory and complete a new scan before sharing.

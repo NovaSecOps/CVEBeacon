@@ -1351,10 +1351,10 @@ class StateStore:
         for asset, advisory, status, owner, name in db.execute(f"""
                 SELECT DISTINCT asset_id, advisory_id, applicability, client_key, client FROM scan_findings
                 LEFT JOIN scan_asset_clients USING (run_id, asset_id) WHERE run_id=?{selected}{exact}""", membership):
-            if not isinstance(name, str) or owner != name.casefold():
-                data["findings_incomplete"] = True
-            else:
-                keys[asset, advisory] = status, name.strip()
+            # Keep the evidence for all-client review. Defer warnings until
+            # we know whether this finding is visible with the enabled sources.
+            verified = isinstance(name, str) and owner == name.casefold()
+            keys[asset, advisory] = status, name.strip() if verified else None
         results = []
         if keys:
             # A partial scan may have changed the evidence, even on a tied clock.
@@ -1374,9 +1374,10 @@ class StateStore:
                          AND upper(trim(advisory_id))=json_extract(k.value,'$[1]')))""",
                     (json.dumps(list(keys)), scan["run_id"], scan["run_id"], scan["run_id"]))
             else:
+                membership_join = "JOIN scan_asset_clients USING (run_id, asset_id)" if client else ""
                 details = db.execute(f"""
-                    SELECT asset_id, advisory_id, last_seen, {_SUMMARY_PAYLOAD} FROM scan_asset_clients
-                    JOIN scan_finding_details USING (run_id, asset_id) WHERE run_id=?{scope}""", args)
+                    SELECT asset_id, advisory_id, last_seen, {_SUMMARY_PAYLOAD} FROM scan_finding_details
+                    {membership_join} WHERE run_id=?{scope}""", args)
             for asset, advisory, stamp, encoded, payload in details:
                 key = asset, advisory.strip().upper()
                 if key not in keys:
@@ -1392,8 +1393,9 @@ class StateStore:
                 item = dict(key=(asset, advisory), current_inventory=False,
                             superseded=data["latest"]["run_id"] != scan["run_id"],
                             last_seen=stamp, finding=finding, scan_run=scan["run_id"])
-                item["display_client"] = client or owner
-                if asset in conflicts or owner.casefold() != finding["asset"].get("client", "").strip().casefold():
+                item["display_client"] = client or owner or ""
+                if (asset in conflicts or owner is None
+                        or owner.casefold() != finding["asset"].get("client", "").strip().casefold()):
                     data["findings_incomplete"] = True
                     if client:
                         continue
