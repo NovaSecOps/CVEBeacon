@@ -71,6 +71,27 @@ def test_linked_delivery_is_not_a_newer_scan(scanned, finished, monkeypatch):
         assert "Check who is affected before reporting" not in page.text
 
 
+def test_ticket_names_only_selected_software_beyond_the_findings_page(tmp_path):
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    others = [Asset(f"a{i}", "Other", "OutOfScope", "9", client="South") for i in range(100)]
+    target = Asset("z-182", "Acme", "Mail & Files", "1.5", client="North", system_id="mail-central")
+    scan(config, *others, target)
+    page = browser.get(f"/watch/cve/{CVE}", query_string={"client": "North"})
+    ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    assert "North · Acme Mail & Files 1.5 · mail-central · z-182 · Affected" in ticket
+    assert "South" not in ticket and "OutOfScope" not in ticket
+
+
+def test_ticket_keeps_exact_id_when_software_is_unknown(tmp_path):
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    scan(config, Asset("asset-7", "Acme", "Mail", "", system_id="asset-7"))
+    page = browser.get(f"/watch/cve/{CVE}")
+    ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    assert "No client · Acme Mail (version unknown) · asset-7 · Affected" in ticket
+
+
 def test_alert_names_software_clients_reason_and_next_step(scanned):
     _, _, client = scanned
     markup = context(client)

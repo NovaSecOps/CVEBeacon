@@ -359,7 +359,7 @@ def _software(assets):
 def _scan_assets(path, run_id, asset_ids):
     """Read the software behind the listed findings from the same scan."""
     def read(db):
-        return {row["asset_id"]: _software([_match_asset(row["asset"], row["asset_id"])]) for row in db.execute(
+        return {row["asset_id"]: _match_asset(row["asset"], row["asset_id"]) for row in db.execute(
             "SELECT asset_id,CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.asset') END AS asset "
             "FROM scan_assets WHERE run_id=? AND asset_id IN (SELECT value FROM json_each(?))",
             (run_id, json.dumps(list(asset_ids))))}
@@ -646,7 +646,16 @@ def _cve_context(
         matches = _scan_matches(inventory, scan.run_id, (identifier,),
                                 include_cvedb_only=config.cvedb_active(), clients=clients,
                                 unassigned=bool(unassigned), filter_status=selected_status) if scan else None
-        software = _scan_assets(inventory, scan.run_id, {row["asset_id"] for row in findings}) if findings else {}
+        # A filtered ticket may list assets beyond the first page of findings.
+        asset_ids = {row["asset_id"] for row in (*findings, *ticket_assets)}
+        assets = _scan_assets(inventory, scan.run_id, asset_ids) if asset_ids else {}
+        software = {key: _software([asset]) for key, asset in assets.items()}
+        for row in ticket_assets:
+            asset = assets.get(row["asset_id"])
+            if asset and row["client"] is not None and asset["client"].casefold() == row["client"].strip().casefold():
+                row["system"] = asset["system_id"]
+                if asset["product"] or asset["commit"]:
+                    row["software"] = software[row["asset_id"]]
     match = matches[identifier] if matches else None
     report_warning = scan_report_warning(scan, attempt)
     banner_key = _text(request.args, "mark")
