@@ -388,5 +388,8 @@ Expected sources are optional but recommended to detect a forgotten input.
 snapshots, recording omissions; it never ignores corruption or conflicts. Stale
 snapshots must be explicitly omitted from the input list with their source still
 listed as expected to obtain a partial result. Consumers must opt in again to
-read partial snapshots. Core alone does not read the sidecar: automation must
-validate/merge immediately before invoking core and stop on failure.
+read partial snapshots in Extensions. Keep the JSON inventory and its v1
+manifest together. Core checks that they match during a scan or a fresh
+report. When the manifest declares omissions, Core records the scan with
+warnings and withholds fresh reports. Use Extensions to enforce source
+freshness and required inputs before invoking Core.
