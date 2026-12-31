@@ -488,22 +488,53 @@ def owner_agrees(key, label, owner):
             and label.strip().casefold() == owner.strip().casefold())
 
 
+_SAVED_OWNER_CONFLICT = (
+    "CASE WHEN json_valid(d.payload_json) THEN CASE WHEN json_type(d.payload_json,'$.asset') IS NOT NULL THEN "
+    "json_extract(d.payload_json,'$.asset.asset_id') IS NOT d.asset_id OR "
+    "scan_owner_conflict(c.client_key,c.client,json_extract(d.payload_json,'$.asset.client')) END END"
+)
+
+
+def disputed_clients(db, run_id, include_cvedb_only):
+    """Retain both sides of a disputed assignment so neither receives a partial report."""
+    # Earlier history can hold only a version or an asset ID. Such a record
+    # supplies no second label. Verify the membership key and any fields present.
+    db.create_function("scan_owner_agrees", 3, owner_agrees)
+    sources = [("scan_assets", "", ())]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'").fetchone():
+        hidden = "" if include_cvedb_only else (
+            " AND CASE WHEN json_valid(d.payload_json) THEN "
+            "json_extract(d.payload_json,'$.applicability') IS NOT 'needs_review' OR "
+            "json_extract(d.payload_json,'$.reason') IS NOT ? END"
+        )
+        sources.append(("scan_finding_details", hidden, () if include_cvedb_only else (CVEDB_ONLY_REASON,)))
+    disputed = set()
+    for table, visibility, args in sources:
+        for row in db.execute(
+            "SELECT c.client_key,c.client,json_extract(d.payload_json,'$.asset.client') "
+            f"FROM {table} d LEFT JOIN scan_asset_clients c USING (run_id,asset_id) "
+            f"WHERE d.run_id=?{visibility} AND CASE WHEN json_valid(d.payload_json) THEN "
+            "(json_type(d.payload_json,'$.asset.asset_id') IS NOT NULL AND "
+            "json_extract(d.payload_json,'$.asset.asset_id') IS NOT d.asset_id) OR "
+            "NOT scan_owner_agrees(c.client_key,c.client,CASE WHEN json_type(d.payload_json,'$.asset.client') IS NULL "
+            "THEN c.client ELSE json_extract(d.payload_json,'$.asset.client') END) END",
+            (run_id, *args),
+        ):
+            disputed.update(value.strip().casefold() for value in row if isinstance(value, str) and value.strip())
+    return disputed
+
+
 def _detail_conflicts(db, run_id, *, bulk):
     """Cross-check a saved detail when it contains an asset, using the visible finding's key."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'").fetchone():
         return "0", ()
-    disputed = (
-        "CASE WHEN json_valid(d.payload_json) THEN CASE WHEN json_type(d.payload_json,'$.asset') IS NOT NULL THEN "
-        "json_extract(d.payload_json,'$.asset.asset_id') IS NOT d.asset_id OR "
-        "scan_owner_conflict(c.client_key,c.client,json_extract(d.payload_json,'$.asset.client')) END END"
-    )
     if not bulk:
-        return _saved_detail_value(f"coalesce({disputed},0)"), ()
+        return _saved_detail_value(f"coalesce({_SAVED_OWNER_CONFLICT},0)"), ()
     # Normalize each saved advisory once, even when a single asset has thousands of aliases.
     return (
         "(f.asset_id,f.advisory_id) IN (SELECT d.asset_id,upper(trim(d.advisory_id)) "
         "FROM scan_finding_details d LEFT JOIN scan_asset_clients c USING (run_id,asset_id) "
-        f"WHERE d.run_id=? AND {disputed})",
+        f"WHERE d.run_id=? AND {_SAVED_OWNER_CONFLICT})",
         (run_id,),
     )
 
@@ -795,6 +826,12 @@ def client_page(
             "GROUP BY client_key ORDER BY client_key LIMIT ? OFFSET ?",
             (*parameters, limit, offset),
         ).fetchall()
+        disputed = disputed_clients(db, scan.run_id, include_cvedb_only)
+        if disputed:
+            if scan_status is not None and (name is None or name.strip().casefold() in disputed):
+                scan_status.update(incomplete=True, ownership_unknown=True)
+            rows = [row for row in rows if str(row["client_key"]).strip().casefold() not in disputed
+                    and str(row["client"]).strip().casefold() not in disputed]
         keys = [str(row["client_key"]) for row in rows]
         findings: dict[str, list[sqlite3.Row]] = defaultdict(list)
         totals: dict[str, int] = {}

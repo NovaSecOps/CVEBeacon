@@ -17,7 +17,9 @@ path = "inventory.csv"</pre>
 {% endmacro %}
 
 {% macro client_warning(data) %}
-{% if data.incomplete %}{% call callout('warning', 'Totals are incomplete') %}Some stored findings could not be read.{% endcall %}{% endif %}
+{% if data.ownership_unknown %}
+{% call callout('warning', 'Totals are incomplete') %}Saved records disagree about client ownership. Totals for those clients are hidden. <a href="{{ url_for('findings', successful='yes') }}">Review the last successful scan</a>.{% endcall %}
+{% elif data.incomplete %}{% call callout('warning', 'Totals are incomplete') %}Some stored findings could not be read.{% endcall %}{% endif %}
 {% if data.stale or data.failed or data.unfinished or data.inventory_error %}
 {% call callout('warning') %}
 <p>{% if data.inventory_error %}Could not check the <a href="{{ url_for('client_inventory.index') }}">current inventory</a>. {% endif %}{{ scan_warning(data) }}Current coverage is not known.</p>

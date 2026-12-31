@@ -227,6 +227,8 @@ def write_reports(config, directory, month, today):
                                          cvedb=config.cvedb_active(), vulncheck=config.vulncheck_active())
             if report is None:
                 raise ReportingError("No ZIP written. Check the scan history and available space for the workbooks.")
+            if report.get("ownership_unknown"):
+                raise ReportingError("No ZIP written. Check client ownership in the selected scans.")
             if not report.get("total"):
                 message = "No scan succeeded in the selected month."
                 if report.get("latest"):

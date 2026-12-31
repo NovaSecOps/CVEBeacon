@@ -15,7 +15,7 @@ from pathlib import Path
 import sqlite3
 
 from .applicability import UNIDENTIFIED_REASON, VERSION_UNKNOWN_REASON, known_version
-from .clients import MAX_CLIENT_FINDINGS, ScanInfo, _latest_successful_scan, _read
+from .clients import MAX_CLIENT_FINDINGS, ScanInfo, _latest_successful_scan, _read, disputed_clients
 from .identity import name_key
 from .models import score_or_none
 from .optional_sources import CVEDB_ONLY_REASON, OPTIONAL_SOURCES
@@ -689,6 +689,11 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30, mont
                 target = date.fromisoformat(earlier.completed_at[:10])
             status = _attempt_status(db)
         old, new = _inventory(db, earlier), _inventory(db, latest)
+        for scan in (earlier, latest):
+            if scan:
+                disputed = disputed_clients(db, scan.run_id, cvedb)
+                if disputed and (not client or client.casefold() in disputed):
+                    return dict(ownership_unknown=True, latest=None, clients=[], target=target.isoformat(), **status)
         _settle_gaps(old, new)
         lists = {source for side in (old, new) for source, enabled in side.lists.items() if enabled}
         if not old.lists and not new.lists:

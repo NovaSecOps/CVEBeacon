@@ -143,7 +143,9 @@ Dismissed findings are included.</p>
 {% if report and (report.failed or report.running) %}
 {% call callout('warning') %}The latest attempt {{ 'has no recorded completion' if report.running else 'failed' }}. Current coverage is unknown. Only successful scans are shown.{% endcall %}
 {% endif %}
-{% if report is none %}
+{% if report and report.ownership_unknown %}
+{% call callout('warning', 'Comparison unavailable') %}Saved records disagree about client ownership for this period. Check the assignments before sharing reports. You can still open individual reports for other clients.{% endcall %}
+{% elif report is none %}
 {% if not month_error %}
 {% call callout('warning', 'Scan history unavailable') %}The stored scans could not be read. Ask an administrator to check the scan database.{% endcall %}
 {% endif %}

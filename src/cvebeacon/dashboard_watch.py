@@ -1011,6 +1011,8 @@ def client_progress():
         abort(404)
     if excel:
         from .client_reports import workbook
+        if report and report.get("ownership_unknown"):
+            abort(503, description="Check client ownership in the selected scans before exporting.")
         if not report or not report["clients"]:
             abort(503 if report is None else 404)
         name, data = workbook(report, report["clients"][0])

@@ -54,6 +54,36 @@ def values(book):
     return [list(sheet.values) for sheet in book]
 
 
+@pytest.mark.parametrize("record", ["key", "mixed_case_key", "label", "asset", "detail"])
+def test_disputed_ownership_withholds_client_totals_and_workbooks(page, capsys, record):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, EARLY, result("a"), result("b", client="Birch"))
+    latest = scan(store, LATE, result("a", "CVE-2024-1111"), result("b", "CVE-2024-2222", client="Birch"))
+    with store.transaction() as db:
+        if record in {"key", "mixed_case_key"}:
+            key = "other" if record == "key" else "Other"
+            db.execute("UPDATE scan_asset_clients SET client_key=? WHERE run_id=? AND asset_id='a'", (key, latest))
+        elif record == "label":
+            db.execute("UPDATE scan_asset_clients SET client='Other',client_key='other' "
+                       "WHERE run_id=? AND asset_id='a'", (latest,))
+        else:
+            table = "scan_assets" if record == "asset" else "scan_finding_details"
+            db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.client','Other') "
+                       "WHERE run_id=? AND asset_id='a'", (latest,))
+    clients = browser.get("/watch/clients").text
+    assert "CVE-2024-1111" not in clients and "CVE-2024-2222" in clients
+    assert "Totals are incomplete" in clients and "client ownership" in clients
+    assert "client ownership" in body(browser, month=MONTH)
+    for name in ("Other", "Alder"):
+        response = browser.get(URL, query_string=dict(month=MONTH, client=name, excel="yes"))
+        assert response.status_code in (404, 503) and "Content-Disposition" not in response.headers
+    safe = browser.get(URL, query_string=dict(month=MONTH, client="Birch", excel="yes"))
+    assert safe.status_code == 200 and b"CVE-2024-2222" in contents(safe.data)
+    assert run(path) == 2 and "No ZIP written" in capsys.readouterr().err
+    assert not list((path.parent / "out").iterdir())
+
+
 def test_month_table_links_download_only_the_named_client(page):
     path, browser = page
     store = StateStore(path)

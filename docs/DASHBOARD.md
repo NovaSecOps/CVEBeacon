@@ -1438,6 +1438,11 @@ successful scan for the month and warns if the latest attempt failed or is still
 Finished months exclude later scans and warnings about the latest attempt.
 Monthly reports omit today's inventory labels and links to current Findings.
 
+If saved records disagree about client ownership, **Clients** hides the
+affected totals. The comparison for all clients and the monthly ZIP stop
+until the assignments can be verified. You can still open a client whose
+records agree and download that client's workbook.
+
 For a finished month, choose **Excel** beside a client in the table
 or **Download Excel** on the client's page. This
 uses the same `view` permission, counts and limits as **Print this client**.
