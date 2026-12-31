@@ -861,14 +861,17 @@ timestamps. Alerts follow message order. Notices come last.
   clients.
 - The optional top-level `inventory_note` gives the successful scan time in UTC
   and flags incomplete or outdated coverage. When space is tight, the time
-  alone can be omitted. If a warning cannot fit, Watch omits the inventory
+  alone can be omitted. Watch drops client names and omission counts before
+  dropping a warning. If the warning cannot fit, Watch omits the inventory
   details with it. An absent field never proves there is no exposure.
 
 Watch alerts, initial digests and `watch events` use the last successful
 inventory scan at the time of preparation. If a newer scan is incomplete,
 the named clients can be historical. Check current owners and installed
 versions before contacting anyone. An unreadable scan leaves exposure unknown.
-Reviews from a disabled source follow the same filter as the dashboard.
+New messages filter reviews from disabled sources as the dashboard does.
+[Teams bot retries](TEAMS.md) reuse the saved cards, including their original
+inventory details, even if source settings have changed since then.
 
 Impact uses one SQLite `mode=ro` transaction on live scan state. SQLite can need
 directory writes for WAL sidecars. If unreadable, impact fields and lines disappear.

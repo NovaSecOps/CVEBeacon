@@ -199,6 +199,63 @@ def test_oversized_base_omits_client_data_if_the_warning_cannot_fit(tmp_path, mo
     assert b"North" not in requests[0]
 
 
+@pytest.mark.parametrize("initial", [False, True])
+def test_webhook_keeps_warning_when_only_the_omission_count_overflows(tmp_path, monkeypatch, initial):
+    from cvebeacon.watch import delivery
+
+    config = make_config(tmp_path)
+    store = seed(config, initial=initial)
+    state = StateStore(config.database_path)
+    asset = Asset("a1", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test")
+    state.record_scan([QueryResult(asset, (finding,), ())])
+    state.record_scan([], inventory_incomplete=True)
+    original = delivery._webhook_body
+
+    def limit_to_warning(events, names, *args):
+        warning_only = delivery.webhook_payload(events, names)
+        warning_only["inventory_note"] = events[0].inventory_note
+        size = len(json.dumps(warning_only, ensure_ascii=False, separators=(",", ":")).encode())
+        monkeypatch.setitem(CHANNEL_LIMITS, "webhook", size)
+        return original(events, names, *args)
+
+    monkeypatch.setattr(delivery, "_webhook_body", limit_to_warning)
+    requests = []
+    assert not deliver(config, store, size_capped_handler(requests)).failed
+    assert "A newer scan is incomplete" in json.loads(requests[0])["inventory_note"]
+    assert len(requests[0]) == CHANNEL_LIMITS["webhook"] and b"North" not in requests[0]
+
+
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("elapsed", [59.75, 60])
+def test_webhook_budget_includes_serialization(tmp_path, monkeypatch, initial, elapsed):
+    from cvebeacon.watch import delivery
+
+    config = make_config(tmp_path)
+    store = seed(config, initial=initial)
+    clock = [0]
+    timeouts = []
+    original = delivery._webhook_body
+
+    def serialize(*args, **kwargs):
+        body = original(*args, **kwargs)
+        clock[0] = elapsed
+        return body
+
+    def handler(request):
+        timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(delivery, "_webhook_body", serialize)
+    report = deliver(config, store, handler, monotonic=lambda: clock[0], budget_seconds=60)
+    assert not report.failed
+    if elapsed == 60:
+        assert not timeouts and rows(store) == [("hook", "pending", 0, None)]
+        assert report.channels[0].messages == 0
+    else:
+        assert timeouts == [0.25] and rows(store) == [("hook", "sent", 0, None)]
+
+
 def test_initial_webhook_rechecks_time_after_inventory_lookup(tmp_path, monkeypatch):
     from cvebeacon.watch import delivery
 

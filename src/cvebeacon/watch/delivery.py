@@ -444,7 +444,8 @@ def _webhook_body(
     context = next((event for event in events if event.inventory_note), None)
     warning = context and context.inventory_warning
     if clients or warning:
-        base = serialize(webhook_payload(events, names, None))
+        bare = webhook_payload(events, names)
+        base = serialize(bare)
         if len(base) > CHANNEL_LIMITS["webhook"]:
             # Preserve the existing oversized document policy for verified results.
             # Historical names must never travel without their warning.
@@ -489,7 +490,9 @@ def _webhook_body(
         if len(candidate) <= CHANNEL_LIMITS["webhook"]:
             body = candidate
     if warning and len(body) > CHANNEL_LIMITS["webhook"]:
-        return base
+        # Drop even the omission counts before dropping a coverage warning.
+        warning_only = serialize(dict(bare, inventory_note=context.inventory_note))
+        return warning_only if len(warning_only) <= CHANNEL_LIMITS["webhook"] else base
     if context and not warning:
         candidate = serialize(dict(payload, inventory_note=context.inventory_note))
         if len(candidate) <= CHANNEL_LIMITS["webhook"]:
@@ -516,6 +519,10 @@ def _webhook_url(channel: ChannelConfig) -> str:
     return value
 
 
+class _WebhookDeadline(Exception):
+    """The request was prepared but never sent."""
+
+
 def _send_webhook(
     channel: ChannelConfig,
     events: Sequence[DeliveryEvent],
@@ -524,6 +531,9 @@ def _send_webhook(
     names: Mapping[str, str],
     clients: Mapping[str, ClientImpacts] | None = None,
     unassigned_assets: Mapping[str, UnassignedAssetImpacts] | None = None,
+    *,
+    deadline: float | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> None:
     url = _webhook_url(channel)
     body = _webhook_body(events, names, clients, unassigned_assets)
@@ -531,6 +541,11 @@ def _send_webhook(
     header_name = channel.options.get("header_name")
     if header_name:
         headers[str(header_name)] = _secret(channel, "header_value")
+    if deadline is not None:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise _WebhookDeadline
+        timeout = min(timeout, remaining)
     result = _http_call(
         http,
         "POST",
@@ -848,7 +863,8 @@ def _send(
         _send_gotify(channel, message, http, timeout)
     elif channel.type == "webhook":
         _send_webhook(
-            channel, events, http, timeout, names, clients, unassigned_assets
+            channel, events, http, timeout, names, clients, unassigned_assets,
+            deadline=deadline, monotonic=monotonic or time.monotonic,
         )
     elif channel.type == "graph":
         _send_graph(channel, message, http, timeout)
@@ -1079,6 +1095,9 @@ def deliver_pending(
                         recipient_results=recipient_results,
                         wall_time=lambda: now.timestamp(),
                     )
+                except _WebhookDeadline:
+                    expired = True
+                    break
                 except DeliveryFailure as exc:
                     failure = exc
                     if jira_channels and exc.retry_after:
@@ -1156,7 +1175,13 @@ def deliver_pending(
                             names,
                             chunk_clients,
                             chunk_unassigned,
+                            deadline=deadline,
+                            monotonic=monotonic,
                         )
+                    except _WebhookDeadline:
+                        store.release_initial(channel.name, now=now)
+                        stop_channel = True
+                        break
                     except DeliveryFailure as exc:
                         failure = exc
                     except ConfigurationError as exc:
