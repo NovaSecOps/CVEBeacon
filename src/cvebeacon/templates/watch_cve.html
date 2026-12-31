@@ -128,13 +128,22 @@
 {% if report_warning or ticket_assets %}{{ report_warning or owner_check }}
 {% endif %}{% if match and match.unverified %}Verify the source of the review. Some scan details are missing or unreadable. Run a complete scan before reporting these matches.
 {% endif %}{% if match and match.ownership_unknown %}Client ownership could not be verified. Run a complete scan before reporting.
-{% endif %}{% for item in ticket_assets %}{{ 'Ownership unknown' if item.client is none else item.client | trim or 'No client' }} · {% if item.software %}{{ software(item.software) }} · {% endif %}{% if item.system and item.system != item.asset_id %}{{ item.system }} · {% endif %}{{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
+{% else %}{% for item in ticket_assets %}{{ 'Ownership unknown' if item.client is none else item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
 {% else %}No matching assets. Exposure is still possible.
 {% endfor %}{% if ticket_assets and ticket_assets[0].total > 20 %}and {{ ticket_assets[0].total - 20 }} more
-{% endif %}{% elif scan_unreadable %}The inventory scan could not be read. Exposure is unknown.
+{% endif %}{% endif %}{% elif scan_unreadable %}The inventory scan could not be read. Exposure is unknown.
 {% else %}No successful inventory scan is available.
 {% endif %}{% endif %}{% for row in evidence %}{{ row.source }} · {{ row.statement }}{% if row.date %} · {{ row.date }}{% endif %} · {{ row.url }}
 {% endfor %}{{ caution }}</pre>
+{% if nav_can.view and ticket_assets and not (match and match.ownership_unknown) %}
+<h3>Assets in this ticket</h3>
+<p class="help">Use these saved details to check the IDs before sharing the text above.</p>
+<ul class="break">
+{% for item in ticket_assets %}
+  <li><strong>{{ software(item.software) if item.software else 'Software not recorded' }}</strong>{% if item.system and item.system != item.asset_id %} · {{ item.system }}{% endif %} · {{ item.client | trim or 'No client' }} · {{ item.asset_id }}</li>
+{% endfor %}
+</ul>
+{% endif %}
 </details>
 {% endcall %}
 

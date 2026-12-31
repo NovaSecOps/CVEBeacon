@@ -465,20 +465,36 @@ def affected_clients(
         scan = _latest_successful_scan(db)
         if scan is None:
             return {}
-        return _affected_from_run(db, scan.run_id, requested)
+        return _affected_from_run(db, scan.run_id, _verified_names(db, scan.run_id, requested))
 
     return _read(path, read, {})
 
 
-def missing_owners(db, run_id, identifiers, source):
-    """Distinguish a missing ownership record from an explicitly unassigned asset."""
+def unverified_owners(db, run_id, identifiers, source):
+    """Check the client index against the asset saved in the same scan before reporting."""
+    def agrees(key, label, owner):
+        return (isinstance(label, str) and isinstance(owner, str) and key == label.casefold()
+                and label.strip().casefold() == owner.strip().casefold())
+
+    db.create_function("same_scan_owner", 3, agrees)
     return {row[0] for row in db.execute(
         f"SELECT DISTINCT f.identifier FROM {source.table} f "
+        "LEFT JOIN scan_asset_clients c ON c.run_id=f.run_id AND c.asset_id=f.asset_id "
+        "LEFT JOIN scan_assets a ON a.run_id=f.run_id AND a.asset_id=f.asset_id "
         "WHERE f.run_id=? AND f.identifier IN (SELECT value FROM json_each(?)) "
-        "AND f.applicability IN ('affected','needs_review') AND NOT EXISTS ("
-        "SELECT 1 FROM scan_asset_clients c WHERE c.run_id=f.run_id AND c.asset_id=f.asset_id)",
+        "AND f.applicability IN ('affected','needs_review') AND NOT CASE WHEN json_valid(a.payload_json) THEN "
+        "json_extract(a.payload_json,'$.asset.asset_id') IS f.asset_id AND "
+        "same_scan_owner(c.client_key,c.client,json_extract(a.payload_json,'$.asset.client')) ELSE 0 END",
         (*source.parameters, run_id, json.dumps(list(identifiers))),
     )}
+
+
+def _verified_names(db, run_id, requested, source=_ALL_SCAN_ROWS, status=None):
+    unknown = unverified_owners(db, run_id, requested, source)
+    if unknown and status is not None:
+        status["incomplete"] = True
+        status["ownership_unknown"] = True
+    return {key: name for key, name in requested.items() if key not in unknown}
 
 
 def affected_clients_and_unassigned(
@@ -500,11 +516,10 @@ def affected_clients_and_unassigned(
         if scan is None:
             return {}, {}
         source = _scan_source(db, include_cvedb_only, filter_status)
-        if filter_status is not None and missing_owners(db, scan.run_id, requested, source):
-            filter_status["incomplete"] = True
+        verified = _verified_names(db, scan.run_id, requested, source, filter_status)
         return (
-            _affected_from_run(db, scan.run_id, requested, source=source),
-            _unassigned_from_run(db, scan.run_id, requested, source=source),
+            _affected_from_run(db, scan.run_id, verified, source=source),
+            _unassigned_from_run(db, scan.run_id, verified, source=source),
         )
 
     return _read(path, read, ({}, {}), status=filter_status)
@@ -528,8 +543,10 @@ def inventory_note(status, language=DEFAULT_LANGUAGE):
     note = translate(catalog, "inventory_scan", when=when)
     if status.get("newer_incomplete"):
         note += " " + catalog["inventory_newer"]
-    elif status.get("incomplete") or status.get("report_warning"):
+    elif status.get("report_warning") or (status.get("incomplete") and not status.get("ownership_unknown")):
         note += " " + catalog["inventory_caution"]
+    if status.get("ownership_unknown"):
+        note += " " + catalog["inventory_owner"]
     return note
 
 
@@ -595,7 +612,7 @@ def affected_clients_on_connection(
         scan = _latest_successful_scan(db)
         if scan is None:
             return {}
-        return _affected_from_run(db, scan.run_id, requested)
+        return _affected_from_run(db, scan.run_id, _verified_names(db, scan.run_id, requested))
     except (sqlite3.Error, OSError, TypeError, ValueError, KeyError):
         return {}
 
@@ -829,10 +846,12 @@ def client_names(path: str | Path) -> tuple[str, ...]:
 
 def scan_client_name(db: sqlite3.Connection, run_id: str, name: str) -> str | None:
     """Use the same spelling as the Clients list, even for an empty selection."""
-    return db.execute(
+    key = name.strip().casefold()
+    label = db.execute(
         "SELECT MIN(client) FROM scan_asset_clients WHERE run_id=? AND client_key=?",
-        (run_id, name.strip().casefold()),
+        (run_id, key),
     ).fetchone()[0]
+    return label if isinstance(label, str) and label.casefold() == key else None
 
 
 def client_name(path: str | Path, name: str, *, status=None) -> str | None:
@@ -852,7 +871,7 @@ def _check_filter_ownership(db, run_id, status, *, cve_id=None):
     if status is None:
         return
     if cve_id:
-        missing = missing_owners(db, run_id, (cve_id.upper(),), _ALL_SCAN_ROWS)
+        missing = unverified_owners(db, run_id, (cve_id.upper(),), _ALL_SCAN_ROWS)
     else:
         # Every saved asset, even one without a client, has an ownership row.
         missing = db.execute(
@@ -1070,8 +1089,6 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
         if scan is None:
             return scan, attempt, (), (), ()
         source = _scan_source(db, include_cvedb_only, filter_status)
-        impacts = _affected_from_run(db, scan.run_id, {identifier: identifier},
-                                     offset=client_offset, source=source).get(identifier, ())
         rows = db.execute(
             "SELECT sf.asset_id,sf.advisory_id,sf.applicability,sac.client AS client "
             f"FROM {source.table} sf LEFT JOIN scan_asset_clients sac "
@@ -1079,6 +1096,12 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
             "WHERE sf.run_id=? AND sf.identifier=? ORDER BY sf.asset_id LIMIT ?",
             (*source.parameters, scan.run_id, identifier, max(1, min(int(limit), 100))),
         ).fetchall()
+        if unverified_owners(db, scan.run_id, (identifier,), source):
+            if filter_status is not None:
+                filter_status["ownership_unknown"] = True
+            return scan, attempt, (), tuple(dict(row, client=None) for row in rows), ()
+        impacts = _affected_from_run(db, scan.run_id, {identifier: identifier},
+                                     offset=client_offset, source=source).get(identifier, ())
         # Select the clients here. The list above can end before their first asset.
         matching = db.execute(
             "SELECT sf.asset_id,sf.applicability,sac.client AS client,COUNT(*) OVER () AS total "

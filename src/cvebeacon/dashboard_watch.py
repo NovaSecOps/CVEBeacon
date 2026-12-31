@@ -51,7 +51,7 @@ from .clients import (
     impacts_for,
     inventory_snapshot,
     latest_successful_scan,
-    missing_owners,
+    unverified_owners,
     newer_scan_attempt,
     scan_report_warning,
     scanned_client_keys,
@@ -381,7 +381,7 @@ def _scan_matches(path, run_id, identifiers, *, include_cvedb_only, clients=(), 
 
     def read(db):
         source = _scan_source(db, include_cvedb_only, filter_status, clients=keys)
-        unknown = missing_owners(db, run_id, names, source)
+        unknown = unverified_owners(db, run_id, names, source)
         matches = {key: {"affected": 0, "needs_review": 0, "assets": [], "ownership_unknown": key in unknown}
                    for key in names}
         for row in db.execute(
@@ -401,11 +401,15 @@ def _scan_matches(path, run_id, identifiers, *, include_cvedb_only, clients=(), 
             (*source.parameters, run_id, json.dumps(list(names)), *keys, run_id, MATCH_SAMPLE),
         ):
             match = matches[row["identifier"]]
+            if keys and match["ownership_unknown"]:
+                continue
             match.update(affected=row["affected"], needs_review=row["needs_review"],
                          owner_missing=row["owner_missing"])
-            match["assets"].append(_match_asset(row["asset"], row["asset_id"]))
-        impacts = _affected_from_run(db, run_id, names, source=source) if owners else {}
-        unowned = _unassigned_from_run(db, run_id, names, source=source) if owners else {}
+            if not match["ownership_unknown"]:
+                match["assets"].append(_match_asset(row["asset"], row["asset_id"]))
+        verified = {key: key for key in names if key not in unknown}
+        impacts = _affected_from_run(db, run_id, verified, source=source) if owners else {}
+        unowned = _unassigned_from_run(db, run_id, verified, source=source) if owners else {}
         for key, match in matches.items():
             found = impacts.get(key, ())
             assets = match.pop("assets")

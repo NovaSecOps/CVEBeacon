@@ -2446,12 +2446,15 @@ Missing evidence cannot rule out exploitation.
 Expand **Plain text for a ticket** to copy the client selection, last
 successful scan time in UTC and matching assets, followed by evidence and
 public links. The text lists up to 20 affected or needs-review matches and
-counts any others. Each match keeps the exact asset ID alongside the saved
-software, version or commit and system ID when available. Check system
-identifiers for sensitive information before sharing. An empty list cannot
-rule out exposure.
+counts any others. Review the client names and exact asset IDs before
+sharing. **Assets in this ticket** shows the saved software, version or
+commit and system ID when available. These details stay outside the ticket
+text. An empty list cannot rule out exposure.
 Client filters limit this list. Other clients may also be affected.
-Check the names before sharing the text. The rest of the CVE page covers all clients.
+If client records are missing or disagree with the saved assets for this CVE,
+the ticket withholds inventory details and statement generation stops.
+Check the inventory and complete a new scan before sharing.
+The rest of the CVE page covers all clients.
 Verify current owners and installed versions before reporting, even if
 the scan is recent. Inventory changes since the scan can affect who needs
 to hear from you. Ticket text and statements identify client names as

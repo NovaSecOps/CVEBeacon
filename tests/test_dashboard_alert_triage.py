@@ -71,6 +71,49 @@ def test_linked_delivery_is_not_a_newer_scan(scanned, finished, monkeypatch):
         assert "Check who is affected before reporting" not in page.text
 
 
+@pytest.mark.parametrize("damage", ["key", "label", "owner", "asset_id"])
+def test_conflicting_ownership_stays_out_of_tickets_and_statements(tmp_path, damage):
+    from cvebeacon.clients import affected_clients_and_unassigned
+
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    asset = Asset("private-id", "Acme", "SouthMail", "1", client="South", system_id="private-system")
+    scan(config, asset)
+    with StateStore(config.database_path).transaction() as db:
+        if damage == "asset_id":
+            db.execute("UPDATE scan_assets SET payload_json=json_set(payload_json,'$.asset.asset_id','another')")
+        else:
+            name = "South" if damage == "key" else "North"
+            key = "south" if damage == "label" else "north"
+            db.execute("UPDATE scan_asset_clients SET client=?,client_key=? WHERE asset_id='private-id'", (name, key))
+    path = f"/watch/cve/{CVE}"
+    choice = "South" if damage in {"label", "asset_id"} else "North"
+    page = browser.get(path, query_string={"client": choice})
+    ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    assert not any(value in ticket for value in ("private-id", "private-system", "SouthMail"))
+    assert "Client ownership could not be verified" in ticket and "No matching assets" not in ticket
+    assert "Assets in this ticket" not in page.text
+    assert "could not verify client ownership" in plain(block(browser, path, "next"))
+    status = {}
+    assert affected_clients_and_unassigned(config.database_path, (CVE,), filter_status=status) == ({}, {})
+    assert status["incomplete"]
+    path += "/statement"
+    response = browser.post(path, data={"csrf": csrf(browser, path), "template": "builtin"})
+    assert response.status_code == 409 and "Content-Disposition" not in response.headers
+
+
+def test_filtered_findings_keep_one_client_spelling(scanned):
+    config, _, _ = scanned
+    scan(config, Asset("a", "Acme", "Mail", "1", client="North"),
+         Asset("b", "Acme", "Web", "1", client="north"))
+    store = StateStore(config.database_path)
+    with store.reading() as db:
+        data = store.dashboard_snapshot(db=db)
+        data["cvedb_on"] = False
+        rows = store.client_scan_findings(db, data, "North", identifier=CVE)
+    assert len(rows) == 2 and {row["display_client"] for row in rows} == {"North"}
+
+
 def test_ticket_names_only_selected_software_beyond_the_findings_page(tmp_path):
     config, _, _, _, browser = with_scan(tmp_path)
     login(browser, "ops")
@@ -79,8 +122,11 @@ def test_ticket_names_only_selected_software_beyond_the_findings_page(tmp_path):
     scan(config, *others, target)
     page = browser.get(f"/watch/cve/{CVE}", query_string={"client": "North"})
     ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
-    assert "North · Acme Mail & Files 1.5 · mail-central · z-182 · Affected" in ticket
-    assert "South" not in ticket and "OutOfScope" not in ticket
+    assert "North · z-182 · Affected" in ticket
+    assert not any(word in ticket for word in ("South", "OutOfScope", "Mail & Files", "mail-central"))
+    review = plain(page.text.split("Assets in this ticket")[1].split("</details>")[0])
+    assert "Acme Mail & Files 1.5 · mail-central · North · z-182" in review
+    assert "South" not in review and "OutOfScope" not in review
 
 
 def test_ticket_keeps_exact_id_when_software_is_unknown(tmp_path):
@@ -89,7 +135,10 @@ def test_ticket_keeps_exact_id_when_software_is_unknown(tmp_path):
     scan(config, Asset("asset-7", "Acme", "Mail", "", system_id="asset-7"))
     page = browser.get(f"/watch/cve/{CVE}")
     ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
-    assert "No client · Acme Mail (version unknown) · asset-7 · Affected" in ticket
+    assert "No client · asset-7 · Affected" in ticket and "Acme Mail" not in ticket
+    review = plain(page.text.split("Assets in this ticket")[1].split("</details>")[0])
+    assert "Acme Mail (version unknown) · No client · asset-7" in review
+    assert review.count("asset-7") == 1
 
 
 @pytest.mark.parametrize("prior,damage", [("", False), ("North", False), ("North", True)])
@@ -104,10 +153,12 @@ def test_saved_owner_agrees_across_findings_alerts_and_export(scanned, prior, da
     snapshot = read_latest_successful_scan(config.database_path)
     assert len(snapshot.findings) == 1
     assert (snapshot.findings[0].client == "") == (damage or not prior)
-    assert (CVE in unassigned) == (damage or not prior)
+    assert (CVE in unassigned) == (not damage and not prior)
+    if damage:
+        assert not by_client
     response = browser.get("/findings", query_string=dict(successful="unassigned", scan_run=snapshot.run_id))
     assert response.status_code == 200
-    assert ("TrackedWidget" in response.text) == (CVE in unassigned)
+    assert ("TrackedWidget" in response.text) == (damage or not prior)
     assert ("Saved client details disagree" in response.text) is damage
     if damage:
         assert "Scanned for North" not in response.text and "Totals are incomplete" in response.text

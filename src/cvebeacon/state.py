@@ -1387,7 +1387,7 @@ class StateStore:
                 item = dict(key=(asset, advisory), current_inventory=False,
                             superseded=data["latest"]["run_id"] != scan["run_id"],
                             last_seen=stamp, finding=finding, scan_run=scan["run_id"])
-                item["display_client"] = owner
+                item["display_client"] = client or owner
                 if owner.casefold() != finding["asset"].get("client", "").strip().casefold():
                     item["owner_conflict"] = True
                     data["findings_incomplete"] = True
