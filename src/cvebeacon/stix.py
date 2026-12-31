@@ -175,6 +175,12 @@ def _current_rows(db: sqlite3.Connection) -> Iterable[sqlite3.Row]:
         raise
 
 
+def _membership_key(row: sqlite3.Row):
+    # Pre-key membership stores only the label. Mirror the StateStore
+    # migration in memory and still verify the label against the saved asset.
+    return row["client_key"] if "client_key" in row.keys() else str(row["client"]).casefold()
+
+
 def _run_history(
     db: sqlite3.Connection, current: Iterable[ExportFinding]
 ) -> tuple[ExportFinding, ...]:
@@ -214,10 +220,8 @@ def _run_history(
             "FROM scan_findings"
         ).fetchall()
         clients = {
-            (str(row["run_id"]), str(row["asset_id"])): (row["client_key"], row["client"])
-            for row in db.execute(
-                "SELECT run_id,asset_id,client_key,client FROM scan_asset_clients"
-            )
+            (str(row["run_id"]), str(row["asset_id"])): (_membership_key(row), row["client"])
+            for row in db.execute("SELECT * FROM scan_asset_clients")
         }
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
@@ -293,7 +297,7 @@ def _run_history(
 def _run_clients(db: sqlite3.Connection, run_id: str) -> dict[str, str] | None:
     try:
         rows = db.execute(
-            "SELECT a.asset_id,c.client,c.client_key,"
+            "SELECT c.*,"
             "CASE WHEN json_valid(a.payload_json) THEN CASE WHEN json_extract(a.payload_json,'$.asset.asset_id') "
             "=a.asset_id THEN json_extract(a.payload_json,'$.asset.client') END END AS owner "
             "FROM scan_assets a JOIN scan_asset_clients c USING (run_id,asset_id) WHERE a.run_id=?",
@@ -307,7 +311,7 @@ def _run_clients(db: sqlite3.Connection, run_id: str) -> dict[str, str] | None:
                             "name IN ('scan_findings','scan_finding_details','scan_asset_clients') LIMIT 1").fetchone()
         return {} if scoped else None
     return {str(row["asset_id"]): row["client"] for row in rows
-            if owner_agrees(row["client_key"], row["client"], row["owner"])}
+            if owner_agrees(_membership_key(row), row["client"], row["owner"])}
 
 
 def _export_finding(

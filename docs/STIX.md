@@ -44,7 +44,9 @@ Without `--client`, the export includes findings whether or not their assets
 have a client label. `--client` selects findings for a named client only and
 does not select assets with no client. If the saved client records disagree,
 the export withholds the client label and excludes that finding from named
-client exports. A warning appears when you use either client option.
+client exports. A warning appears when you use either client option. Older
+scans with client labels but no lookup keys are checked against the saved
+assets in memory. Exporting leaves the original membership table unchanged.
 
 The export releases scan history as it builds the bundle. Large exports still
 need enough memory for the complete bundle and space for a temporary file.
