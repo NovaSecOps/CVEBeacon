@@ -32,7 +32,9 @@ from .clients import (
 from .engine import QueryEngine
 from .errors import CVEBeaconError, InventoryValidationError, SchedulingError, SourceError
 from .http import HttpClient
-from .inventory import EmptyInventoryError, inspect_inventory, load_inventory, normalize_version, version_note
+from .inventory import (
+    PARTIAL_SNAPSHOT, EmptyInventoryError, inspect_inventory, load_inventory, normalize_version, version_note,
+)
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id, dashboard_scan_id
 from .models import Applicability, Asset, HealthStatus
@@ -1881,6 +1883,9 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         except InventoryValidationError:
             if not warnings:
                 raise
+        if PARTIAL_SNAPSHOT in warnings:
+            print(PARTIAL_SNAPSHOT, file=sys.stderr)
+            return 4
         if warnings:
             print(
                 "Inventory is incomplete. Run detection again if the warning names a "
@@ -1917,6 +1922,9 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             if args.command != "export" or not managed_warnings:
                 raise
         if managed_warnings and args.command == "export":
+            if PARTIAL_SNAPSHOT in managed_warnings:
+                print(PARTIAL_SNAPSHOT, file=sys.stderr)
+                return 4
             print(
                 "Report unavailable because an inventory is unreadable. Run detection "
                 "again if the warning names a saved web detection. Restore the "
@@ -1938,7 +1946,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             )
             channels = configured_channels(config)
             observations = list(results)
-            partial_inventory = getattr(args, "partial_inventory", False)
+            partial_inventory = getattr(args, "partial_inventory", False) or PARTIAL_SNAPSHOT in managed_warnings
             incomplete = bool(managed_warnings or stored_warning or partial_inventory)
             while True:
                 try:

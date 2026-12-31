@@ -42,6 +42,13 @@ Watch and client reports. A missing input cannot make an affected asset
 look removed. Older Core versions that lack this option reject a partial run.
 Upgrade Core alongside Automation before using partial inventories.
 
+Keep the published JSON file and its `.manifest.json` together. A scan
+started in the dashboard or directly in Core also checks the manifest.
+If it lists omissions, the scan keeps the previous baseline until a complete
+snapshot arrives. A mismatched pair stops the scan. If you copy only the
+JSON file, Core cannot infer that the inventory was partial. Use
+`scan --partial-inventory` in that case.
+
 Exit 0 means the configured pipeline completed. Core exits 2/3/4 are preserved;
 4 means incomplete coverage. Automation failure returns 2, and a completed
 scan with degraded optional operations returns 5. Operational health does not

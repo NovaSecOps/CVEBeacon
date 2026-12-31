@@ -122,7 +122,7 @@ def test_declared_nested_omissions_are_not_missing_private_inputs(tmp_path, monk
     assert merged.manifest["omissions"] == ["host-a", "missing-input"]
 
 
-@pytest.mark.parametrize("partial", ["omitted", "declared", "complete"])
+@pytest.mark.parametrize("partial", ["omitted", "lost_copy", "declared", "complete"])
 def test_only_complete_merges_advance_the_successful_core_scan(tmp_path, monkeypatch, partial):
     from cvebeacon import cli
     from cvebeacon.clients import latest_successful_scan
@@ -134,8 +134,21 @@ def test_only_complete_merges_advance_the_successful_core_scan(tmp_path, monkeyp
     write_snapshot(source, [dict(asset_id="a", purl="pkg:pypi/example@1.0", client="Alder")],
                    source_id="host-a", collector="synthetic", omissions=["package"] if partial == "declared" else [])
     sources = (replace(config.sources[0], allow_partial=True),)
-    if partial == "omitted":
-        sources += (Source("other", required=False, snapshot=tmp_path / "absent.json"),)
+    if partial in ("omitted", "lost_copy"):
+        other = tmp_path / "other.json"
+        if partial == "lost_copy":
+            from cvebeacon_extensions import merge
+
+            write_snapshot(other, [dict(asset_id="b", vendor="Acme", product="Mail", version="1", client="Alder")],
+                           source_id="other", collector="synthetic")
+
+            def missing(filename, **options):
+                if filename.name == "source-1.json":
+                    raise FileNotFoundError()
+                return read_snapshot(filename, **options)
+
+            monkeypatch.setattr(merge, "read_snapshot", missing)
+        sources += (Source("other", required=False, snapshot=other),)
     config = replace(config, sources=sources)
     path = tmp_path / "core.db"
     previous = Asset("b", "Acme", "Mail", "1", client="Alder")
@@ -152,6 +165,27 @@ def test_only_complete_merges_advance_the_successful_core_scan(tmp_path, monkeyp
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT status FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()[0] == (
             "completed" if partial == "complete" else "failed")
+
+    # A dashboard scan invokes this same command without Automation's flag.
+    before = latest_successful_scan(path).run_id
+    assert cli.main(["--config", str(config.core_config), "scan"]) == (0 if partial == "complete" else 4)
+    assert (latest_successful_scan(path).run_id == before) is (partial != "complete")
+    if partial != "complete":
+        from cvebeacon.clients import affected_clients
+
+        clients = affected_clients(path, ("CVE-2026-1234",))
+        assert clients["CVE-2026-1234"][0].name == "Alder"
+        command = ["--config", str(config.core_config)]
+        output = tmp_path / "report.json"
+        assert cli.main([*command, "export", "--format", "json", "--output", str(output)]) == 4
+        assert not output.exists()
+        assert cli.main([*command, "inventory", "validate"]) == 2
+
+        # A later full publication restores normal scans without a manual reset.
+        write_snapshot(config.inventory_path, [dict(asset_id="a", purl="pkg:pypi/example@1.0", client="Alder")],
+                       source_id="automation-merged", collector="merge")
+        assert cli.main([*command, "scan"]) == 0
+        assert latest_successful_scan(path).run_id != before
 
 
 def test_health_waits_for_the_final_notification(tmp_path, monkeypatch, capsys):
