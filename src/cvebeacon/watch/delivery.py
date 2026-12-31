@@ -1145,20 +1145,18 @@ def deliver_pending(
                     if monotonic() >= deadline:
                         stop_channel = True
                         break
-                    claim = DeliveryClaim()
                     chunk = store.claim_initial_chunk(
                         channel.name,
                         catalogs=config.watch.sources,
                         now=now,
                         include_ambiguous=include_ambiguous,
                         limit=INITIAL_WEBHOOK_CHUNK,
-                        claim=claim,
                     )
                     if not chunk:
                         break
                     remaining = deadline - monotonic()
                     if remaining <= 0:
-                        store.release_delivery(claim)
+                        store.release_initial(channel.name, now=now)
                         stop_channel = True
                         break
                     failure: DeliveryFailure | None = None
@@ -1166,7 +1164,7 @@ def deliver_pending(
                         chunk, chunk_clients, chunk_unassigned = _inventory_context(config, chunk, "en")
                         remaining = deadline - monotonic()
                         if remaining <= 0:
-                            store.release_delivery(claim)
+                            store.release_initial(channel.name, now=now)
                             stop_channel = True
                             break
                         timeout = max(0.5, min(channel.timeout_seconds, remaining))
@@ -1182,7 +1180,7 @@ def deliver_pending(
                             monotonic=monotonic,
                         )
                     except _WebhookDeadline:
-                        store.release_delivery(claim)
+                        store.release_initial(channel.name, now=now)
                         stop_channel = True
                         break
                     except DeliveryFailure as exc:

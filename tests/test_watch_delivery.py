@@ -3389,6 +3389,28 @@ def test_webhook_resolves_reference_url_before_applying_client_budget(tmp_path, 
     assert all(row[1] == "sent" for row in rows(store))
 
 
+def test_unsent_initial_digest_restores_each_prior_state_without_loading_the_backlog(tmp_path):
+    store = seed(make_config(tmp_path), initial=True,
+                 identifiers=("CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"))
+
+    def snapshot():
+        with sqlite3.connect(store.path) as db:
+            return db.execute("SELECT * FROM watch_delivery ORDER BY event_id").fetchall()
+
+    with sqlite3.connect(store.path) as db:
+        ids = [row[0] for row in db.execute("SELECT event_id FROM watch_delivery ORDER BY event_id")]
+        for event_id, status in zip(ids, ("failed", "ambiguous")):
+            db.execute("UPDATE watch_delivery SET status=?,attempts=2,last_error=?,first_attempt_at=?,updated_at=? "
+                       "WHERE event_id=?", (status, "Previous failure", (NOW - timedelta(days=2)).isoformat(),
+                                            (NOW - timedelta(days=1)).isoformat(), event_id))
+    before = snapshot()
+    digest = store.claim_initial_digest("hook", now=NOW, max_items=1, include_ambiguous=True)
+    assert digest.total == 3 and len(digest.events) == 1
+    assert all(item.rows[0].last_error is None for item in store.event_deliveries(ids).values())
+    assert store.release_initial("hook", now=NOW) == 3
+    assert snapshot() == before
+
+
 def test_initial_failed_rows_wait_for_their_backoff(tmp_path):
     config = make_config(tmp_path)
     store = seed(config, initial=True)
