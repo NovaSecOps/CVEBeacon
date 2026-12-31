@@ -124,6 +124,36 @@ def test_all_client_review_retains_disputed_details_without_using_index(scanned,
             assert page.status_code == 200 and "MailPrivate" not in page.text
 
 
+def test_whitespace_index_cannot_make_a_named_asset_unassigned(scanned):
+    from cvebeacon.clients import explorer_cve_filter, unassigned_cve_filter
+
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"))
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client_key=' ' WHERE asset_id='a'")
+    status = {}
+    assert explorer_cve_filter(config.database_path, unassigned=True, filter_status=status) == ((), False)
+    assert status["ownership_unknown"] and unassigned_cve_filter(config.database_path) == ((), False)
+    page = browser.get("/watch/cves?unassigned=yes")
+    assert "Results incomplete" in page.text and f'/watch/cve/{CVE}' not in page.text
+
+
+def test_disputed_cve_links_to_the_same_all_client_review(scanned):
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"))
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client_key='south' WHERE asset_id='a'")
+    steps = block(browser, f"/watch/cve/{CVE}?client=North", "next")
+    link = unescape(re.search(r'href="(/findings[^"]+)">Review findings for all clients', steps)[1])
+    assert "scan_run=" in link and f"exact_cve={CVE}" in link and "successful=yes" in link
+    clients = block(browser, f"/watch/cve/{CVE}?client=North", "clients")
+    assert f'href="{link}">View stored findings for all clients' in unescape(clients)
+    review = browser.get(link)
+    assert "scan_client=" not in link and review.status_code == 200 and "Ownership unknown" in review.text
+    scan(config, Asset("b", "Other", "Replacement", "1"))
+    assert browser.get(link).status_code == 410
+
+
 def test_disputed_alert_client_is_distinct_from_an_invalid_selection(scanned):
     config, _, browser = scanned
     scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"))
@@ -397,6 +427,40 @@ def test_alert_lookup_uses_the_advisory_index_and_preserves_package_aliases(tmp_
     assert not result[CVE]["needs_review"] and not result[CVE]["clients"]
     assert all(result[key]["needs_review"] == 1 for key in sample)
     assert len(work) < 1000
+
+
+@pytest.mark.parametrize("state", ["affected", "needs_review"])
+def test_explicit_impact_batch_normalizes_only_requested_asset_aliases_once(state):
+    from cvebeacon.clients import affected_clients_and_unassigned
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    try:
+        StateStore._initialize(db)
+        db.execute("INSERT INTO runs VALUES ('r','2026-01-01','2026-01-01','completed',2,2000,0)")
+        db.execute("INSERT INTO scan_asset_clients VALUES('r','a','North','north')")
+        db.execute("""INSERT INTO scan_assets VALUES('r','a',
+                   json_object('asset',json_object('asset_id','a','client','North')))""")
+        names = [f"CVE-2026-{i:05}" for i in range(2000)]
+        db.executemany("INSERT INTO scan_findings VALUES ('r','a',?,?,?)",
+                       ((name, f"PACKAGE-{i}", state) for i, name in enumerate(names)))
+        db.executemany("""INSERT INTO scan_finding_details VALUES ('r','a',?,'','',
+                       json_object('reason',?,'asset',json_object('asset_id','a','client',?)))""",
+                       ((f"Package-{i}", CVEDB_ONLY_REASON if i == 1500 else "Check version",
+                         "South" if i == 1501 else "North") for i in range(2000)))
+        db.executemany("INSERT INTO scan_finding_details VALUES ('r','unrelated',?,'','','{}')",
+                       ((str(i),) for i in range(20000)))
+        work, status = [], {}
+        db.set_progress_handler(lambda: work.append(1) or len(work) > 1000, 1000)
+        impacts, blank = affected_clients_and_unassigned(db, names[1000:], include_cvedb_only=False,
+                                                         filter_status=status)
+        assert not blank and not status.get("unreadable") and status["ownership_unknown"]
+        assert names[1501] not in impacts and (names[1500] in impacts) == (state == "affected")
+        assert len(impacts) == (999 if state == "affected" else 998)
+        assert len(work) < 1000
+    finally:
+        db.close()
 
 
 def test_bulk_owner_check_matches_mixed_case_advisories_once():

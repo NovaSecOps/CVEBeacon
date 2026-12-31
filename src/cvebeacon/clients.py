@@ -262,18 +262,42 @@ class _ScanSource:
 _ALL_SCAN_ROWS = _ScanSource()
 
 
-def _saved_detail_value(value):
+def _index_detail_keys(db, run_id, identifiers):
+    """Resolve non-exact advisory spellings once for all lookups in this batch."""
+    # The normal path is an exact primary-key lookup. Only visit other details
+    # on assets where that failed, even if the run has many unrelated assets.
+    aliases = {}
+    for asset, key, saved in db.execute(
+        "WITH missing AS ("
+        " SELECT DISTINCT f.asset_id,f.advisory_id FROM scan_findings f"
+        " LEFT JOIN scan_finding_details d USING (run_id,asset_id,advisory_id)"
+        " WHERE f.run_id=? AND f.identifier IN (SELECT value FROM json_each(?)) AND d.asset_id IS NULL"
+        ") SELECT d.asset_id,upper(trim(d.advisory_id)),d.advisory_id"
+        " FROM (SELECT DISTINCT asset_id FROM missing) m"
+        " CROSS JOIN scan_finding_details d ON d.asset_id=m.asset_id AND d.run_id=?"
+        " WHERE (d.asset_id,upper(trim(d.advisory_id))) IN (SELECT asset_id,advisory_id FROM missing)",
+        (run_id, json.dumps(list(identifiers)), run_id),
+    ):
+        aliases.setdefault((asset, key), saved)
+    db.create_function("scan_detail_key", 2, lambda asset, key: aliases.get((asset, key), key))
+
+
+def _saved_detail_value(value, *, batch=False):
     """Use the primary key first, then the original spelling of a package alias."""
-    def lookup(key):
+    def lookup(condition):
         return (
             f"(SELECT {value} FROM scan_finding_details d "
-            f"WHERE d.run_id=f.run_id AND d.asset_id=f.asset_id AND {key}=f.advisory_id)"
+            f"WHERE d.run_id=f.run_id AND d.asset_id=f.asset_id AND {condition})"
         )
 
-    return f"coalesce({lookup('d.advisory_id')},{lookup('upper(trim(d.advisory_id))')})"
+    if batch:
+        return lookup("d.advisory_id=scan_detail_key(f.asset_id,f.advisory_id)")
+    exact = lookup("d.advisory_id=f.advisory_id")
+    fallback = lookup("upper(trim(d.advisory_id))=f.advisory_id")
+    return f"coalesce({exact},{fallback})"
 
 
-def _scan_source(db, include_cvedb_only, filter_status=None, *, bulk_run=None, clients=()):
+def _scan_source(db, include_cvedb_only, filter_status=None, *, bulk_run=None, clients=(), batch=False):
     """Keep unknown reviews visible and flag only the rows actually considered."""
     if include_cvedb_only:
         return _ALL_SCAN_ROWS
@@ -314,7 +338,7 @@ def _scan_source(db, include_cvedb_only, filter_status=None, *, bulk_run=None, c
                 (bulk_run, CVEDB_ONLY_REASON),
             )
         if bulk_run is None or not clients:
-            reason = _saved_detail_value(f"coalesce({value},'')")
+            reason = _saved_detail_value(f"coalesce({value},'')", batch=batch)
         else:
             # SQLite builds each membership set once, even with missing details.
             def known(condition):
@@ -508,7 +532,18 @@ def disputed_clients(db, run_id, include_cvedb_only):
             "json_extract(d.payload_json,'$.reason') IS NOT ? END"
         )
         sources.append(("scan_finding_details", hidden, () if include_cvedb_only else (CVEDB_ONLY_REASON,)))
-    disputed = set()
+    # The checks below start from saved records. Also catch an indexed member
+    # whose corresponding asset is missing or unreadable.
+    disputed = {
+        value.strip().casefold()
+        for row in db.execute(
+            "SELECT c.client_key,c.client FROM scan_asset_clients c "
+            "LEFT JOIN scan_assets a USING (run_id,asset_id) "
+            "WHERE c.run_id=? AND (a.asset_id IS NULL OR NOT json_valid(a.payload_json))",
+            (run_id,),
+        )
+        for value in row if isinstance(value, str) and value.strip()
+    }
     for table, visibility, args in sources:
         for row in db.execute(
             "SELECT c.client_key,c.client,json_extract(d.payload_json,'$.asset.client') "
@@ -524,12 +559,16 @@ def disputed_clients(db, run_id, include_cvedb_only):
     return disputed
 
 
-def _detail_conflicts(db, run_id, *, bulk):
+def _detail_conflicts(db, run_id, identifiers):
     """Cross-check a saved detail when it contains an asset, using the visible finding's key."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'").fetchone():
         return "0", ()
-    if not bulk:
-        return _saved_detail_value(f"coalesce({_SAVED_OWNER_CONFLICT},0)"), ()
+    if identifiers is not None:
+        batch = len(identifiers) > 1
+        if batch:
+            # Both the ownership and disabled-source queries reuse this index.
+            _index_detail_keys(db, run_id, identifiers)
+        return _saved_detail_value(f"coalesce({_SAVED_OWNER_CONFLICT},0)", batch=batch), ()
     # Normalize each saved advisory once, even when a single asset has thousands of aliases.
     return (
         "(f.asset_id,f.advisory_id) IN (SELECT d.asset_id,upper(trim(d.advisory_id)) "
@@ -548,10 +587,10 @@ def unverified_owners(db, run_id, identifiers, source, *, by_asset=False, select
         # only when a disputed name or index key is part of this selection.
         if not selected or not isinstance(owner, str) or not isinstance(label, str):
             return True
-        return key in selected or owner.strip().casefold() in selected or label.strip().casefold() in selected
+        return any(isinstance(value, str) and value.strip().casefold() in selected for value in (key, owner, label))
 
     db.create_function("scan_owner_conflict", 3, conflict)
-    detail, params = _detail_conflicts(db, run_id, bulk=identifiers is None)
+    detail, params = _detail_conflicts(db, run_id, identifiers)
     target = "f.asset_id" if by_asset else "f.identifier"
     applicable = "" if by_asset else "AND f.applicability IN ('affected','needs_review') "
     scope = "AND f.identifier IN (SELECT value FROM json_each(?)) " if identifiers is not None else ""
@@ -597,7 +636,7 @@ def affected_clients_and_unassigned(
                 scan and attempt and attempt["run_id"] != scan.run_id and attempt["status"] in {"running", "failed"})
         if scan is None:
             return {}, {}
-        source = _scan_source(db, include_cvedb_only, filter_status)
+        source = _scan_source(db, include_cvedb_only, filter_status, batch=len(requested) > 1)
         verified = _verified_names(db, scan.run_id, requested, source, filter_status)
         return (
             _affected_from_run(db, scan.run_id, verified, source=source),

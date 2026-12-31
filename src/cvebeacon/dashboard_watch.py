@@ -380,7 +380,7 @@ def _scan_matches(path, run_id, identifiers, *, include_cvedb_only, clients=(), 
     scope = ("AND trim(sac.client_key) IN (" + ",".join("?" for _ in keys) + ") ") if keys else ""
 
     def read(db):
-        source = _scan_source(db, include_cvedb_only, filter_status, clients=keys)
+        source = _scan_source(db, include_cvedb_only, filter_status, clients=keys, batch=len(names) > 1)
         unknown = unverified_owners(db, run_id, names, source)
         matches = {key: {"affected": 0, "needs_review": 0, "assets": [], "ownership_unknown": key in unknown}
                    for key in names}
@@ -558,7 +558,9 @@ def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned
             "The last successful scan could not be read. Exposure is still possible.", findings(), findings_label)
     elif match.get("ownership_unknown"):
         add("attention", "Check the stored findings",
-            "The scan could not verify client ownership. Run a complete scan before reporting this CVE.")
+            "The scan could not verify client ownership. Run a complete scan before reporting this CVE.",
+            url_for("findings", exact_cve=identifier, successful="yes", scan_run=scan.run_id),
+            "Review findings for all clients")
     elif not match["affected"] and not match["needs_review"]:
         add("todo", "Check whether you use this software",
             "No match in the last successful scan. Exposure is still possible.",

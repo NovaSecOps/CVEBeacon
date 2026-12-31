@@ -54,14 +54,19 @@ def values(book):
     return [list(sheet.values) for sheet in book]
 
 
-@pytest.mark.parametrize("record", ["key", "mixed_case_key", "label", "asset", "detail"])
+@pytest.mark.parametrize("record", ["key", "mixed_case_key", "label", "asset", "detail",
+                                    "missing_asset", "invalid_asset"])
 def test_disputed_ownership_withholds_client_totals_and_workbooks(page, capsys, record):
     path, browser = page
     store = StateStore(path)
     scan(store, EARLY, result("a"), result("b", client="Birch"))
     latest = scan(store, LATE, result("a", "CVE-2024-1111"), result("b", "CVE-2024-2222", client="Birch"))
     with store.transaction() as db:
-        if record in {"key", "mixed_case_key"}:
+        if record == "missing_asset":
+            db.execute("DELETE FROM scan_assets WHERE run_id=? AND asset_id='a'", (latest,))
+        elif record == "invalid_asset":
+            db.execute("UPDATE scan_assets SET payload_json='bad' WHERE run_id=? AND asset_id='a'", (latest,))
+        elif record in {"key", "mixed_case_key"}:
             key = "other" if record == "key" else "Other"
             db.execute("UPDATE scan_asset_clients SET client_key=? WHERE run_id=? AND asset_id='a'", (key, latest))
         elif record == "label":
