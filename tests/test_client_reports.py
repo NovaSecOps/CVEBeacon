@@ -54,7 +54,8 @@ def values(book):
     return [list(sheet.values) for sheet in book]
 
 
-@pytest.mark.parametrize("record", ["key", "mixed_case_key", "label", "asset", "detail",
+@pytest.mark.parametrize("record", ["key", "mixed_case_key", "padded_key", "label", "asset", "detail",
+                                    "contradictory_detail",
                                     "missing_asset", "invalid_asset"])
 def test_disputed_ownership_withholds_client_totals_and_workbooks(page, capsys, record):
     path, browser = page
@@ -66,9 +67,15 @@ def test_disputed_ownership_withholds_client_totals_and_workbooks(page, capsys, 
             db.execute("DELETE FROM scan_assets WHERE run_id=? AND asset_id='a'", (latest,))
         elif record == "invalid_asset":
             db.execute("UPDATE scan_assets SET payload_json='bad' WHERE run_id=? AND asset_id='a'", (latest,))
-        elif record in {"key", "mixed_case_key"}:
-            key = "other" if record == "key" else "Other"
+        elif record in {"key", "mixed_case_key", "padded_key"}:
+            key = {"key": "other", "mixed_case_key": "Other", "padded_key": " OTHER "}[record]
             db.execute("UPDATE scan_asset_clients SET client_key=? WHERE run_id=? AND asset_id='a'", (key, latest))
+        elif record == "contradictory_detail":
+            from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+            db.execute("UPDATE scan_finding_details SET payload_json=json_set(payload_json, "
+                       "'$.asset.client','Other','$.applicability','needs_review','$.reason',?) "
+                       "WHERE run_id=? AND asset_id='a'", (CVEDB_ONLY_REASON, latest))
         elif record == "label":
             db.execute("UPDATE scan_asset_clients SET client='Other',client_key='other' "
                        "WHERE run_id=? AND asset_id='a'", (latest,))
@@ -79,7 +86,9 @@ def test_disputed_ownership_withholds_client_totals_and_workbooks(page, capsys, 
     clients = browser.get("/watch/clients").text
     assert "CVE-2024-1111" not in clients and "CVE-2024-2222" in clients
     assert "Totals are incomplete" in clients and "client ownership" in clients
-    assert "client ownership" in body(browser, month=MONTH)
+    comparison = body(browser, month=MONTH)
+    assert "client ownership" in comparison and ">Birch</a>" in comparison
+    assert ">Alder</a>" not in comparison and ">Other</a>" not in comparison
     for name in ("Other", "Alder"):
         response = browser.get(URL, query_string=dict(month=MONTH, client=name, excel="yes"))
         assert response.status_code in (404, 503) and "Content-Disposition" not in response.headers
@@ -87,6 +96,22 @@ def test_disputed_ownership_withholds_client_totals_and_workbooks(page, capsys, 
     assert safe.status_code == 200 and b"CVE-2024-2222" in contents(safe.data)
     assert run(path) == 2 and "No ZIP written" in capsys.readouterr().err
     assert not list((path.parent / "out").iterdir())
+
+
+def test_hidden_review_does_not_block_an_unrelated_affected_finding(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, EARLY, result("a"))
+    review = shodan("a")
+    both = replace(review, findings=review.findings + result("a", "CVE-2024-1111").findings)
+    latest = scan(store, LATE, both)
+    with store.transaction() as db:
+        db.execute("UPDATE scan_finding_details SET payload_json=json_set(payload_json,'$.asset.client','Other') "
+                   "WHERE run_id=? AND advisory_id='CVE-2026-1200'", (latest,))
+    response = browser.get(URL, query_string=dict(QUERY, excel="yes"))
+    assert response.status_code == 200
+    data = contents(response.data)
+    assert b"CVE-2024-1111" in data and b"CVE-2026-1200" not in data
 
 
 def test_disputed_progress_keeps_dates_and_verified_clients_accessible(page):

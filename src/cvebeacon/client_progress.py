@@ -698,10 +698,14 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30, mont
             # batch export closed while offering individual verified reports.
             verified = []
             if not (client or printable or write_client):
-                verified = sorted((old.names.keys() | new.names.keys()) - disputed)
+                verified = sorted(
+                    (name for key, name in (old.names | new.names).items()
+                     if isinstance(name, str) and key == name.strip().casefold() and key not in disputed),
+                    key=str.casefold,
+                )
             start = (page - 1) * PAGE_SIZE
             return dict(ownership_unknown=True, latest=None, clients=[], target=target.isoformat(),
-                        verified=[new.names.get(key) or old.names[key] for key in verified[start:start + PAGE_SIZE]],
+                        verified=verified[start:start + PAGE_SIZE],
                         more=start + PAGE_SIZE < len(verified), **status)
         _settle_gaps(old, new)
         lists = {source for side in (old, new) for source, enabled in side.lists.items() if enabled}

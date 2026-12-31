@@ -529,7 +529,11 @@ def disputed_clients(db, run_id, include_cvedb_only):
         hidden = "" if include_cvedb_only else (
             " AND CASE WHEN json_valid(d.payload_json) THEN "
             "json_extract(d.payload_json,'$.applicability') IS NOT 'needs_review' OR "
-            "json_extract(d.payload_json,'$.reason') IS NOT ? END"
+            "json_extract(d.payload_json,'$.reason') IS NOT ? OR "
+            # A review-only reason cannot hide a conflicting owner for an
+            # affected finding that the client page and workbook still count.
+            "EXISTS (SELECT 1 FROM scan_findings f WHERE f.run_id=d.run_id AND f.asset_id=d.asset_id "
+            "AND f.advisory_id=upper(trim(d.advisory_id)) AND f.applicability='affected') END"
         )
         sources.append(("scan_finding_details", hidden, () if include_cvedb_only else (CVEDB_ONLY_REASON,)))
     # The checks below start from saved records. Also catch an indexed member
