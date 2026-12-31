@@ -345,9 +345,14 @@ def test_watch_uses_enabled_inventory_sources_for_cli_and_delivery(tmp_path, cap
     assert (b"North" in requests[0]) is enabled
 
 
-def test_ownership_warning_omits_only_the_conflicting_advisory(tmp_path):
-    config = make_config(tmp_path)
+@pytest.mark.parametrize("grouping", ["event", "run"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("newer", [False, True])
+def test_ownership_warning_omits_only_the_conflicting_advisory(tmp_path, grouping, reverse, newer):
+    config = make_config(tmp_path, channels=WEBHOOK + f'grouping = "{grouping}"\n')
     identifiers = ("CVE-2026-0001", "CVE-2026-0002")
+    if reverse:
+        identifiers = identifiers[::-1]
     store = seed(config, identifiers=identifiers)
     state = StateStore(config.database_path)
     observations = []
@@ -358,13 +363,20 @@ def test_ownership_warning_omits_only_the_conflicting_advisory(tmp_path):
     state.record_scan(observations)
     with state.transaction() as db:
         db.execute("UPDATE scan_asset_clients SET client='South',client_key='south' WHERE client='North'")
-    state.record_scan([], inventory_incomplete=True)
+    if newer:
+        state.record_scan([], inventory_incomplete=True)
     requests = []
     assert not deliver(config, store, size_capped_handler(requests)).failed
-    payload = json.loads(requests[0])
-    assert "client assignments could not be verified" in payload["inventory_note"]
-    assert "A newer scan is incomplete" in payload["inventory_note"]
-    events = {entry["cve_id"]: entry for entry in payload["events"]}
+    assert len(requests) == (2 if grouping == "event" else 1)
+    events = {}
+    for body in requests:
+        payload = json.loads(body)
+        included = {entry["cve_id"]: entry for entry in payload["events"]}
+        note = payload["inventory_note"]
+        assert ("client assignments could not be verified" in note) == (identifiers[0] in included)
+        assert ("A newer scan is incomplete" in note) == newer
+        assert note.count("Last successful inventory scan") == 1
+        events.update(included)
     assert "affected_clients" not in events[identifiers[0]]
     assert events[identifiers[1]]["affected_clients"][0]["name"] == "West"
 

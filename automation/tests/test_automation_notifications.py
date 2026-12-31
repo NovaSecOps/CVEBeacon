@@ -453,6 +453,19 @@ def test_only_visible_reviews_contribute_client_names_to_notifications(tmp_path,
         assert "Affected clients: North, South" in json.loads(wire.calls[-1][3])["content"]
 
 
+def test_legacy_incomplete_warning_survives_suppression_of_another_label(monkeypatch):
+    from cvebeacon.clients import ClientImpact, ClientImpacts
+
+    def legacy(reader, identifiers, *, include_cvedb_only, filter_status):
+        # Earlier versions reported missing owners only for the whole batch.
+        filter_status["incomplete"] = True
+        return {"TWO": ClientImpacts((ClientImpact("North", 1, "affected"),))}, {}
+
+    monkeypatch.setattr(service, "affected_clients_and_unassigned", legacy)
+    context = service._client_context(None, ("ONE", "TWO"), False)
+    assert all(owners is None and "could not be verified" in note for owners, note in context.values())
+
+
 def test_legacy_warning_still_applies_with_another_uncertain_advisory(monkeypatch):
     from cvebeacon.clients import ClientImpact, ClientImpacts
 

@@ -129,16 +129,16 @@ def _client_context(reader, identifiers, cvedb):
         reader, identifiers, include_cvedb_only=cvedb, filter_status=status)
     disputed = status.get("unverified_identifiers", set())
     uncertain = disputed | status.get("uncertain", set())
+    # An unscoped warning still applies to missing owners after labels are removed.
+    incomplete_batch = status.get("incomplete") and not uncertain
     # Older Core versions supplied labels without checking saved ownership.
     if clients and not (status.get("ownership_verified") or disputed):
         uncertain.update(clients)
         clients = {}
-        status["incomplete"] = True
     result = {}
     for identifier in identifiers:
         warnings = [status.get("report_warning") or ""]
-        if (status.get("unreadable") or identifier in uncertain
-                or (status.get("incomplete") and not uncertain)):
+        if status.get("unreadable") or identifier in uncertain or incomplete_batch:
             warnings.append("Client impact could not be verified. Check the inventory before reporting.")
         result[identifier] = (None if identifier in disputed else clients.get(identifier),
                               "\n".join(filter(None, warnings)))

@@ -419,15 +419,22 @@ def _inventory_context(config, events, language):
         config.database_path, (event.cve_id for event in events),
         include_cvedb_only=config.cvedb_active(), filter_status=status,
     )
-    warning = bool(status.get("report_warning") or status.get("incomplete") or status.get("unreadable"))
-    note = inventory_note(status, language)
-    if note:
-        events = tuple(
-            replace(event, inventory_note=note, inventory_warning=warning)
-            if warning or event.cve_id in clients or event.cve_id in unassigned else event
-            for event in events
-        )
-    return events, clients, unassigned
+    disputed = status.get("unverified_identifiers", set())
+    uncertain = status.get("uncertain", set())
+
+    def annotate(event):
+        # The lookup batches several outgoing messages. Only scan-wide
+        # warnings apply to every event in the batch.
+        scope = status
+        if disputed or uncertain:
+            owner = event.cve_id in disputed
+            scope = dict(status, ownership_unknown=owner, incomplete=owner or event.cve_id in uncertain)
+        warning = bool(scope.get("report_warning") or scope.get("incomplete") or scope.get("unreadable"))
+        if not warning and event.cve_id not in clients and event.cve_id not in unassigned:
+            return event
+        return replace(event, inventory_note=inventory_note(scope, language), inventory_warning=warning)
+
+    return tuple(map(annotate, events)), clients, unassigned
 
 
 def _webhook_body(
@@ -442,8 +449,14 @@ def _webhook_body(
         ).encode("utf-8")
 
     payload = webhook_payload(events, names, clients)
-    context = next((event for event in events if event.inventory_note), None)
-    warning = context and context.inventory_warning
+    warnings = dict.fromkeys(event.inventory_note for event in events if event.inventory_warning and event.inventory_note)
+    if warnings:
+        # A longer note can already contain the scan-wide warning.
+        note = " ".join(line for line in warnings
+                        if not any(other != line and other.startswith(line) for other in warnings))
+    else:
+        note = next((event.inventory_note for event in events if event.inventory_note), "")
+    warning = bool(warnings)
     if clients or warning:
         bare = webhook_payload(events, names)
         base = serialize(bare)
@@ -452,7 +465,7 @@ def _webhook_body(
             # Historical names must never travel without their warning.
             return base if warning else serialize(payload)
     if warning:
-        payload["inventory_note"] = context.inventory_note
+        payload["inventory_note"] = note
     while True:
         body = serialize(payload)
         if len(body) <= CHANNEL_LIMITS["webhook"]:
@@ -492,10 +505,10 @@ def _webhook_body(
             body = candidate
     if warning and len(body) > CHANNEL_LIMITS["webhook"]:
         # Drop even the omission counts before dropping a coverage warning.
-        warning_only = serialize(dict(bare, inventory_note=context.inventory_note))
+        warning_only = serialize(dict(bare, inventory_note=note))
         return warning_only if len(warning_only) <= CHANNEL_LIMITS["webhook"] else base
-    if context and not warning:
-        candidate = serialize(dict(payload, inventory_note=context.inventory_note))
+    if note and not warning:
+        candidate = serialize(dict(payload, inventory_note=note))
         if len(candidate) <= CHANNEL_LIMITS["webhook"]:
             return candidate
     return body
