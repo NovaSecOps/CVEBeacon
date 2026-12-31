@@ -102,22 +102,26 @@ def publish_pair(path: Path, inventory: bytes, manifest: bytes):
     immutable generations for recovery and serialize all cooperating readers.
     """
     side = path.with_name(path.name + ".manifest.json")
-    previous = []
-    for destination, limit in ((path, 32 * 1024 * 1024), (side, 65536)):
+    # Publish omissions first, even when the new inventory bytes are unchanged.
+    writes = ((side, manifest, 65536), (path, inventory, 32 * 1024 * 1024))
+    previous = {}
+    for destination, _, limit in writes:
         if destination.exists() or destination.is_symlink():
             regular(destination)
-            previous.append(read_bytes(destination, limit))
-        else:
-            previous.append(None)
-    atomic(path, inventory)
+            previous[destination] = read_bytes(destination, limit)
     try:
-        atomic(side, manifest)
+        for destination, data, _ in writes:
+            atomic(destination, data)
     except BaseException:
-        # A failed second side must not erase the last known good first side.
-        if previous[0] is not None:
-            atomic(path, previous[0])
-        else:
-            path.unlink(missing_ok=True)  # Only the file just created by this call.
+        # A directory sync can fail after replacement. Restore the inventory
+        # before retiring its manifest and only undo our own replacements.
+        for destination, data, limit in reversed(writes):
+            old = previous.get(destination)
+            if old != data and destination.exists() and read_bytes(destination, limit) == data:
+                if old is None:
+                    destination.unlink()
+                else:
+                    atomic(destination, old)
         raise
 
 

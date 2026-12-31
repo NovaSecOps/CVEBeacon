@@ -43,8 +43,8 @@ def main():
         code = core(["--config", "/config/cvebeacon.toml", "scan", "--report", "json"])
         if terminated:
             return 143
-        # This is execution metadata only. The report and SQLite retain actual
-        # findings/coverage; accepting degraded execution never makes it clean.
+        # SQLite retains findings and coverage even when a partial inventory
+        # prevents report publication. This file records execution only.
         (root / "last-execution.json").write_text(json.dumps({"core_exit_code": code}) + "\n", encoding="utf-8")
         if code == 4 and args.accept_degraded:
             print("scan recorded with coverage warnings (core exit 4); explicit degraded-execution policy")

@@ -421,9 +421,41 @@ def _structured_error(kind: str, error: BaseException) -> str:
     return f"cannot read {kind.upper()} inventory"
 
 
-def _structured_rows(config: InventoryConfig, kind: str, *, unmapped: bool = False) -> Iterable[tuple[str, Mapping[str, Any]]]:
+PARTIAL_SNAPSHOT = "Some sources or records were skipped. Collect a complete inventory before sharing reports."
+
+
+def configured_manifest_path(inventory: InventoryConfig | None) -> Path | None:
+    path = inventory.path if inventory else None
+    if path is None:
+        return None
+    kind = path.suffix if inventory.format == "auto" else inventory.format
+    if kind.casefold().lstrip(".") in {"json", "yaml", "yml"}:
+        return path.with_name(path.name + ".manifest.json")
+    return None
+
+
+def _snapshot_generation(config: InventoryConfig):
+    """Detect a publication or rollback between reading the two files."""
+    stamps = []
+    for path in (config.path, configured_manifest_path(config)):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            stamps.append(None)
+        except OSError as exc:
+            raise InventoryValidationError([ValidationIssue("Cannot check the inventory and manifest.")]) from exc
+        else:
+            stamps.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    return stamps
+
+
+def _structured_rows(config: InventoryConfig, kind: str, *, unmapped: bool = False,
+                     warnings: list[str] | None = None) -> Iterable[tuple[str, Mapping[str, Any]]]:
     try:
-        text = config.path.read_text(encoding=config.encoding)
+        # Keep the original bytes for the manifest check, including any CRLF or BOM.
+        generation = _snapshot_generation(config) if warnings is not None else None
+        data = config.path.read_bytes() if generation is not None else None
+        text = data.decode(config.encoding) if data is not None else config.path.read_text(encoding=config.encoding)
         if unmapped:
             from .inventory_preview import decode_upload_records
             root = decode_upload_records(text, kind)
@@ -437,6 +469,15 @@ def _structured_rows(config: InventoryConfig, kind: str, *, unmapped: bool = Fal
         raise InventoryValidationError(
             [ValidationIssue("configured records value must be a list", location)]
         )
+    if data is not None:
+        from .web_inventory import configured_snapshot_partial
+
+        partial = configured_snapshot_partial(config.path, data, len(records))
+        if generation != _snapshot_generation(config):
+            raise InventoryValidationError([ValidationIssue("The inventory or manifest changed while reading. Try again.")])
+        if partial:
+            warnings.append(PARTIAL_SNAPSHOT)
+        del data
     for index, record in enumerate(records):
         yield (f"row {index + 1}" if unmapped else f"record {index}"), record
 
@@ -456,7 +497,9 @@ class EmptyInventoryError(InventoryValidationError):
 def load_inventory(config: InventoryConfig, *, snapshot_directory: Path | None = None,
                    managed_warnings: list[str] | None = None, managed_candidate=None,
                    require_all=False) -> list[Asset]:
-    assets = _validate_rows(inventory_rows(config), config.columns) if config.path is not None else []
+    if require_all and managed_warnings is None:
+        managed_warnings = []
+    assets = _validate_rows(inventory_rows(config, warnings=managed_warnings), config.columns) if config.path else []
     if config.web_snapshots:
         if snapshot_directory is None:
             raise InventoryValidationError([ValidationIssue("web snapshots require the data directory")])
@@ -464,26 +507,24 @@ def load_inventory(config: InventoryConfig, *, snapshot_directory: Path | None =
         assets = append_snapshots(assets, snapshot_directory, require_all=require_all, warnings=managed_warnings)
     if config.managed_directory is not None:
         from .managed_inventory import append_managed_inventory
-        if require_all:
-            managed_warnings = []
         assets = append_managed_inventory(
             assets, config.managed_directory, configured=config.path, users_path=config.managed_users_path,
             warnings=managed_warnings, candidate=managed_candidate,
         )
-        if require_all and managed_warnings:
-            raise InventoryValidationError([ValidationIssue("Some inventories could not be checked.")])
+    if require_all and managed_warnings:
+        raise InventoryValidationError([ValidationIssue("Some inventories could not be checked.")])
     if not assets:
         raise EmptyInventoryError([ValidationIssue("inventory contains no valid records")])
     return assets
 
 
-def inventory_rows(config: InventoryConfig, *, unmapped: bool = False):
+def inventory_rows(config: InventoryConfig, *, unmapped: bool = False, warnings: list[str] | None = None):
     kind = detect_format(config.path, config.format)
     if kind == "xlsx":
         return _xlsx_rows(config, unmapped=unmapped)
     if kind == "csv":
         return _csv_rows(config, unmapped=unmapped)
-    return _structured_rows(config, kind, unmapped=unmapped)
+    return _structured_rows(config, kind, unmapped=unmapped, warnings=warnings)
 
 
 def inspect_inventory(path: str | Path, *, header_row: int = 1, encoding: str = "utf-8-sig", delimiter: str = ",") -> dict[str, Any]:

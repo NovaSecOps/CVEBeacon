@@ -136,6 +136,14 @@ configuration. Inspection always uses the extension. For a file such as
 
 ### JSON and YAML
 
+Keep a CVEBeacon JSON snapshot with its matching `.manifest.json` file.
+Core checks the file contents against this manifest. If the snapshot
+reports omissions, the dashboard and command-line scan record the
+available observations and keep the last complete inventory for comparison.
+Validation reports a partial inventory and fresh report downloads wait for
+a complete snapshot. A plain JSON list has no completeness information.
+If you know it is partial, use `cvebeacon scan --partial-inventory`.
+
 The configured record value must be a list of objects. A document-root list needs no `records_path`; a nested list can be selected with a simple dot path such as `assets` or `data.assets`. YAML uses safe loading. See `examples/json.toml` and `examples/yaml.toml`.
 
 Inspect and validate before scanning:

@@ -89,9 +89,9 @@ _LATEST_REPORT_SQL = (
     "WHERE r.action='report' AND NOT EXISTS ("
     "SELECT 1 FROM watch_report x WHERE x.cve_id=r.cve_id AND x.id > r.id)"
 )
-# The claim uses ``last_error`` to remember that a row was ambiguous before
-# this attempt, so a bulk failure can keep it ambiguous without an id list.
-_INITIAL_AMBIGUOUS = "__ambiguous_before_retry__"
+# While an initial row is sending, its private claim marker preserves the
+# prior state. SQL can undo an unsent digest without loading every event.
+_INITIAL_CLAIM = "last_error=json_array(status,last_error,first_attempt_at,updated_at) "
 _RETRY_SECONDS_SQL = (
     "CASE WHEN d.attempts <= 1 THEN 300 "
     "WHEN d.attempts = 2 THEN 600 "
@@ -123,6 +123,21 @@ DELIVERY_PREDECESSORS = {
 
 class _ClaimConflict(Exception):
     """Another run already owns at least one row in this claim."""
+
+
+@dataclass(slots=True)
+class DeliveryClaim:
+    """Previous delivery state for a bounded group, captured inside the claim transaction."""
+
+    rows: list[sqlite3.Row] = field(default_factory=list, repr=False)
+
+    def capture(self, db, channel, identifiers, stamp):
+        self.rows = db.execute(
+            "SELECT status,last_error,first_attempt_at,updated_at,channel,event_id,? "
+            "FROM watch_delivery WHERE channel=? AND event_id IN (SELECT value FROM json_each(?))",
+            (stamp, channel, json.dumps(identifiers)),
+        ).fetchall()
+
 
 _NVD_CONTENT_COLUMNS = (
     "published",
@@ -2367,7 +2382,8 @@ class WatchStore:
             rows = db.execute(
                 "SELECT event_id,channel,status,attempts,last_error,updated_at,"
                 "total FROM ("
-                "SELECT d.event_id,d.channel,d.status,d.attempts,d.last_error,"
+                "SELECT d.event_id,d.channel,d.status,d.attempts,"
+                "CASE WHEN d.status<>'sending' THEN d.last_error END AS last_error,"
                 "d.updated_at,COUNT(*) OVER (PARTITION BY d.event_id) AS total,ROW_NUMBER() OVER ("
                 "PARTITION BY d.event_id ORDER BY d.channel) AS row_number "
                 "FROM watch_delivery d WHERE d.event_id IN (" + marks + ")" + match +
@@ -2906,7 +2922,7 @@ class WatchStore:
         """Return notice delivery states keyed by (action, report id)."""
         sql = (
             "SELECT e.kind,e.occurrence,d.channel,d.status,d.attempts,"
-            "d.last_error FROM watch_event e "
+            "CASE WHEN d.status<>'sending' THEN d.last_error END AS last_error FROM watch_event e "
             "JOIN watch_delivery d ON d.event_id=e.id "
             "WHERE e.rule=?"
         )
@@ -2987,7 +3003,7 @@ class WatchStore:
             return conversation_id
 
     def teams_bot_saved_messages(
-        self, channel: str, tenant: str, app: str, event_ids: Iterable[int],
+        self, channel: str, tenant: str, app: str, event_ids: Iterable[int], *, db=None,
     ) -> tuple[Any, ...]:
         """Restore immutable card batches so new pending events cannot merge into retries."""
         from .messages import OutgoingMessage
@@ -2996,7 +3012,7 @@ class WatchStore:
         if not selected:
             return ()
         output = []
-        with closing(self._connect_readonly()) as db:
+        with (nullcontext(db) if db is not None else closing(self._connect_readonly())) as db:
             rows = db.execute(
                 "SELECT b.event_ids_json,b.messages_json FROM watch_teams_bot_batch b "
                 "WHERE b.channel=? AND b.tenant_id=? AND b.app_id=? AND EXISTS ("
@@ -3429,6 +3445,16 @@ class WatchStore:
                     ", ".join(order),
                     (*parameters, *sampled_cves),
                 ).fetchall()
+                # Read saved cards before claiming the digest. A read failure
+                # rolls back the transaction without spending any retry attempts.
+                saved_messages = ()
+                if bot_identity is not None:
+                    try:
+                        saved_messages = self.teams_bot_saved_messages(
+                            channel, *bot_identity, (row["id"] for row in sampled), db=db,
+                        )
+                    except Exception:
+                        raise StateError("Teams bot batch state could not be read") from None
                 if bot_identity is not None and frozen is None:
                     # SQL owns the full backlog; only the display sample becomes views.
                     db.execute(
@@ -3440,13 +3466,13 @@ class WatchStore:
                 cursor = db.execute(
                     "UPDATE watch_delivery SET status='sending', "
                     "first_attempt_at=COALESCE(first_attempt_at, ?), updated_at=?, "
-                    "last_error=CASE WHEN status='ambiguous' THEN ? ELSE NULL END "
-                    "WHERE channel=? AND status IN ('pending','failed','ambiguous') "
+                    + _INITIAL_CLAIM
+                    + "WHERE channel=? AND status IN ('pending','failed','ambiguous') "
                     "AND event_id IN ("
                     "SELECT e.id FROM watch_event e "
                     "JOIN watch_delivery d ON d.event_id=e.id "
                     "WHERE " + condition + ")",
-                    (stamp, stamp, _INITIAL_AMBIGUOUS, channel, *parameters),
+                    (stamp, stamp, channel, *parameters),
                 )
                 if cursor.rowcount != total:
                     raise _ClaimConflict
@@ -3468,6 +3494,7 @@ class WatchStore:
                     cves,
                     total,
                     prior_ambiguous,
+                    saved_messages,
                 )
         except _ClaimConflict:
             return None
@@ -3507,10 +3534,10 @@ class WatchStore:
                 cursor = db.execute(
                     "UPDATE watch_delivery SET status='sending', "
                     "first_attempt_at=COALESCE(first_attempt_at, ?), updated_at=?, "
-                    "last_error=CASE WHEN status='ambiguous' THEN ? ELSE NULL END "
-                    "WHERE channel=? AND status IN ('pending','failed','ambiguous') "
+                    + _INITIAL_CLAIM
+                    + "WHERE channel=? AND status IN ('pending','failed','ambiguous') "
                     f"AND event_id IN ({placeholders})",
-                    (stamp, stamp, _INITIAL_AMBIGUOUS, channel, *identifiers),
+                    (stamp, stamp, channel, *identifiers),
                 )
                 if cursor.rowcount != len(identifiers):
                     raise _ClaimConflict
@@ -3569,7 +3596,7 @@ class WatchStore:
         with self.transaction() as db:
             cursor = db.execute(
                 "UPDATE watch_delivery SET "
-                "status=CASE WHEN ? OR last_error=? THEN 'ambiguous' "
+                "status=CASE WHEN ? OR json_extract(last_error,'$[0]')='ambiguous' THEN 'ambiguous' "
                 "ELSE 'failed' END, "
                 + attempts_sql
                 + ", last_error=?, updated_at=?, "
@@ -3578,7 +3605,6 @@ class WatchStore:
                 "AND event_id IN (SELECT id FROM watch_event WHERE initial=1)",
                 (
                     1 if ambiguous else 0,
-                    _INITIAL_AMBIGUOUS,
                     *attempts_parameters,
                     (error or "")[:500],
                     marked,
@@ -3590,47 +3616,28 @@ class WatchStore:
             return cursor.rowcount
 
     def release_initial(self, channel: str, *, now: datetime) -> int:
-        """Return claimed initial rows to pending (or their prior ambiguity)."""
+        """Restore every row of an unsent initial digest or webhook chunk."""
         self.initialize()
         stamp = self._initial_claim_stamp(now)
         with self.transaction() as db:
             cursor = db.execute(
-                "UPDATE watch_delivery SET "
-                "status=CASE WHEN last_error=? THEN 'ambiguous' ELSE 'pending' END, "
-                "last_error=NULL, updated_at=? WHERE channel=? AND status='sending' "
-                "AND updated_at=? "
-                "AND event_id IN (SELECT id FROM watch_event WHERE initial=1)",
-                (_INITIAL_AMBIGUOUS, _timestamp(self._clock), channel, stamp),
+                "UPDATE watch_delivery SET status=json_extract(last_error,'$[0]'), "
+                "last_error=json_extract(last_error,'$[1]'), first_attempt_at=json_extract(last_error,'$[2]'), "
+                "updated_at=json_extract(last_error,'$[3]') WHERE channel=? AND status='sending' "
+                "AND updated_at=? AND event_id IN (SELECT id FROM watch_event WHERE initial=1)",
+                (channel, stamp),
             )
             return cursor.rowcount
 
-    def release_delivery(
-        self,
-        event_ids: Iterable[int],
-        channel: str,
-        *,
-        status: str = "pending",
-    ) -> int:
-        """Undo a claim before its first message, without counting an attempt."""
-        if status not in {"pending", "ambiguous"}:
-            raise StateError(f"cannot release a delivery to {status!r}")
-        identifiers = sorted({int(value) for value in event_ids})
-        if not identifiers:
-            return 0
-        now = _timestamp(self._clock)
-        changed = 0
+    def release_delivery(self, claim: DeliveryClaim) -> int:
+        """Undo an unsent claim without changing a previous failure or its retry time."""
         with self.transaction() as db:
-            for start in range(0, len(identifiers), 500):
-                chunk = identifiers[start : start + 500]
-                placeholders = ",".join("?" for _ in chunk)
-                cursor = db.execute(
-                    "UPDATE watch_delivery SET status=?, last_error=NULL, "
-                    f"updated_at=? WHERE event_id IN ({placeholders}) "
-                    "AND channel=? AND status='sending'",
-                    (status, now, *chunk, channel),
-                )
-                changed += cursor.rowcount
-        return changed
+            cursor = db.executemany(
+                "UPDATE watch_delivery SET status=?,last_error=?,first_attempt_at=?,updated_at=? "
+                "WHERE channel=? AND event_id=? AND status='sending' AND updated_at=?",
+                claim.rows,
+            )
+            return cursor.rowcount
 
     def claim_notice(
         self,
@@ -3638,6 +3645,7 @@ class WatchStore:
         channel: str,
         *,
         statuses: Sequence[str] = ("pending", "failed", "ambiguous"),
+        claim: DeliveryClaim | None = None,
     ) -> bool:
         """Claim one notice after earlier notices for the CVE are resolved.
 
@@ -3682,6 +3690,8 @@ class WatchStore:
             ).fetchone()
             if blocking is not None:
                 return False
+            if claim is not None:
+                claim.capture(db, channel, [event_id], now)
             cursor = db.execute(
                 "UPDATE watch_delivery SET status='sending', "
                 "first_attempt_at=COALESCE(first_attempt_at, ?), updated_at=? "
@@ -3710,6 +3720,7 @@ class WatchStore:
         statuses: Sequence[str] = ("pending", "failed", "ambiguous"),
         jira_cve: str | None = None,
         jira_channels: Sequence[str] = (),
+        claim: DeliveryClaim | None = None,
     ) -> bool:
         """Atomically move this run's rows to ``sending``.
 
@@ -3748,6 +3759,8 @@ class WatchStore:
                     if any(row["status"] == "sending" or "ambiguous" not in allowed
                            or cutoff < datetime.fromisoformat(row["updated_at"]) <= ahead for row in waiting):
                         return False
+                if claim is not None:
+                    claim.capture(db, channel, identifiers, now)
                 changed = 0
                 # Keep each statement well below SQLite's variable limit while
                 # still claiming the whole group in one transaction.

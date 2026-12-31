@@ -148,6 +148,239 @@ def test_success_marks_the_delivery_sent(tmp_path):
     assert "unassigned_assets" not in payload["events"][0]
 
 
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("channel", ["webhook", "slack"])
+def test_alert_distinguishes_historical_clients_from_an_incomplete_scan(tmp_path, monkeypatch, initial, channel):
+    monkeypatch.setenv("SLACK_URL", "https://hooks.slack.com/services/T000/B000/abcdefghijklmnop")
+    config = make_config(tmp_path, channels=WEBHOOK if channel == "webhook" else """
+[watch.channels.hook]
+type = "slack"
+language = "pt-PT"
+webhook_url_env = "SLACK_URL"
+""")
+    store = seed(config, initial=initial)
+    state = StateStore(config.database_path)
+    for client in ("North", "South"):
+        asset = Asset("private-id", "Acme", "Mail", "1", client=client)
+        finding = Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test")
+        state.record_scan([QueryResult(asset, (finding,), ())], inventory_incomplete=client == "South")
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, content=b"ok")
+
+    assert not deliver(config, store, handler).failed
+    assert len(requests) == 1
+    assert "North" in str(requests) and "South" not in str(requests) and "private-id" not in str(requests)
+    if channel == "webhook":
+        assert "A newer scan is incomplete" in requests[0]["inventory_note"]
+        assert " UTC" in requests[0]["inventory_note"]
+    else:
+        assert "análise mais recente incompleta" in requests[0]["text"]
+
+
+@pytest.mark.parametrize("initial", [False, True])
+def test_oversized_base_omits_client_data_if_the_warning_cannot_fit(tmp_path, monkeypatch, initial):
+    config = make_config(tmp_path)
+    store = seed(config, initial=initial)
+    state = StateStore(config.database_path)
+    asset = Asset("a1", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test")
+    state.record_scan([QueryResult(asset, (finding,), ())])
+    state.record_scan([], inventory_incomplete=True)
+    monkeypatch.setitem(CHANNEL_LIMITS, "webhook", 512)
+    requests = []
+    assert not deliver(config, store, size_capped_handler(requests, limit=10000)).failed
+    assert len(requests) == 1 and len(requests[0]) > CHANNEL_LIMITS["webhook"]
+    payload = json.loads(requests[0])
+    assert payload["events"][0]["cve_id"] == "CVE-2026-0001"
+    assert "inventory_note" not in payload and "affected_clients" not in payload["events"][0]
+    assert b"North" not in requests[0]
+
+
+@pytest.mark.parametrize("initial", [False, True])
+def test_webhook_keeps_warning_when_only_the_omission_count_overflows(tmp_path, monkeypatch, initial):
+    from cvebeacon.watch import delivery
+
+    config = make_config(tmp_path)
+    store = seed(config, initial=initial)
+    state = StateStore(config.database_path)
+    asset = Asset("a1", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test")
+    state.record_scan([QueryResult(asset, (finding,), ())])
+    state.record_scan([], inventory_incomplete=True)
+    original = delivery._webhook_body
+
+    def limit_to_warning(events, names, *args):
+        warning_only = delivery.webhook_payload(events, names)
+        warning_only["inventory_note"] = events[0].inventory_note
+        size = len(json.dumps(warning_only, ensure_ascii=False, separators=(",", ":")).encode())
+        monkeypatch.setitem(CHANNEL_LIMITS, "webhook", size)
+        return original(events, names, *args)
+
+    monkeypatch.setattr(delivery, "_webhook_body", limit_to_warning)
+    requests = []
+    assert not deliver(config, store, size_capped_handler(requests)).failed
+    assert "A newer scan is incomplete" in json.loads(requests[0])["inventory_note"]
+    assert len(requests[0]) == CHANNEL_LIMITS["webhook"] and b"North" not in requests[0]
+
+
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("elapsed", [59.75, 60])
+def test_webhook_budget_includes_serialization(tmp_path, monkeypatch, initial, elapsed):
+    from cvebeacon.watch import delivery
+
+    config = make_config(tmp_path)
+    store = seed(config, initial=initial)
+    clock = [0]
+    timeouts = []
+    original = delivery._webhook_body
+
+    def serialize(*args, **kwargs):
+        body = original(*args, **kwargs)
+        clock[0] = elapsed
+        return body
+
+    def handler(request):
+        timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(delivery, "_webhook_body", serialize)
+    report = deliver(config, store, handler, monotonic=lambda: clock[0], budget_seconds=60)
+    assert not report.failed
+    if elapsed == 60:
+        assert not timeouts and rows(store) == [("hook", "pending", 0, None)]
+        assert report.channels[0].messages == 0
+    else:
+        assert timeouts == [0.25] and rows(store) == [("hook", "sent", 0, None)]
+
+
+@pytest.mark.parametrize("initial", [False, True])
+def test_webhook_deadline_preserves_existing_failure_on_unsent_retry(tmp_path, monkeypatch, initial):
+    from cvebeacon.watch import delivery
+
+    config = make_config(tmp_path)
+    store = seed(config, identifiers=("CVE-2026-0001", "CVE-2026-0002"), initial=initial)
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE watch_delivery SET status='failed',attempts=1,last_error='Connection failed',"
+                   "updated_at=? WHERE event_id=(SELECT MIN(event_id) FROM watch_delivery)",
+                   ((NOW - timedelta(minutes=10)).isoformat(),))
+
+    def snapshot():
+        with sqlite3.connect(store.path) as db:
+            return db.execute("SELECT * FROM watch_delivery ORDER BY event_id").fetchall()
+
+    before = snapshot()
+    clock = [0]
+    original = delivery._webhook_body
+
+    def serialize(*args, **kwargs):
+        body = original(*args, **kwargs)
+        clock[0] = 60
+        return body
+
+    monkeypatch.setattr(delivery, "_webhook_body", serialize)
+    report = deliver(config, store, lambda _: pytest.fail("deadline passed"),
+                     monotonic=lambda: clock[0], budget_seconds=60)
+    assert report.channels[0].messages == 0
+    assert snapshot() == before
+    monkeypatch.setattr(delivery, "_webhook_body", original)
+    assert deliver(config, store, lambda _: httpx.Response(200)).channels[0].events == 2
+
+
+def test_unsent_claim_cannot_roll_back_a_confirmation_or_later_claim(tmp_path):
+    from cvebeacon.watch.store import DeliveryClaim
+
+    config = make_config(tmp_path)
+    store = seed(config, identifiers=("CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"))
+    with sqlite3.connect(store.path) as db:
+        ids = [row[0] for row in db.execute("SELECT event_id FROM watch_delivery ORDER BY event_id")]
+        db.execute("UPDATE watch_delivery SET status='ambiguous',attempts=2,last_error='Confirmation pending' "
+                   "WHERE event_id=?", (ids[0],))
+    claim = DeliveryClaim()
+    assert store.claim_delivery(ids, "hook", claim=claim)
+    assert store.mark_delivery([ids[1]], "hook", "sent") == 1
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE watch_delivery SET updated_at=? WHERE event_id=?",
+                   ((NOW + timedelta(seconds=30)).isoformat(), ids[2]))
+    assert store.release_delivery(claim) == 1
+    assert store.release_delivery(claim) == 0
+    assert {row[1] for row in rows(store)} == {"ambiguous", "sent", "sending"}
+    assert ("hook", "ambiguous", 2, "Confirmation pending") in rows(store)
+
+
+def test_initial_webhook_rechecks_time_after_inventory_lookup(tmp_path, monkeypatch):
+    from cvebeacon.watch import delivery
+
+    config = make_config(tmp_path)
+    store = seed(config, initial=True)
+    lookup = delivery.affected_clients_and_unassigned
+    clock = [0]
+
+    def slow_lookup(*args, **kwargs):
+        clock[0] = 100
+        return lookup(*args, **kwargs)
+
+    monkeypatch.setattr(delivery, "affected_clients_and_unassigned", slow_lookup)
+    requests = []
+    report = deliver(config, store, size_capped_handler(requests), monotonic=lambda: clock[0], budget_seconds=60)
+    assert not report.failed and not requests
+    assert rows(store) == [("hook", "pending", 0, None)]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_watch_uses_enabled_inventory_sources_for_cli_and_delivery(tmp_path, capsys, enabled):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config = make_config(tmp_path, rules=RULE + f"\n[sources]\nshodan_cvedb_enabled = {str(enabled).lower()}\n")
+    store = seed(config)
+    asset = Asset("a1", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.NEEDS_REVIEW, "limited", CVEDB_ONLY_REASON)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
+    assert cli.main(["--config", str(config.config_path), "watch", "events"]) == 0
+    assert ("North" in capsys.readouterr().out) is enabled
+    requests = []
+    assert not deliver(config, store, size_capped_handler(requests)).failed
+    assert (b"North" in requests[0]) is enabled
+
+
+@pytest.mark.parametrize("grouping", ["event", "run"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("newer", [False, True])
+def test_ownership_warning_omits_only_the_conflicting_advisory(tmp_path, grouping, reverse, newer):
+    config = make_config(tmp_path, channels=WEBHOOK + f'grouping = "{grouping}"\n')
+    identifiers = ("CVE-2026-0001", "CVE-2026-0002")
+    if reverse:
+        identifiers = identifiers[::-1]
+    store = seed(config, identifiers=identifiers)
+    state = StateStore(config.database_path)
+    observations = []
+    for cve, name in zip(identifiers, ("North", "West")):
+        asset = Asset(cve, "Acme", "Mail", "1", client=name)
+        finding = Finding(asset, Vulnerability(cve), Applicability.AFFECTED, "high", "test")
+        observations.append(QueryResult(asset, (finding,), ()))
+    state.record_scan(observations)
+    with state.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='South',client_key='south' WHERE client='North'")
+    if newer:
+        state.record_scan([], inventory_incomplete=True)
+    requests = []
+    assert not deliver(config, store, size_capped_handler(requests)).failed
+    assert len(requests) == (2 if grouping == "event" else 1)
+    events = {}
+    for body in requests:
+        payload = json.loads(body)
+        included = {entry["cve_id"]: entry for entry in payload["events"]}
+        note = payload["inventory_note"]
+        assert ("client assignments could not be verified" in note) == (identifiers[0] in included)
+        assert ("A newer scan is incomplete" in note) == newer
+        assert note.count("Last successful inventory scan") == 1
+        events.update(included)
+    assert "affected_clients" not in events[identifiers[0]]
+    assert events[identifiers[1]]["affected_clients"][0]["name"] == "West"
+
+
 def test_webhook_lists_affected_clients(tmp_path):
     config = make_config(tmp_path)
     store = seed(config)
@@ -197,6 +430,17 @@ def test_webhook_lists_affected_clients(tmp_path):
         {"name": "Acme", "assets": 1, "status": "affected"},
         {"name": "Globex", "assets": 1, "status": "needs_review"},
     ]
+
+
+def test_unreadable_scan_does_not_block_delivery_or_imply_no_exposure(tmp_path):
+    config = make_config(tmp_path)
+    store = seed(config)
+    config.database_path.write_bytes(b"invalid")
+    requests = []
+    assert not deliver(config, store, size_capped_handler(requests)).failed
+    payload = json.loads(requests[0])
+    assert "Exposure is unknown" in payload["inventory_note"]
+    assert "affected_clients" not in payload["events"][0]
 
 
 def test_webhook_reports_no_client_assets_without_exposing_them(tmp_path):
@@ -3155,6 +3399,28 @@ def test_webhook_resolves_reference_url_before_applying_client_budget(tmp_path, 
         assert (len(event.get("affected_clients", []))
                 + event["affected_clients_omitted"]) == 50
     assert all(row[1] == "sent" for row in rows(store))
+
+
+def test_unsent_initial_digest_restores_each_prior_state_without_loading_the_backlog(tmp_path):
+    store = seed(make_config(tmp_path), initial=True,
+                 identifiers=("CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"))
+
+    def snapshot():
+        with sqlite3.connect(store.path) as db:
+            return db.execute("SELECT * FROM watch_delivery ORDER BY event_id").fetchall()
+
+    with sqlite3.connect(store.path) as db:
+        ids = [row[0] for row in db.execute("SELECT event_id FROM watch_delivery ORDER BY event_id")]
+        for event_id, status in zip(ids, ("failed", "ambiguous")):
+            db.execute("UPDATE watch_delivery SET status=?,attempts=2,last_error=?,first_attempt_at=?,updated_at=? "
+                       "WHERE event_id=?", (status, "Previous failure", (NOW - timedelta(days=2)).isoformat(),
+                                            (NOW - timedelta(days=1)).isoformat(), event_id))
+    before = snapshot()
+    digest = store.claim_initial_digest("hook", now=NOW, max_items=1, include_ambiguous=True)
+    assert digest.total == 3 and len(digest.events) == 1
+    assert all(item.rows[0].last_error is None for item in store.event_deliveries(ids).values())
+    assert store.release_initial("hook", now=NOW) == 3
+    assert snapshot() == before
 
 
 def test_initial_failed_rows_wait_for_their_backoff(tmp_path):

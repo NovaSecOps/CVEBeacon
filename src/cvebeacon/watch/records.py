@@ -7,7 +7,10 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
+
+if TYPE_CHECKING:
+    from .messages import OutgoingMessage
 
 CVSS_PROVIDERS = ("nvd", "cna", "cisa-adp", "euvd", "other")
 CVSS_VERSIONS = ("2.0", "3.0", "3.1", "4.0")
@@ -362,6 +365,8 @@ class DeliveryEvent:
     details: Mapping[str, Any] = field(default_factory=dict)
     status: str = ""
     reported: ReportedMark | None = None
+    inventory_note: str = ""
+    inventory_warning: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -377,6 +382,7 @@ class InitialDigest:
     cves: int = 0
     total: int = 0
     ambiguous: int = 0
+    saved_messages: tuple[OutgoingMessage, ...] = ()
 
 
 def _names(values: Iterable[str], limit: int = 500) -> tuple[str, ...]:

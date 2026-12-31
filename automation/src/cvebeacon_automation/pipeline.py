@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
+from inspect import signature
 from pathlib import Path
 import sys
 import tempfile
 
 from cvebeacon import restore_marker
 from cvebeacon.config import load_config as load_core
-from cvebeacon.errors import CVEBeaconError
+from cvebeacon.errors import CVEBeaconError, InventoryValidationError
 from cvebeacon.inventory import load_inventory
+from cvebeacon_extensions import contract
 from cvebeacon_extensions.contract import ExtensionError, manifest_path, read_bytes, read_snapshot
 from cvebeacon_extensions.merge import merge_snapshots
 
@@ -19,7 +21,11 @@ from .common import AutomationError, atomic, directory, lock, now, publish_pair,
 from .config import Config, input_paths
 from .health import save, status
 from .process import run
-from .staging import current_snapshot, publish
+from .staging import current_snapshot
+
+_TRACK_MISSING_INPUTS = "missing_inputs" in signature(merge_snapshots).parameters
+_INPUT_ERRORS = (AutomationError, ExtensionError, InventoryValidationError, OSError)
+_STALE_INPUT = "snapshot is stale or has invalid future timestamps"
 
 
 def collect(config, source):
@@ -31,19 +37,139 @@ def collect(config, source):
         return collect_source(config, source)
 
 
-def core_scan(config: Config) -> int:
-    code, _ = run([sys.executable, "-I", "-m", "cvebeacon", "--config", str(config.core_config), "scan"],
-                  timeout=config.core_timeout, limit=1024 * 1024, extra_env=config.core_env, cwd=config.state_dir)
+def core_scan(config: Config, *, partial_inventory=False) -> int:
+    command = [sys.executable, "-I", "-m", "cvebeacon", "--config", str(config.core_config), "scan"]
+    if partial_inventory:
+        command.append("--partial-inventory")
+    code, _ = run(command, timeout=config.core_timeout, limit=1024 * 1024,
+                  extra_env=config.core_env, cwd=config.state_dir)
     return code
+
+
+@contextmanager
+def _run_health(config):
+    """Keep the saved status running until the last notification has settled."""
+    previous = status(config.state_dir)
+    state = dict(version=1, status="running", started_at=now(), ended_at=None, core_exit=None,
+                 sources={}, failures=[], consecutive_failures=previous.get("consecutive_failures", 0))
+    save(config.state_dir, state)
+    try:
+        yield state, previous
+    except BaseException:
+        state["status"] = "interrupted"
+        state["failures"].append("pipeline_interrupted")
+        raise
+    finally:
+        state["ended_at"] = now()
+        failures = state["consecutive_failures"]
+        state["consecutive_failures"] = 0 if state["status"] == "operational" else min(failures + 1, 10**9)
+        save(config.state_dir, state)
+
+
+def _check_input(filename, source, entry):
+    snapshot = read_snapshot(filename, max_age_seconds=source.max_age_seconds, allow_partial=source.allow_partial)
+    manifest = snapshot.manifest
+    if manifest["source_id"] != source.id:
+        raise AutomationError("source_identity_mismatch")
+    entry.update(status="using_previous" if entry.get("collection") == "failed" else manifest["status"],
+                 snapshot_status=manifest["status"], observed_at=manifest["observed_at"],
+                 generated_at=manifest["generated_at"])
+    return manifest
+
+
+def _input_failure(state, source, exc):
+    category = "source_invalid"
+    if isinstance(exc, FileNotFoundError):
+        category = "source_missing"
+    elif str(exc) == _STALE_INPUT:
+        category = "source_stale_or_future"
+    state["sources"][source.id].update(status="stale_missing_or_invalid", failure_category=category)
+    state["failures"].append(category + ":" + source.id)
+
+
+def _drop_unavailable(inputs, state, *, missing=()):
+    """Apply one cutoff to every source and account for files lost during merge."""
+    cutoff = contract.utc_now()
+    failed = []
+    for path, source in inputs.items():
+        entry = state["sources"][source.id]
+        age = (cutoff - contract.timestamp(entry["observed_at"])).total_seconds()
+        if age > source.max_age_seconds or contract.timestamp(entry["generated_at"]) > cutoff:
+            _input_failure(state, source, ExtensionError(_STALE_INPUT))
+        elif path in missing:
+            _input_failure(state, source, FileNotFoundError())
+        else:
+            continue
+        failed.append(path)
+    if any(inputs[path].required for path in failed) or len(failed) == len(inputs):
+        raise AutomationError("required_inventory_unavailable")
+    for path in failed:
+        del inputs[path]
+    return bool(failed)
+
+
+def _merge_labels(sources, inputs, manifests):
+    """Keep legacy missing-file labels distinct from upstream omissions."""
+    labels = {path: source.id for path, source in inputs.items()}
+    if _TRACK_MISSING_INPUTS:
+        return labels
+    # Extensions 0.7.0 reports missing inputs by source ID in the omissions
+    # list. Only rename collisions in the validated scratch copies. Neither
+    # the original sources nor the published omissions use these local IDs.
+    declared = {"missing-input"}
+    for manifest in manifests.values():
+        declared.update(manifest["omissions"])
+    reserved = declared | {source.id for source in sources}
+    names = (str(i) for i in range(len(reserved) + len(inputs)) if str(i) not in reserved)
+    for path, source in inputs.items():
+        if source.id in declared:
+            labels[path] = next(names)
+            atomic(manifest_path(path), contract.json_bytes(dict(manifests[path], source_id=labels[path])))
+    return labels
+
+
+def _publish_current(config, core, state, inputs, candidate, manifests):
+    """Exclude expired sources before checking conflicts and again before publishing."""
+    labels = _merge_labels(config.sources, inputs, manifests)
+    while True:
+        _drop_unavailable(inputs, state)
+        active = {source.id: labels[path] for path, source in inputs.items()}
+        max_age = max(source.max_age_seconds for source in inputs.values())
+        missing = set()
+        try:
+            manifest = merge_snapshots(
+                list(inputs), candidate, source_id="automation-merged",
+                expected_sources=[active.get(source.id, source.id) for source in config.sources],
+                max_age_seconds=max_age, allow_partial=True,
+                **({"missing_inputs": missing} if _TRACK_MISSING_INPUTS else {}),
+            )
+            if not _TRACK_MISSING_INPUTS:
+                missing.update(path for path in inputs if labels[path] in manifest["omissions"])
+        except _INPUT_ERRORS:
+            if not _TRACK_MISSING_INPUTS:
+                # A merge with no surviving records cannot return an omissions list.
+                for path, source in inputs.items():
+                    try:
+                        read_snapshot(path, allow_partial=source.allow_partial, max_age_seconds=max_age)
+                    except FileNotFoundError:
+                        missing.add(path)
+                    except _INPUT_ERRORS:
+                        pass  # Keep the original merge error.
+            # An optional source can expire while merging and cause a conflict.
+            # Retry only on a strictly smaller set. All survivors must validate again.
+            if not _drop_unavailable(inputs, state, missing=missing):
+                raise
+            continue
+        load_inventory(replace(core.inventory, path=candidate, web_snapshots=False))
+        pair = read_bytes(candidate), read_bytes(manifest_path(candidate), 65536)
+        if not _drop_unavailable(inputs, state, missing=missing):
+            publish_pair(config.inventory_path, *pair)
+            return bool(manifest["omissions"])
 
 
 def run_pipeline(config: Config, *, scanner=None) -> int:
     directory(config.state_dir)
-    with lock(config.state_dir / "automation.lock"), ExitStack() as resources:
-        previous = status(config.state_dir)
-        state = dict(version=1, status="running", started_at=now(), ended_at=None, core_exit=None,
-                     sources={}, failures=[], consecutive_failures=previous.get("consecutive_failures", 0))
-        save(config.state_dir, state)
+    with lock(config.state_dir / "automation.lock"), ExitStack() as resources, _run_health(config) as (state, previous):
         code = 2
         try:
             core = load_core(config.core_config)
@@ -76,7 +202,7 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                 prior = previous.get("sources", {}).get(source.id, {})
                 if "last_collection_success" in prior:
                     entry["last_collection_success"] = prior["last_collection_success"]
-                acquisition_failed = False
+                state["sources"][source.id] = entry
                 try:
                     outcome = collect(config, source)
                     if source.kind in {"ssh", "registry", "kubernetes"}:
@@ -84,51 +210,41 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                         entry["collection"] = "success"
                         if isinstance(outcome, dict):
                             entry.update((key, outcome[key]) for key in ("generation", "images") if key in outcome)
-                except (AutomationError, ExtensionError, OSError):
-                    acquisition_failed = True
+                except _INPUT_ERRORS:
                     entry["collection"] = "failed"
                     state["failures"].append("collection_failure:" + source.id)
                     if source.required:
                         required_failed = True
                 try:
                     filename = source.snapshot if source.kind == "snapshot" else current_snapshot(config.staging_dir, source.id)
-                    snapshot = read_snapshot(filename, max_age_seconds=source.max_age_seconds, allow_partial=source.allow_partial)
-                    if snapshot.manifest["source_id"] != source.id:
-                        raise AutomationError("source_identity_mismatch")
-                    entry.update(status="using_previous" if acquisition_failed else snapshot.manifest["status"],
-                                 observed_at=snapshot.manifest["observed_at"], generated_at=snapshot.manifest["generated_at"])
+                    _check_input(filename, source, entry)
                     # Private copies prevent a concurrent upload/replacement changing merge inputs.
                     accepted.append((filename, source))
-                except (AutomationError, ExtensionError, OSError) as exc:
-                    category = "source_missing" if isinstance(exc, FileNotFoundError) else "source_stale_or_future" if str(exc) == "snapshot is stale or has invalid future timestamps" else "source_invalid"
-                    entry["status"] = "stale_missing_or_invalid"
-                    entry["failure_category"] = category
-                    state["failures"].append(category + ":" + source.id)
+                except _INPUT_ERRORS as exc:
+                    _input_failure(state, source, exc)
                     required_failed |= source.required
-                state["sources"][source.id] = entry
             if required_failed or not accepted:
                 raise AutomationError("required_inventory_unavailable")
             directory(config.inventory_path.parent)
             with tempfile.TemporaryDirectory(prefix=".pipeline-", dir=config.state_dir) as scratch:
-                inputs = []
+                inputs, manifests = {}, {}
                 for index, (filename, source) in enumerate(accepted):
                     private = Path(scratch) / f"source-{index}.json"
-                    atomic(private, read_bytes(filename))
-                    atomic(manifest_path(private), read_bytes(manifest_path(filename), 65536))
-                    # Same freshness/source policy after copy; altered pairs fail before publication.
-                    copied = read_snapshot(private, max_age_seconds=source.max_age_seconds, allow_partial=source.allow_partial)
-                    if copied.manifest["source_id"] != source.id:
-                        raise AutomationError("source_identity_mismatch")
-                    inputs.append(private)
-                candidate = Path(scratch) / "merged.json"
-                missing = [source.id for source in config.sources if state["sources"][source.id]["status"] == "stale_missing_or_invalid"]
-                merge_snapshots(inputs, candidate, source_id="automation-merged", expected_sources=[source.id for source in config.sources],
-                    max_age_seconds=max(source.max_age_seconds for _, source in accepted), allow_partial=True)
-                from dataclasses import replace
-                load_inventory(replace(core.inventory, path=candidate, web_snapshots=False))
-                # Candidate fully validated before replacing previous good inventory.
-                publish_pair(config.inventory_path, read_bytes(candidate), read_bytes(manifest_path(candidate), 65536))
-            code = (scanner or core_scan)(config)
+                    try:
+                        atomic(private, read_bytes(filename))
+                        atomic(manifest_path(private), read_bytes(manifest_path(filename), 65536))
+                        # The copy may have changed or expired since the first read.
+                        manifest = _check_input(private, source, state["sources"][source.id])
+                        if not _TRACK_MISSING_INPUTS:
+                            manifests[private] = manifest
+                    except _INPUT_ERRORS as exc:
+                        _input_failure(state, source, exc)
+                        if source.required:
+                            raise
+                        continue
+                    inputs[private] = source
+                partial = _publish_current(config, core, state, inputs, Path(scratch) / "merged.json", manifests)
+            code = scanner(config) if scanner else core_scan(config, partial_inventory=partial)
             state["core_exit"] = code
             if code != 0:
                 state["failures"].append("core_scan_coverage_warning" if code == 4 else "core_scan_failure")
@@ -150,15 +266,6 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
             state["status"] = "skipped_locked" if isinstance(exc, AutomationError) and exc.category == "locked" else "failed"
             state["failures"].append(exc.category if isinstance(exc, AutomationError) else "pipeline_validation_failure")
             code = 75 if isinstance(exc, AutomationError) and exc.category == "locked" else 2
-        except BaseException:
-            state["status"] = "interrupted"
-            state["failures"].append("pipeline_interrupted")
-            code = 130
-            raise
-        finally:
-            state["ended_at"] = now()
-            state["consecutive_failures"] = 0 if code == 0 else state["consecutive_failures"] + 1
-            save(config.state_dir, state)
         if config.operations.get("enabled") and config.notifications and state["status"] in {"operational", "coverage_warning", "degraded", "failed"}:
             from .notifications.service import operational
             try:
@@ -170,6 +277,4 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                 state["failures"].append("operational_notification_failure")
             if code == 0 and state["operations"]["unhealthy"]:
                 code, state["status"] = 5, "degraded"
-            state["consecutive_failures"] = 0 if code == 0 else previous.get("consecutive_failures", 0) + 1
-            save(config.state_dir, state)
         return code

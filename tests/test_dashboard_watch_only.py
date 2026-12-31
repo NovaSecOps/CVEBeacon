@@ -81,6 +81,13 @@ def watch_only_client(watch_only):
     return watch_only, app, client
 
 
+def test_home_shortcuts_offer_inventory_and_alerts_without_a_scan(watch_only_client):
+    page = watch_only_client[2].get("/")
+    links = page.text.split('data-shortcuts="personal business"', 1)[1].split("</span>", 1)[0]
+    assert ">Inventory</a>" in links and ">View alerts</a>" in links
+    assert 'data-shortcuts="business"' not in page.text
+
+
 def test_create_app_accepts_watch_only_config(watch_only):
     app = dashboard.create_app(watch_only)
     response = app.test_client().get("/")

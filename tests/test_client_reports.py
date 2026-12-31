@@ -54,6 +54,117 @@ def values(book):
     return [list(sheet.values) for sheet in book]
 
 
+@pytest.mark.parametrize("record", ["key", "mixed_case_key", "padded_key", "label", "asset", "detail",
+                                    "contradictory_detail",
+                                    "missing_asset", "invalid_asset"])
+def test_disputed_ownership_withholds_client_totals_and_workbooks(page, capsys, record):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, EARLY, result("a"), result("b", client="Birch"))
+    latest = scan(store, LATE, result("a", "CVE-2024-1111"), result("b", "CVE-2024-2222", client="Birch"))
+    with store.transaction() as db:
+        if record == "missing_asset":
+            db.execute("DELETE FROM scan_assets WHERE run_id=? AND asset_id='a'", (latest,))
+        elif record == "invalid_asset":
+            db.execute("UPDATE scan_assets SET payload_json='bad' WHERE run_id=? AND asset_id='a'", (latest,))
+        elif record in {"key", "mixed_case_key", "padded_key"}:
+            key = {"key": "other", "mixed_case_key": "Other", "padded_key": " OTHER "}[record]
+            db.execute("UPDATE scan_asset_clients SET client_key=? WHERE run_id=? AND asset_id='a'", (key, latest))
+        elif record == "contradictory_detail":
+            from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+            db.execute("UPDATE scan_finding_details SET payload_json=json_set(payload_json, "
+                       "'$.asset.client','Other','$.applicability','needs_review','$.reason',?) "
+                       "WHERE run_id=? AND asset_id='a'", (CVEDB_ONLY_REASON, latest))
+        elif record == "label":
+            db.execute("UPDATE scan_asset_clients SET client='Other',client_key='other' "
+                       "WHERE run_id=? AND asset_id='a'", (latest,))
+        else:
+            table = "scan_assets" if record == "asset" else "scan_finding_details"
+            db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.client','Other') "
+                       "WHERE run_id=? AND asset_id='a'", (latest,))
+    clients = browser.get("/watch/clients").text
+    assert "CVE-2024-1111" not in clients and "CVE-2024-2222" in clients
+    assert "Totals are incomplete" in clients and "client ownership" in clients
+    comparison = body(browser, month=MONTH)
+    assert "client ownership" in comparison and ">Birch</a>" in comparison
+    assert ">Alder</a>" not in comparison and ">Other</a>" not in comparison
+    for name in ("Other", "Alder"):
+        response = browser.get(URL, query_string=dict(month=MONTH, client=name, excel="yes"))
+        assert response.status_code in (404, 503) and "Content-Disposition" not in response.headers
+    safe = browser.get(URL, query_string=dict(month=MONTH, client="Birch", excel="yes"))
+    assert safe.status_code == 200 and b"CVE-2024-2222" in contents(safe.data)
+    assert run(path) == 2 and "No ZIP written" in capsys.readouterr().err
+    assert not list((path.parent / "out").iterdir())
+
+
+def test_same_scan_owner_dispute_survives_detail_retention(page, capsys):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, EARLY, result("a"), result("b", client="Birch"), result("c", client="Cedar"))
+    item = result("a", "CVE-2024-1111", client="Birch")
+    disputed = replace(item, asset=replace(item.asset, client="Alder"))
+    late = scan(store, LATE, disputed, result("b", client="Birch"), result("c", "CVE-2024-2222", client="Cedar"))
+    for pruned in ("none", "one", "all"):
+        if pruned == "one":
+            with store.transaction() as db:
+                db.execute("DELETE FROM scan_finding_details WHERE run_id=? AND asset_id='a'", (late,))
+                assert db.execute("SELECT COUNT(*) FROM scan_finding_details WHERE run_id=?", (late,)).fetchone()[0] == 1
+        if pruned == "all":
+            scan(store, "2025-01-01T00:01:00+00:00", result("a", client="Cedar"))
+            with store.transaction() as db:
+                assert not db.execute("SELECT 1 FROM scan_finding_details WHERE run_id=?", (late,)).fetchone()
+        for client, expected in (("Alder", 503), ("Birch", 503), ("Cedar", 200)):
+            response = browser.get(URL, query_string=dict(month=MONTH, client=client, excel="yes"))
+            assert response.status_code == expected
+        assert run(path) == 2 and "No ZIP written" in capsys.readouterr().err
+
+
+def test_hidden_review_does_not_block_an_unrelated_affected_finding(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, EARLY, result("a"))
+    review = shodan("a")
+    both = replace(review, findings=review.findings + result("a", "CVE-2024-1111").findings)
+    latest = scan(store, LATE, both)
+    with store.transaction() as db:
+        db.execute("UPDATE scan_finding_details SET payload_json=json_set(payload_json,'$.asset.client','Other') "
+                   "WHERE run_id=? AND advisory_id='CVE-2026-1200'", (latest,))
+    response = browser.get(URL, query_string=dict(QUERY, excel="yes"))
+    assert response.status_code == 200
+    data = contents(response.data)
+    assert b"CVE-2024-1111" in data and b"CVE-2026-1200" not in data
+
+
+def test_disputed_progress_keeps_dates_and_verified_clients_accessible(page):
+    path, browser = page
+    store = StateStore(path)
+    clients = [result(f"asset-{i}", client=f"Office {i:02d}") for i in range(52)]
+    early = scan(store, EARLY, result("a"), *clients)
+    late = scan(store, LATE, result("a", "CVE-2024-1111"), *clients)
+    with store.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='Other',client_key='other' "
+                   "WHERE run_id=? AND asset_id='a'", (late,))
+        db.execute("UPDATE scan_asset_clients SET client='Moved',client_key='moved' "
+                   "WHERE run_id=? AND asset_id='asset-0'", (early,))
+    for query in ({}, {"month": MONTH}):
+        text = browser.get(URL, query_string=query).text
+        assert 'name="date"' in text and 'name="month"' in text
+        assert "Comparison unavailable" in text and "CVE-2024-1111" not in text and "Excel" not in text
+        assert "Alder" not in text and "Other" not in text
+        links = [unescape(href) for href in re.findall(r'href="([^"]+)">Office 01</a>', text)]
+        assert len(links) == 1
+        if query:
+            assert "Office 00" not in text and "Moved" not in text
+            assert f"month={MONTH}" in links[0] and "Download Excel" in browser.get(links[0]).text
+        else:
+            assert "date=" in links[0]
+            assert "Office 51" not in text
+            second = browser.get(URL, query_string={"page": 2}).text
+            assert "Office 51" in second and "Office 01" not in second
+        assert "Advisories by client" not in text
+
+
 def test_month_table_links_download_only_the_named_client(page):
     path, browser = page
     store = StateStore(path)
@@ -509,6 +620,25 @@ def test_unusable_output_path_explains_how_to_recover(ready, capsys):
     message = capsys.readouterr().err
     assert str(output) in message and "writable directory" in message and "ZIP already exists" not in message
     assert output.read_bytes() == b"unchanged"
+
+
+@pytest.mark.parametrize("managed", ["true", "false"])
+def test_partial_current_inventory_keeps_history_without_claiming_departures(page, capsys, managed):
+    from test_web_inventory import snapshot
+
+    path, _ = page
+    store = StateStore(path)
+    for stamp in (EARLY, LATE):
+        scan(store, stamp, result("a"), result("b", client="Birch"))
+    snapshot(path.parent / "input", name="assets", client="Birch", partial=True)
+    with (path.parent / "config.toml").open("a", encoding="utf-8") as config:
+        config.write(f'\n[inventory]\npath = "input/assets.json"\nmanaged = {managed}\n')
+    assert run(path) == 0
+    output = capsys.readouterr().out
+    assert "2 workbooks" in output and "Could not check the current inventory" in output
+    assert "No longer in the current inventory" not in output
+    with ZipFile(next((path.parent / "out").glob("*.zip"))) as archive:
+        assert len([name for name in archive.namelist() if name.endswith(".xlsx")]) == 2
 
 
 def test_batch_distinguishes_comparison_limits_from_findings(page, capsys):

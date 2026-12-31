@@ -262,7 +262,42 @@ class _ScanSource:
 _ALL_SCAN_ROWS = _ScanSource()
 
 
-def _scan_source(db, include_cvedb_only, filter_status=None, *, bulk_run=None, clients=()):
+def _index_detail_keys(db, run_id, identifiers):
+    """Resolve non-exact advisory spellings once for all lookups in this batch."""
+    # The normal path is an exact primary-key lookup. Only visit other details
+    # on assets where that failed, even if the run has many unrelated assets.
+    aliases = {}
+    for asset, key, saved in db.execute(
+        "WITH missing AS ("
+        " SELECT DISTINCT f.asset_id,f.advisory_id FROM scan_findings f"
+        " LEFT JOIN scan_finding_details d USING (run_id,asset_id,advisory_id)"
+        " WHERE f.run_id=? AND f.identifier IN (SELECT value FROM json_each(?)) AND d.asset_id IS NULL"
+        ") SELECT d.asset_id,upper(trim(d.advisory_id)),d.advisory_id"
+        " FROM (SELECT DISTINCT asset_id FROM missing) m"
+        " CROSS JOIN scan_finding_details d ON d.asset_id=m.asset_id AND d.run_id=?"
+        " WHERE (d.asset_id,upper(trim(d.advisory_id))) IN (SELECT asset_id,advisory_id FROM missing)",
+        (run_id, json.dumps(list(identifiers)), run_id),
+    ):
+        aliases.setdefault((asset, key), saved)
+    db.create_function("scan_detail_key", 2, lambda asset, key: aliases.get((asset, key), key))
+
+
+def _saved_detail_value(value, *, batch=False):
+    """Use the primary key first, then the original spelling of a package alias."""
+    def lookup(condition):
+        return (
+            f"(SELECT {value} FROM scan_finding_details d "
+            f"WHERE d.run_id=f.run_id AND d.asset_id=f.asset_id AND {condition})"
+        )
+
+    if batch:
+        return lookup("d.advisory_id=scan_detail_key(f.asset_id,f.advisory_id)")
+    exact = lookup("d.advisory_id=f.advisory_id")
+    fallback = lookup("upper(trim(d.advisory_id))=f.advisory_id")
+    return f"coalesce({exact},{fallback})"
+
+
+def _scan_source(db, include_cvedb_only, filter_status=None, *, bulk_run=None, clients=(), batch=False):
     """Keep unknown reviews visible and flag only the rows actually considered."""
     if include_cvedb_only:
         return _ALL_SCAN_ROWS
@@ -293,15 +328,17 @@ def _scan_source(db, include_cvedb_only, filter_status=None, *, bulk_run=None, c
             "CASE WHEN json_valid(payload_json) THEN CASE WHEN json_type(payload_json,'$.reason')='text' "
             "THEN trim(json_extract(payload_json,'$.reason')) END END"
         )
+        if bulk_run is not None and not clients and filter_status is None:
+            # Ownership can disagree with the index. Check all visible assets,
+            # building the disabled-source set only once for mixed-case aliases.
+            return _ScanSource(
+                "(SELECT f.* FROM scan_findings f WHERE f.applicability <> 'needs_review' OR CASE WHEN "
+                "(f.asset_id,f.advisory_id) IN (SELECT asset_id,upper(trim(advisory_id)) "
+                f"FROM scan_finding_details WHERE run_id=? AND {value}=?) THEN 0 ELSE 1 END)",
+                (bulk_run, CVEDB_ONLY_REASON),
+            )
         if bulk_run is None or not clients:
-            # Try the primary key first. Older package aliases can differ in case.
-            def lookup(key):
-                return (
-                    f"(SELECT coalesce({value},'') FROM scan_finding_details d "
-                    f"WHERE d.run_id=f.run_id AND d.asset_id=f.asset_id AND {key}=f.advisory_id)"
-                )
-
-            reason = f"coalesce({lookup('d.advisory_id')},{lookup('upper(trim(d.advisory_id))')})"
+            reason = _saved_detail_value(f"coalesce({value},'')", batch=batch)
         else:
             # SQLite builds each membership set once, even with missing details.
             def known(condition):
@@ -465,24 +502,146 @@ def affected_clients(
         scan = _latest_successful_scan(db)
         if scan is None:
             return {}
-        return _affected_from_run(db, scan.run_id, requested)
+        return _affected_from_run(db, scan.run_id, _verified_names(db, scan.run_id, requested))
 
     return _read(path, read, {})
 
 
-def missing_owners(db, run_id, identifiers, source):
-    """Distinguish a missing ownership record from an explicitly unassigned asset."""
+def owner_agrees(key, label, owner):
+    return (isinstance(label, str) and isinstance(owner, str) and key == label.casefold()
+            and label.strip().casefold() == owner.strip().casefold())
+
+
+_SAVED_OWNER_CONFLICT = (
+    "CASE WHEN json_valid(d.payload_json) THEN CASE WHEN json_type(d.payload_json,'$.asset') IS NOT NULL THEN "
+    "json_extract(d.payload_json,'$.asset.asset_id') IS NOT d.asset_id OR "
+    "scan_owner_conflict(c.client_key,c.client,json_extract(d.payload_json,'$.asset.client')) END END"
+)
+
+
+def disputed_clients(db, run_id, include_cvedb_only):
+    """Retain both sides of a disputed assignment so neither receives a partial report."""
+    # Earlier history can hold only a version or an asset ID. Such a record
+    # supplies no second label. Verify the membership key and any fields present.
+    db.create_function("scan_owner_agrees", 3, owner_agrees)
+    sources = [("scan_assets", "")]
+    tables = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('scan_finding_details','events')")}
+    details = []
+    if "scan_finding_details" in tables:
+        details.append("scan_finding_details")
+    if "events" in tables:
+        # Only consult history for missing observations, even if other details
+        # from this run remain. Changed events can carry an earlier assessment.
+        covered = """EXCEPT SELECT asset_id,upper(trim(advisory_id))
+                     FROM scan_finding_details WHERE run_id=:run""" if details else ""
+        details.append(f"""(
+            WITH missing AS (
+                SELECT asset_id,advisory_id FROM scan_findings WHERE run_id=:run {covered}
+            )
+            SELECT e.run_id,e.asset_id,e.cve_id AS advisory_id,e.payload_json
+            FROM (SELECT DISTINCT asset_id FROM missing) m CROSS JOIN events e ON e.asset_id=m.asset_id
+            WHERE e.run_id=:run AND e.event_type='new'
+            AND (e.asset_id,upper(trim(e.cve_id))) IN (SELECT asset_id,advisory_id FROM missing))""")
+    if details:
+        hidden = "" if include_cvedb_only else (
+            " AND CASE WHEN json_valid(d.payload_json) THEN "
+            "json_extract(d.payload_json,'$.applicability') IS NOT 'needs_review' OR "
+            "json_extract(d.payload_json,'$.reason') IS NOT :reason OR "
+            # A review-only reason cannot hide a conflicting owner for an
+            # affected finding that the client page and workbook still count.
+            "EXISTS (SELECT 1 FROM scan_findings f WHERE f.run_id=d.run_id AND f.asset_id=d.asset_id "
+            "AND f.advisory_id=upper(trim(d.advisory_id)) AND f.applicability='affected') END"
+        )
+        sources.extend((table, hidden) for table in details)
+    # The checks below start from saved records. Also catch an indexed member
+    # whose corresponding asset is missing or unreadable.
+    disputed = {
+        value.strip().casefold()
+        for row in db.execute(
+            "SELECT c.client_key,c.client FROM scan_asset_clients c "
+            "LEFT JOIN scan_assets a USING (run_id,asset_id) "
+            "WHERE c.run_id=? AND (a.asset_id IS NULL OR NOT json_valid(a.payload_json))",
+            (run_id,),
+        )
+        for value in row if isinstance(value, str) and value.strip()
+    }
+    for table, visibility in sources:
+        for row in db.execute(
+            "SELECT c.client_key,c.client,json_extract(d.payload_json,'$.asset.client') "
+            f"FROM {table} d LEFT JOIN scan_asset_clients c USING (run_id,asset_id) "
+            f"WHERE d.run_id=:run{visibility} AND CASE WHEN json_valid(d.payload_json) THEN "
+            "(json_type(d.payload_json,'$.asset.asset_id') IS NOT NULL AND "
+            "json_extract(d.payload_json,'$.asset.asset_id') IS NOT d.asset_id) OR "
+            "NOT scan_owner_agrees(c.client_key,c.client,CASE WHEN json_type(d.payload_json,'$.asset.client') IS NULL "
+            "THEN c.client ELSE json_extract(d.payload_json,'$.asset.client') END) END",
+            {"run": run_id, "reason": CVEDB_ONLY_REASON},
+        ):
+            disputed.update(value.strip().casefold() for value in row if isinstance(value, str) and value.strip())
+    return disputed
+
+
+def _detail_conflicts(db, run_id, identifiers):
+    """Cross-check a saved detail when it contains an asset, using the visible finding's key."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'").fetchone():
+        return "0", ()
+    if identifiers is not None:
+        batch = len(identifiers) > 1
+        if batch:
+            # Both the ownership and disabled-source queries reuse this index.
+            _index_detail_keys(db, run_id, identifiers)
+        return _saved_detail_value(f"coalesce({_SAVED_OWNER_CONFLICT},0)", batch=batch), ()
+    # Normalize each saved advisory once, even when a single asset has thousands of aliases.
+    return (
+        "(f.asset_id,f.advisory_id) IN (SELECT d.asset_id,upper(trim(d.advisory_id)) "
+        "FROM scan_finding_details d LEFT JOIN scan_asset_clients c USING (run_id,asset_id) "
+        f"WHERE d.run_id=? AND {_SAVED_OWNER_CONFLICT})",
+        (run_id,),
+    )
+
+
+def unverified_owners(db, run_id, identifiers, source, *, by_asset=False, selected=()):
+    """Verify every visible row, including negative findings shown beside a ticket."""
+    def conflict(key, label, owner):
+        if owner_agrees(key, label, owner):
+            return False
+        # A missing record can affect any selection. With both records, warn
+        # only when a disputed name or index key is part of this selection.
+        if not selected or not isinstance(owner, str) or not isinstance(label, str):
+            return True
+        return any(isinstance(value, str) and value.strip().casefold() in selected for value in (key, owner, label))
+
+    db.create_function("scan_owner_conflict", 3, conflict)
+    detail, params = _detail_conflicts(db, run_id, identifiers)
+    target = "f.asset_id" if by_asset else "f.identifier"
+    scope = "AND f.identifier IN (SELECT value FROM json_each(?)) " if identifiers is not None else ""
+    args = (json.dumps(list(identifiers)),) if identifiers is not None else ()
     return {row[0] for row in db.execute(
-        f"SELECT DISTINCT f.identifier FROM {source.table} f "
-        "WHERE f.run_id=? AND f.identifier IN (SELECT value FROM json_each(?)) "
-        "AND f.applicability IN ('affected','needs_review') AND NOT EXISTS ("
-        "SELECT 1 FROM scan_asset_clients c WHERE c.run_id=f.run_id AND c.asset_id=f.asset_id)",
-        (*source.parameters, run_id, json.dumps(list(identifiers))),
+        f"SELECT DISTINCT {target} FROM {source.table} f "
+        "LEFT JOIN scan_asset_clients c ON c.run_id=f.run_id AND c.asset_id=f.asset_id "
+        "LEFT JOIN scan_assets a ON a.run_id=f.run_id AND a.asset_id=f.asset_id "
+        f"WHERE f.run_id=? {scope}"
+        "AND (CASE WHEN json_valid(a.payload_json) THEN "
+        "json_extract(a.payload_json,'$.asset.asset_id') IS NOT f.asset_id OR "
+        "scan_owner_conflict(c.client_key,c.client,json_extract(a.payload_json,'$.asset.client')) ELSE 1 END "
+        f"OR {detail})",
+        (*source.parameters, run_id, *args, *params),
     )}
 
 
+def _verified_names(db, run_id, requested, source=_ALL_SCAN_ROWS, status=None):
+    unknown = unverified_owners(db, run_id, requested, source)
+    if status is not None:
+        status["ownership_verified"] = not unknown
+    if unknown and status is not None:
+        status["incomplete"] = True
+        status["ownership_unknown"] = True
+        status["unverified_identifiers"] = unknown
+    return {key: name for key, name in requested.items() if key not in unknown}
+
+
 def affected_clients_and_unassigned(
-    path: str | Path, cve_ids: Iterable[str], *, include_cvedb_only: bool = True, filter_status=None
+    path: str | Path | sqlite3.Connection, cve_ids: Iterable[str], *, include_cvedb_only: bool = True, filter_status=None
 ) -> tuple[dict[str, ClientImpacts], dict[str, UnassignedAssetImpacts]]:
     """Return client impacts and no-client counts from the same successful run."""
     requested = _requested_names(cve_ids)
@@ -492,18 +651,46 @@ def affected_clients_and_unassigned(
     def read(db: sqlite3.Connection):
         scan = _latest_successful_scan(db)
         if filter_status is not None:
-            filter_status["report_warning"] = scan_report_warning(scan, newer_scan_attempt(db, scan))
+            filter_status["scan_completed_at"] = scan.completed_at if scan else None
+            attempt = newer_scan_attempt(db, scan)
+            filter_status["report_warning"] = scan_report_warning(scan, attempt)
+            filter_status["newer_incomplete"] = bool(
+                scan and attempt and attempt["run_id"] != scan.run_id and attempt["status"] in {"running", "failed"})
         if scan is None:
             return {}, {}
-        source = _scan_source(db, include_cvedb_only, filter_status)
-        if filter_status is not None and missing_owners(db, scan.run_id, requested, source):
-            filter_status["incomplete"] = True
+        source = _scan_source(db, include_cvedb_only, filter_status, batch=len(requested) > 1)
+        verified = _verified_names(db, scan.run_id, requested, source, filter_status)
         return (
-            _affected_from_run(db, scan.run_id, requested, source=source),
-            _unassigned_from_run(db, scan.run_id, requested, source=source),
+            _affected_from_run(db, scan.run_id, verified, source=source),
+            _unassigned_from_run(db, scan.run_id, verified, source=source),
         )
 
     return _read(path, read, ({}, {}), status=filter_status)
+
+
+def inventory_note(status, language=DEFAULT_LANGUAGE):
+    """Describe the same scan that supplied the impact counts, without exposing raw metadata."""
+    catalog = catalog_for(language)
+    if status.get("unreadable"):
+        return catalog["inventory_unverified"]
+    stamp = status.get("scan_completed_at")
+    if not stamp:
+        return catalog["inventory_unverified"] if status.get("report_warning") else ""
+    try:
+        completed = datetime.fromisoformat(stamp)
+        if completed.tzinfo is None:
+            return catalog["inventory_unverified"]
+        when = completed.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    except (TypeError, ValueError, OverflowError):
+        return catalog["inventory_unverified"]
+    note = translate(catalog, "inventory_scan", when=when)
+    if status.get("newer_incomplete"):
+        note += " " + catalog["inventory_newer"]
+    elif status.get("report_warning") or (status.get("incomplete") and not status.get("ownership_unknown")):
+        note += " " + catalog["inventory_caution"]
+    if status.get("ownership_unknown"):
+        note += " " + catalog["inventory_owner"]
+    return note
 
 
 def _client_cves_from_run(
@@ -552,7 +739,9 @@ def unassigned_cve_filter(path: str | Path) -> tuple[tuple[str, ...], bool]:
         scan = _latest_successful_scan(db)
         if scan is None:
             return (), False
-        return _unassigned_cves_from_run(db, scan.run_id)
+        unknown = filter_ownership(db, scan.run_id, ("",), True)
+        matches, overflow = _unassigned_cves_from_run(db, scan.run_id)
+        return tuple(key for key in matches if key not in unknown), overflow
 
     return _read(path, read, ((), False))
 
@@ -561,16 +750,7 @@ def affected_clients_on_connection(
     db: sqlite3.Connection, cve_ids: Iterable[str]
 ) -> dict[str, ClientImpacts]:
     """Correlate through an existing read-only connection (Automation reader)."""
-    requested = _requested_names(cve_ids)
-    if not requested:
-        return {}
-    try:
-        scan = _latest_successful_scan(db)
-        if scan is None:
-            return {}
-        return _affected_from_run(db, scan.run_id, requested)
-    except (sqlite3.Error, OSError, TypeError, ValueError, KeyError):
-        return {}
+    return affected_clients_and_unassigned(db, cve_ids)[0]
 
 
 def _client_visibility(db, run_id, names, include_cvedb_only):
@@ -709,6 +889,12 @@ def client_page(
             "GROUP BY client_key ORDER BY client_key LIMIT ? OFFSET ?",
             (*parameters, limit, offset),
         ).fetchall()
+        disputed = disputed_clients(db, scan.run_id, include_cvedb_only)
+        if disputed:
+            if scan_status is not None and (name is None or name.strip().casefold() in disputed):
+                scan_status.update(incomplete=True, ownership_unknown=True)
+            rows = [row for row in rows if str(row["client_key"]).strip().casefold() not in disputed
+                    and str(row["client"]).strip().casefold() not in disputed]
         keys = [str(row["client_key"]) for row in rows]
         findings: dict[str, list[sqlite3.Row]] = defaultdict(list)
         totals: dict[str, int] = {}
@@ -802,10 +988,12 @@ def client_names(path: str | Path) -> tuple[str, ...]:
 
 def scan_client_name(db: sqlite3.Connection, run_id: str, name: str) -> str | None:
     """Use the same spelling as the Clients list, even for an empty selection."""
-    return db.execute(
+    key = name.strip().casefold()
+    label = db.execute(
         "SELECT MIN(client) FROM scan_asset_clients WHERE run_id=? AND client_key=?",
-        (run_id, name.strip().casefold()),
+        (run_id, key),
     ).fetchone()[0]
+    return label if isinstance(label, str) and label.casefold() == key else None
 
 
 def client_name(path: str | Path, name: str, *, status=None) -> str | None:
@@ -820,21 +1008,15 @@ def client_name(path: str | Path, name: str, *, status=None) -> str | None:
     return _read(path, read, None, status=status)
 
 
-def _check_filter_ownership(db, run_id, status, *, cve_id=None):
-    """Warn when missing client mappings could hide matches before filtering."""
-    if status is None:
-        return
-    if cve_id:
-        missing = missing_owners(db, run_id, (cve_id.upper(),), _ALL_SCAN_ROWS)
-    else:
-        # Every saved asset, even one without a client, has an ownership row.
-        missing = db.execute(
-            "SELECT 1 FROM runs WHERE run_id=? AND asset_count > "
-            "(SELECT count(*) FROM scan_asset_clients WHERE run_id=?)", (run_id, run_id)
-        ).fetchone()
-    if missing:
+def filter_ownership(db, run_id, selected, include_cvedb_only, *, cve_id=None, by_asset=False, status=None):
+    """Use the same visible sources for the ownership check as for the results."""
+    source = _scan_source(db, include_cvedb_only, bulk_run=None if cve_id else run_id)
+    unknown = unverified_owners(db, run_id, (cve_id.upper(),) if cve_id else None,
+                                source, by_asset=by_asset, selected=set(selected))
+    if unknown and status is not None:
         status["ownership_unknown"] = True
         status["incomplete"] = True
+    return unknown
 
 
 def client_cve_filter(
@@ -851,9 +1033,10 @@ def client_cve_filter(
         scan = _latest_successful_scan(db)
         if scan is None:
             return (), False
-        _check_filter_ownership(db, scan.run_id, filter_status, cve_id=cve_id)
-        return _client_cves_from_run(db, scan.run_id, wanted, cve_id=cve_id,
-                                     include_cvedb_only=include_cvedb_only, filter_status=filter_status)
+        unknown = filter_ownership(db, scan.run_id, wanted, include_cvedb_only, cve_id=cve_id, status=filter_status)
+        matches, overflow = _client_cves_from_run(db, scan.run_id, wanted, cve_id=cve_id,
+                                                 include_cvedb_only=include_cvedb_only, filter_status=filter_status)
+        return tuple(key for key in matches if key not in unknown), overflow
 
     return _read(path, read, ((), True), status=filter_status)
 
@@ -881,7 +1064,8 @@ def explorer_cve_filter(
         scan = _latest_successful_scan(db)
         if scan is None:
             return None
-        _check_filter_ownership(db, scan.run_id, filter_status)
+        keys = (*wanted, "") if unassigned else wanted
+        unknown = filter_ownership(db, scan.run_id, keys, include_cvedb_only, status=filter_status)
         selected: set[str] = set()
         if wanted:
             identifiers, overflow = _client_cves_from_run(
@@ -895,6 +1079,7 @@ def explorer_cve_filter(
             if overflow:
                 return (), True
             selected.update(identifiers)
+        selected.difference_update(unknown)
         if len(selected) > MAX_CLIENT_CVES:
             return (), True
         return tuple(sorted(selected)), False
@@ -1043,8 +1228,6 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
         if scan is None:
             return scan, attempt, (), (), ()
         source = _scan_source(db, include_cvedb_only, filter_status)
-        impacts = _affected_from_run(db, scan.run_id, {identifier: identifier},
-                                     offset=client_offset, source=source).get(identifier, ())
         rows = db.execute(
             "SELECT sf.asset_id,sf.advisory_id,sf.applicability,sac.client AS client "
             f"FROM {source.table} sf LEFT JOIN scan_asset_clients sac "
@@ -1052,6 +1235,12 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
             "WHERE sf.run_id=? AND sf.identifier=? ORDER BY sf.asset_id LIMIT ?",
             (*source.parameters, scan.run_id, identifier, max(1, min(int(limit), 100))),
         ).fetchall()
+        if unverified_owners(db, scan.run_id, (identifier,), source):
+            if filter_status is not None:
+                filter_status["ownership_unknown"] = True
+            return scan, attempt, (), tuple(dict(row, client=None) for row in rows), ()
+        impacts = _affected_from_run(db, scan.run_id, {identifier: identifier},
+                                     offset=client_offset, source=source).get(identifier, ())
         # Select the clients here. The list above can end before their first asset.
         matching = db.execute(
             "SELECT sf.asset_id,sf.applicability,sac.client AS client,COUNT(*) OVER () AS total "

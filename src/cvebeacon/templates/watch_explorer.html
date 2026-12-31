@@ -42,7 +42,7 @@
 
 {% block content %}
 {{ page_header('CVE explorer', 'Search the stored security flaws. Add filters to narrow the list, then open a CVE for its full record.') }}
-{% if client_filter_warning %}{% call callout('warning', 'Results incomplete') %}{% if ownership_unknown %}Some client ownership records are missing. Run a complete scan before relying on these matches.{% else %}Some scan details could not be read. Reviews may include a disabled source. Verify the findings before acting.{% endif %}{% endcall %}{% endif %}
+{% if client_filter_warning %}{% call callout('warning', 'Results incomplete') %}{% if ownership_unknown %}Some client ownership records are missing or inconsistent. Run a complete scan before relying on these matches.{% else %}Some scan details could not be read. Reviews may include a disabled source. Verify the findings before acting.{% endif %}{% endcall %}{% endif %}
 {% if no_scan %}{% call callout('info', 'No successful inventory scan is available.') %}Run a scan to match CVEs to clients, or clear the client filters to search all stored CVEs.{% endcall %}{% endif %}
 
 {% if missing %}

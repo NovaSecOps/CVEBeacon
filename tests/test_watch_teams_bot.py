@@ -669,7 +669,7 @@ def test_shared_401_latches_scope_for_remaining_recipients(raw, tmp_path, stage)
 
 
 @pytest.mark.parametrize("initial", [False, True])
-@pytest.mark.parametrize("stage", ["teams_bot_conversation", "save_teams_bot_messages"])
+@pytest.mark.parametrize("stage", ["teams_bot_conversation", "teams_bot_saved_messages", "save_teams_bot_messages"])
 def test_presend_storage_failure_is_retryable(raw, tmp_path, monkeypatch, stage, initial):
     cfg = config(raw, tmp_path)
     store = seed(cfg, initial=initial)
@@ -678,8 +678,68 @@ def test_presend_storage_failure_is_retryable(raw, tmp_path, monkeypatch, stage,
         raise StateError("synthetic storage failure")
     monkeypatch.setattr(store, stage, fail)
     report = deliver_pending(cfg, store, mock_client(connector), clock=lambda: NOW)
-    assert report.failed and rows(store)[0][1] == "failed"
+    assert report.failed and report.channels[0].error
+    if stage == "teams_bot_saved_messages":
+        assert rows(store) == [("bot", "pending", 0, None)]
+    else:
+        assert rows(store)[0][1] == "failed"
     assert not connector.matching("/activities")
+
+
+@pytest.mark.parametrize("column", ["event_ids_json", "messages_json"])
+def test_damaged_saved_batch_does_not_interrupt_other_channels(raw, tmp_path, column):
+    cfg = config(raw, tmp_path)
+    extra = parse_channels({"later": {"type": "webhook", "url": "https://example.com/hook"}}, base=tmp_path)
+    rule = replace(cfg.watch.rules[0], channels=("bot", "later"))
+    cfg = replace(cfg, watch=replace(cfg.watch, channels=(*cfg.watch.channels, *extra), rules=(rule,)))
+    store = seed(cfg)
+    store.save_teams_bot_messages("bot", TENANT, APP, (MESSAGE,))
+    with sqlite3.connect(store.path) as db:
+        db.execute(f"UPDATE watch_teams_bot_batch SET {column}='broken'")
+        if column == "messages_json":
+            db.execute("UPDATE watch_delivery SET status='sent' WHERE channel='bot'")
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        return httpx.Response(200)
+
+    report = deliver_pending(cfg, store, mock_client(respond), clock=lambda: NOW)
+    assert report.failed and report.channels[0].error and "broken" not in report.channels[0].error
+    assert report.channels[1].events == 1 and calls == ["example.com"]
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM watch_teams_bot_batch").fetchone() == (1,)
+        state = db.execute("SELECT status,attempts FROM watch_delivery WHERE channel='bot'").fetchone()
+        assert state == ("sent" if column == "messages_json" else "pending", 0)
+
+
+@pytest.mark.parametrize("initial", [False, True])
+def test_unreadable_saved_cards_preserve_every_due_retry(raw, tmp_path, monkeypatch, initial):
+    raw["grouping"] = "event"
+    cfg = config(raw, tmp_path)
+    ids = tuple(f"CVE-2026-{i:04}" for i in range(1, 12))
+    store = seed(cfg, identifiers=ids, initial=initial)
+    connector = Connector()
+
+    def snapshot():
+        with sqlite3.connect(store.path) as db:
+            return db.execute("SELECT * FROM watch_delivery ORDER BY event_id").fetchall()
+
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE watch_delivery SET status='failed',attempts=9,last_error='Connection failed',updated_at=?",
+                   ((NOW - timedelta(days=1)).isoformat(),))
+    before = snapshot()
+
+    def fail(*args, **kwargs):
+        raise StateError("synthetic storage failure")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "teams_bot_saved_messages", fail)
+        report = deliver_pending(cfg, store, mock_client(connector), clock=lambda: NOW)
+    assert report.failed and report.channels[0].error and not connector.requests
+    assert report.channels[0].given_up == 0 and snapshot() == before
+    retried = deliver_pending(cfg, store, mock_client(connector), clock=lambda: NOW, sleep=lambda _: None)
+    assert not retried.failed and retried.channels[0].events == (11 if initial else 10)
 
 
 @pytest.mark.parametrize("initial", [False, True])
@@ -706,6 +766,31 @@ def test_retry_after_wait_does_not_spend_parent_failure_budget(raw, tmp_path, in
     assert not deliver_pending(cfg, store, http, clock=lambda: NOW + timedelta(days=8)).failed
     assert len(requests) == 2 and rows(store)[0][1] == "sent"
     assert len([r for r in connector.matching("/activities") if USER in r.url.path]) == 1
+
+
+def test_initial_retry_counts_only_the_saved_parts(raw, tmp_path, monkeypatch):
+    from cvebeacon.watch import delivery
+
+    raw["recipients"] = [USER, OTHER]
+    cfg = config(raw, tmp_path)
+    store = seed(cfg, initial=True)
+    connector = Connector()
+    connector.activity_status[OTHER] = 503
+    http = mock_client(connector)
+    assert deliver_pending(cfg, store, http, clock=lambda: NOW).failed
+    original = connector.matching("/activities")[0].content
+    connector.activity_status.clear()
+
+    def changed_digest(events, **kwargs):
+        # A new scan warning could make a freshly rendered digest one part longer.
+        messages = build_messages(events, **kwargs)
+        return messages * 2 if kwargs.get("initial") else messages
+
+    monkeypatch.setattr(delivery, "build_messages", changed_digest)
+    report = deliver_pending(cfg, store, http, clock=lambda: NOW + timedelta(hours=1))
+    calls = connector.matching("/activities")
+    assert len(calls) == 3 and calls[-1].content == original
+    assert report.channels[0].events == 1 and rows(store)[0][1] == "sent"
 
 
 @pytest.mark.parametrize("change", ["ranking", "new_event"])

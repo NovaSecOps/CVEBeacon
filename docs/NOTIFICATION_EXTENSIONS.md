@@ -122,13 +122,20 @@ destination and continues with later events. In `notify run` and `notify status`
 each channel's `waiting_for_source` count shows how many of its `pending` rows
 are waiting for CVEDB. These rows do not make the channel unhealthy. After you
 enable CVEDB, the next alert runs release them in batches, even after a restart.
+Each held alert keeps its original event details. Automation refreshes the client
+list and warnings when it releases the alert. Retries reuse the prepared text.
 Version 0.3.0 can open this ledger. It counts these rows as pending with a
 future retry time and never releases them, even with CVEDB enabled.
 
 The individual alert contains the asset ID, bounded product/version labels, advisory
 ID, material event type, applicability, CVSS score and CISA/EU KEV flags.
-An affected-clients line appears when the latest successful Core scan records
-matching clients. Unknown fields remain labelled unknown. Payload metadata,
+New alerts show clients from the latest successful Core scan for enabled sources.
+If the scan may be incomplete or out of date, or ownership cannot be verified,
+the warning comes before any names. With an older Core that cannot verify
+ownership, Automation sends the alert with a warning and omits the names.
+Automation shortens the list or leaves it
+out to keep whole names and the warning together. A long event may show just
+“Verify owners” in the heading. Unknown fields remain labelled unknown. Payload metadata,
 evidence, references, reasons, source identifiers, collector paths and host
 credentials are excluded. Control
 characters in labels are flattened. Asset and component labels still describe your

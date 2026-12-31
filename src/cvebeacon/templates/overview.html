@@ -17,7 +17,40 @@
 {% endmacro %}
 {% block content %}
 {% set change_labels = {'new': 'New finding', 'changed': 'Finding changed'} %}
-{{ page_header('Home', primary_url=url_for('watch.client_progress'), primary_label='Client progress') }}
+{% call page_header('Home') %}
+<label class="home-shortcut-choice" hidden>Shortcuts
+<select id="home-shortcuts" autocomplete="off" aria-describedby="shortcut-note">
+  <option value="default">Default</option>
+  <option value="personal">Home / personal</option>
+  <option value="business">Small business</option>
+  <option value="clients">Multiple clients</option>
+</select></label>
+<span id="shortcut-note" class="visually-hidden">Applies to this browser only. All alerts and findings stay visible.</span>
+<span class="home-shortcut-links" data-shortcuts="default clients">
+  <a class="btn" href="{{ url_for('watch.client_progress') }}">Client progress</a>
+</span>
+{% if nav_can.view %}
+<span class="home-shortcut-links" data-shortcuts="{{ 'personal' if inventory_configured else 'personal business' }}" hidden>
+  {% if inventory_configured %}
+  <a class="btn" href="{{ url_for('assets') }}">View assets</a>
+  <a class="btn btn-secondary" href="{{ url_for('findings', view='coverage') }}">Check coverage</a>
+  {% else %}
+  <a class="btn" href="{{ url_for('client_inventory.index') }}">Inventory</a>
+  <a class="btn btn-secondary" href="{{ url_for('watch.events') }}">View alerts</a>
+  {% endif %}
+</span>
+{% if inventory_configured %}
+<span class="home-shortcut-links" data-shortcuts="business" hidden>
+  <a class="btn" href="{{ url_for('findings', current='yes', work='open' if accounts else none) }}">{{ 'Open findings' if accounts else 'Current findings' }}</a>
+  {% if nav_can.run %}<a class="btn btn-secondary" href="{{ url_for('reports') }}">Reports</a>
+  {% else %}<a class="btn btn-secondary" href="{{ url_for('history') }}">Finding history</a>{% endif %}
+</span>
+{% endif %}
+<span class="home-shortcut-links" data-shortcuts="clients" hidden>
+  <a class="btn btn-secondary" href="{{ url_for('watch.reported') }}">Reported to clients</a>
+</span>
+{% endif %}
+{% endcall %}
 {% set timer = setup.timer %}
 {% set attempt = data.attempt or data.latest %}
 {% set same_minute = data.successful and attempt and data.successful.run_id != attempt.run_id
@@ -44,7 +77,9 @@
 {% elif attempt.status == 'failed' %} · Scan saved. A later step failed.{% endif %}</div>
 {% endif %}
 {% if data.inventory_incomplete or data.failed or (data.latest and data.stale) %}
-<div class="home-run">{% if data.inventory_incomplete %}Inventory unavailable. An inventory source could not be read. {% for warning in data.inventory_warnings %}{{ warning }} {% endfor %}{% endif %}
+<div class="home-run">{% if data.inventory_incomplete %}
+{% if data.partial_snapshot %}Inventory incomplete.{% else %}Inventory unavailable. An inventory source could not be read.{% endif %}
+{% for warning in data.inventory_warnings %}{{ warning }} {% endfor %}{% endif %}
 {{ scan_warning(data, show_failure=false, show_stale=not clock_warning) }}{% if data.latest and home.inventory_state == 'uncertain' %}The numbers below come from the last stored result and may be incomplete.{% else %}Current coverage is not known.{% endif %}</div>
 {% endif %}
 {% endif %}

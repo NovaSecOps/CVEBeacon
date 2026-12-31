@@ -350,13 +350,13 @@ does not refresh the age of old data. No sidecar field influences applicability
 or enters vulnerability lookups. Source IDs should be administrator-chosen
 stable aliases, not credentials or sensitive hostnames.
 
-Writers fsync temporary files and replace inventory then manifest atomically.
-Two files cannot be replaced as one transaction: interruption between replacements
-produces a detectable hash mismatch. The inventory is replaced before the manifest,
-so if the manifest write fails or is interrupted the pair is left mismatched, is
-rejected by the hash check on the next read, and is recovered only by publishing
-again; it is not rolled back automatically. A failed collection leaves the previous
-snapshot unchanged and aging. Monitor exit codes as well as snapshot age.
+Writers sync temporary files and replace the manifest before the inventory.
+This keeps omissions visible even when the inventory contents stay the same.
+Each replacement is atomic. If publication stops between them, the inventory
+may be missing or its hash may disagree with the manifest. Readers reject
+either case. Publish again to recover. A collection failure before publication
+leaves the previous snapshot unchanged and aging. Monitor exit codes as well
+as snapshot age.
 Concurrent cooperating writers are excluded by an exclusive output lock. After
 a crash, confirm the writer has stopped before removing its stale `.lock` file.
 Use administrator-controlled directories; hostile shared-directory races and
@@ -388,5 +388,8 @@ Expected sources are optional but recommended to detect a forgotten input.
 snapshots, recording omissions; it never ignores corruption or conflicts. Stale
 snapshots must be explicitly omitted from the input list with their source still
 listed as expected to obtain a partial result. Consumers must opt in again to
-read partial snapshots. Core alone does not read the sidecar: automation must
-validate/merge immediately before invoking core and stop on failure.
+read partial snapshots in Extensions. Keep the JSON inventory and its v1
+manifest together. Core checks that they match during a scan or a fresh
+report. When the manifest declares omissions, Core records the scan with
+warnings and withholds fresh reports. Use Extensions to enforce source
+freshness and required inputs before invoking Core.

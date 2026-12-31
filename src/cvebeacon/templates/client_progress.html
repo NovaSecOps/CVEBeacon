@@ -105,7 +105,7 @@ Dismissed findings are included.</p>
 {% endif %}
 {% if report and report.clients %}{{ link_button('Print this client' if report.single else 'Printable view · all clients', url_for(endpoint, print='yes', client=client or none, **selection)) }}{% endif %}
 {% endcall %}
-{% if month_error or (report is not none and (month or report.latest)) %}
+{% if month_error or (report is not none and (month or report.latest or report.ownership_unknown)) %}
 <details class="disclosure"{% if month_error or not report or report.no_pair or not report.clients %} open{% endif %}>
 <summary>Change comparison dates or report month</summary>
 {% if not month_error %}
@@ -143,7 +143,21 @@ Dismissed findings are included.</p>
 {% if report and (report.failed or report.running) %}
 {% call callout('warning') %}The latest attempt {{ 'has no recorded completion' if report.running else 'failed' }}. Current coverage is unknown. Only successful scans are shown.{% endcall %}
 {% endif %}
-{% if report is none %}
+{% if report and report.ownership_unknown %}
+{% call callout('warning', 'Comparison unavailable') %}The selected scans could not verify client ownership. Check the assignments before sharing reports or choose another period.{% endcall %}
+{% if report.verified %}
+<section class="card">
+  <h2>Available client reports</h2>
+  <p>These clients have verified assignments for this period.</p>
+  <ul class="break">
+  {% for name in report.verified %}<li><a href="{{ url_for(endpoint, client=name, **selection) }}">{{ name }}</a></li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if not printable and not client and (page > 1 or report.more) %}
+{{ pagination(page, url_for(endpoint, page=page-1, **selection) if page > 1 else none, url_for(endpoint, page=page+1, **selection) if report.more else none, 'clients') }}
+{% endif %}
+{% elif report is none %}
 {% if not month_error %}
 {% call callout('warning', 'Scan history unavailable') %}The stored scans could not be read. Ask an administrator to check the scan database.{% endcall %}
 {% endif %}
@@ -173,7 +187,7 @@ Dismissed findings are included.</p>
 <p class="muted">Showing {{ report.priorities|length }} of {{ report.priority_total }} clients with known exploitation, new advisories or rising counts.</p>
 <ol>
 {% for item in report.priorities %}
-<li><a href="{{ url_for(endpoint, client=item.name, **selection) }}">{{ item.name }}</a>
+<li><a href="{{ url_for(endpoint, client=item.name, **selection) }}">{{ item.name }}</a>{{ inventory_status(item) }}
 <p>{{ item.reasons|join(' · ') }}</p>
 {% if item.notes %}<p class="muted">{{ item.notes|join(' ') }}</p>{% endif %}
 </li>

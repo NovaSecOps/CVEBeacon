@@ -45,7 +45,7 @@ you save the inventory.
 
 The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
-snapshot file. Its detail reads “An inventory is set up.” The check does not
+snapshot file. Its detail reads “Inventory file found.” The check does not
 read the inventory. If a snapshot folder cannot be listed, Home shows Unknown;
 individual snapshots that fail validation are skipped and make the scan incomplete.
 Check scan status at the top of Home. A client is optional. A no-client-only inventory can complete
@@ -91,6 +91,21 @@ to the job log. An accepted message still needs to be checked at its
 destination.
 
 ## Home
+
+Use **Shortcuts** beside the Home heading to choose what you do most often.
+
+- **Home / personal** links to assets and gaps in scan coverage.
+- **Small business** links to current findings and reports. Viewers without
+  report access get finding history. With accounts, the findings link opens
+  outstanding work.
+- **Multiple clients** links to client progress and previous reports to clients.
+
+Without an inventory, the first two choices link to Inventory and Alerts.
+The choice changes only these links. All warnings, totals and access rules
+stay the same. The browser remembers the choice for this site across logins.
+Select **Default** to clear it and restore the Client progress shortcut.
+With browser storage blocked the choice lasts for the page visit. Without
+JavaScript the default shortcut remains available.
 
 **Needs attention** shows up to three open findings for the current inventory.
 Affected findings come first, followed by possible matches that need review.
@@ -1423,6 +1438,11 @@ successful scan for the month and warns if the latest attempt failed or is still
 Finished months exclude later scans and warnings about the latest attempt.
 Monthly reports omit today's inventory labels and links to current Findings.
 
+If saved records disagree about client ownership, **Clients** hides the
+affected totals. The comparison for all clients and the monthly ZIP stop
+until the assignments can be verified. You can still open a client whose
+records agree and download that client's workbook.
+
 For a finished month, choose **Excel** beside a client in the table
 or **Download Excel** on the client's page. This
 uses the same `view` permission, counts and limits as **Print this client**.
@@ -2431,9 +2451,18 @@ Missing evidence cannot rule out exploitation.
 Expand **Plain text for a ticket** to copy the client selection, last
 successful scan time in UTC and matching assets, followed by evidence and
 public links. The text lists up to 20 affected or needs-review matches and
-counts any others. An empty list cannot rule out exposure.
+counts any others. Review the client names and exact asset IDs before
+sharing. **Assets in this ticket** shows the saved software, version or
+commit and system ID when available. These details stay outside the ticket
+text. An empty list cannot rule out exposure.
 Client filters limit this list. Other clients may also be affected.
-Check the names before sharing the text. The rest of the CVE page covers all clients.
+If client records are missing or disagree with the saved assets or findings
+for this CVE, the ticket withholds inventory details and statement generation
+stops.
+Filtered results warn when ownership is uncertain. Open Findings for all
+clients in the last successful scan to review **Ownership unknown** separately
+from **No client**. Check the inventory and complete a new scan before sharing.
+The rest of the CVE page covers all clients.
 Verify current owners and installed versions before reporting, even if
 the scan is recent. Inventory changes since the scan can affect who needs
 to hear from you. Ticket text and statements identify client names as

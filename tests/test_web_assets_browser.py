@@ -128,6 +128,60 @@ def finish_script(body):
             + body + "\n})();\n")
 
 
+@pytest.mark.parametrize("storage", ["available", "blocked"])
+def test_home_shortcuts_change_only_the_links(tmp_path, setup, storage):
+    _, store, client = setup
+    store.record_scan([scan_result()])
+    harness = finish_script("""
+      var key = "cvebeacon-home-shortcuts";
+      var blocked = BLOCKED;
+      if (blocked) {
+        Object.defineProperty(window, "localStorage", {get: function () { throw Error(); }});
+      } else {
+        localStorage.setItem(key, "business");
+      }
+      document.addEventListener("DOMContentLoaded", function () {
+        var menu = document.getElementById("home-shortcuts");
+        function links(value) {
+          if (value) {
+            menu.value = value;
+            menu.dispatchEvent(new Event("change"));
+          }
+          return Array.from(document.querySelectorAll("[data-shortcuts] a"))
+            .filter(function (a) { return a.offsetWidth; }).map(function (a) { return a.textContent; });
+        }
+        menu.focus();
+        var result = {visible: !!menu.offsetWidth, initial: links(), personal: links("personal"),
+                      business: links("business"), clients: links("clients")};
+        result.focused = document.activeElement === menu;
+        if (!blocked) result.saved = localStorage.getItem(key);
+        result.reset = links("default");
+        if (!blocked) {
+          result.cleared = localStorage.getItem(key) === null;
+          localStorage.setItem(key, "invalid");
+          window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}));
+          result.invalid = links();
+        }
+        result.finding = document.querySelector(".attention-item").innerText;
+        finish(result);
+      });
+    """.replace("BLOCKED", json.dumps(storage == "blocked")))
+    url = render_page(tmp_path, client, {}, harness, path="/")
+    result = report(dump_dom(url, width=540, height=800))
+    assert result["visible"] and result["focused"]
+    assert result["personal"] == ["View assets", "Check coverage"]
+    assert result["business"] == ["Current findings", "Reports"]
+    assert result["clients"] == ["Client progress", "Reported to clients"]
+    assert result["reset"] == ["Client progress"]
+    assert "CVE-2026-1234" in result["finding"]
+    if storage == "available":
+        assert result["initial"] == result["business"]
+        assert result["saved"] == "clients" and result["cleared"]
+        assert result["invalid"] == result["reset"]
+    else:
+        assert result["initial"] == result["reset"]
+
+
 BULK_HARNESS = finish_script("""
   function state() {
     var form = document.querySelector('form[data-bulk-form]');
@@ -396,6 +450,53 @@ def frame_report(tmp_path, url, script, width=390):
     measurements = report(dump_dom(wrapper.as_uri(), width=1400, height=1800))
     assert measurements["width"] == width
     return measurements
+
+
+def test_home_without_scripts_keeps_default_action_and_attention_list(tmp_path, setup):
+    _, store, client = setup
+    store.record_scan([scan_result()])
+    path, url = render_page(tmp_path, client, {}, "", path="/", return_path=True)
+    policy = """<meta http-equiv="Content-Security-Policy" content="script-src 'none'">"""
+    path.write_text(path.read_text(encoding="utf-8").replace("<head>", "<head>" + policy, 1),
+                    encoding="utf-8", newline="\n")
+    result = frame_report(tmp_path, url, """
+        finish({width, menu: !!doc.getElementById('home-shortcuts').offsetWidth,
+                links: Array.from(doc.querySelectorAll('[data-shortcuts] a'))
+                  .filter(a => a.offsetWidth).map(a => a.textContent),
+                attention: doc.querySelector('.attention-item').innerText,
+                page: doc.documentElement.scrollWidth});
+    """, width=320)
+    assert not result["menu"] and result["links"] == ["Client progress"]
+    assert "CVE-2026-1234" in result["attention"]
+    assert result["page"] == result["width"]
+
+
+def test_cve_ticket_and_selected_client_fit_phone(tmp_path):
+    from test_dashboard_alert_triage import CVE, scan
+    from test_dashboard_watch import login, seeded
+
+    config, _, _, app, client = seeded(tmp_path)
+    try:
+        login(client, "ops")
+        asset = Asset("unit-" + "x" * 100, "Acme", "Mail" + "W" * 96, "1",
+                      client="North" + "C" * 60, system_id="system-" + "S" * 100)
+        scan(config, asset)
+        url = render_page(tmp_path, client, {"client": asset.client}, "", path=f"/watch/cve/{CVE}")
+        result = frame_report(tmp_path, url, """
+            const ticket = doc.querySelector('#evidence details');
+            ticket.open = true;
+            const text = ticket.querySelector('pre');
+            const review = ticket.querySelector('ul');
+            finish({width, page: doc.documentElement.scrollWidth,
+                    fits: text.scrollWidth <= text.clientWidth && review.scrollWidth <= review.clientWidth,
+                    text: text.innerText, review: review.innerText});
+        """, width=320)
+        assert result["page"] == result["width"] and result["fits"]
+        assert asset.client in result["text"] and asset.asset_id in result["text"]
+        for name in (asset.product, asset.system_id):
+            assert name in result["review"] and name not in result["text"]
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
 
 
 def test_long_site_filter_fits_phone(tmp_path, web):

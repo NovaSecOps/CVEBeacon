@@ -60,7 +60,7 @@
 {% endif %}
 
 {% if scan %}
-<p class="muted">Latest successful inventory scan completed {{ stamp(scan.completed_at) }}. {{ total }} client{{ '' if total == 1 else 's' }}.</p>
+<p class="muted">Latest successful inventory scan completed {{ stamp(scan.completed_at) }}.{% if not scan_status.ownership_unknown %} {{ total }} client{{ '' if total == 1 else 's' }}.{% endif %}</p>
 {% if clients %}
 {% call card('At last successful scan', 'Each advisory counts once per client. If any asset is affected, other assets can still need review. Counts include dismissed findings.') %}
 <a class="client-expand" href="{{ url_for('watch.clients', page=page, expand=none if expanded else 'yes') }}">{{ 'Collapse all findings' if expanded else 'Show all findings' }}</a>
@@ -98,7 +98,7 @@
 {% endcall %}
 {% elif total and not scan_status.incomplete %}
 {{ empty_state('No clients on this page', 'Go to the previous page to see more clients.') }}
-{% elif not total %}
+{% elif not total and not scan_status.incomplete %}
 {{ empty_state('No clients in the latest successful scan', scanned_text, add_url, add_label) }}
 {% endif %}
 {% if has_previous or has_next %}

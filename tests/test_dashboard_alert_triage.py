@@ -71,6 +71,289 @@ def test_linked_delivery_is_not_a_newer_scan(scanned, finished, monkeypatch):
         assert "Check who is affected before reporting" not in page.text
 
 
+@pytest.mark.parametrize("damage", ["key", "label", "owner", "asset_id", "detail_owner", "detail_id"])
+def test_conflicting_ownership_stays_out_of_tickets_and_statements(tmp_path, damage):
+    from cvebeacon.clients import affected_clients_and_unassigned
+
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    asset = Asset("private-id", "Acme", "SouthMail", "1", client="South", system_id="private-system")
+    scan(config, asset)
+    with StateStore(config.database_path).transaction() as db:
+        if damage == "detail_owner":
+            db.execute("UPDATE scan_finding_details SET payload_json=json_set(payload_json,'$.asset.client','North')")
+        elif damage == "detail_id":
+            db.execute("UPDATE scan_finding_details SET payload_json=json_set(payload_json,'$.asset.asset_id','another')")
+        elif damage == "asset_id":
+            db.execute("UPDATE scan_assets SET payload_json=json_set(payload_json,'$.asset.asset_id','another')")
+        else:
+            name = "South" if damage == "key" else "North"
+            key = "south" if damage == "label" else "north"
+            db.execute("UPDATE scan_asset_clients SET client=?,client_key=? WHERE asset_id='private-id'", (name, key))
+    path = f"/watch/cve/{CVE}"
+    choice = "South" if damage in {"label", "asset_id", "detail_owner", "detail_id"} else "North"
+    page = browser.get(path, query_string={"client": choice})
+    ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    assert not any(value in ticket for value in ("private-id", "private-system", "SouthMail"))
+    assert "Client ownership could not be verified" in ticket and "No matching assets" not in ticket
+    assert "Assets in this ticket" not in page.text
+    assert "could not verify client ownership" in plain(block(browser, path, "next"))
+    status = {}
+    assert affected_clients_and_unassigned(config.database_path, (CVE,), filter_status=status) == ({}, {})
+    assert status["incomplete"]
+    path += "/statement"
+    response = browser.post(path, data={"csrf": csrf(browser, path), "template": "builtin"})
+    assert response.status_code == 409 and "Content-Disposition" not in response.headers
+
+
+@pytest.mark.parametrize("damage", ["key", "missing"])
+def test_all_client_review_retains_disputed_details_without_using_index(scanned, damage):
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"))
+    with StateStore(config.database_path).transaction() as db:
+        if damage == "key":
+            db.execute("UPDATE scan_asset_clients SET client_key='south' WHERE asset_id='a'")
+        else:
+            db.execute("DELETE FROM scan_asset_clients WHERE asset_id='a'")
+    for suffix in ("", f"&exact_cve={CVE}"):
+        review = browser.get("/findings?successful=yes" + suffix)
+        assert review.status_code == 200 and "MailPrivate" in review.text
+        assert "Ownership unknown" in review.text and "Totals are incomplete" in review.text
+        for scope in ("scan_client=North", "scan_client=South", "successful=unassigned"):
+            page = browser.get("/findings?" + scope + suffix)
+            assert page.status_code == 200 and "MailPrivate" not in page.text
+
+
+def test_whitespace_index_cannot_make_a_named_asset_unassigned(scanned):
+    from cvebeacon.clients import explorer_cve_filter, unassigned_cve_filter
+
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"))
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client_key=' ' WHERE asset_id='a'")
+    status = {}
+    assert explorer_cve_filter(config.database_path, unassigned=True, filter_status=status) == ((), False)
+    assert status["ownership_unknown"] and unassigned_cve_filter(config.database_path) == ((), False)
+    page = browser.get("/watch/cves?unassigned=yes")
+    assert "Results incomplete" in page.text and f'/watch/cve/{CVE}' not in page.text
+
+
+def test_mixed_results_share_one_ownership_warning_for_the_ticket_and_statement(tmp_path):
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    store = StateStore(config.database_path)
+    mail = Asset("a", "Acme", "Mail", "1", client="North")
+    docs = Asset("b", "Acme", "Docs", "2", client="West")
+    store.record_scan([
+        QueryResult(mail, (Finding(mail, Vulnerability(CVE), Applicability.AFFECTED, "high", "test"),), ()),
+        QueryResult(docs, (Finding(docs, Vulnerability(CVE), Applicability.NOT_AFFECTED, "high", "test"),), ()),
+    ])
+    with store.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='South',client_key='south' WHERE asset_id='b'")
+    path = f"/watch/cve/{CVE}"
+    for selection in ("", "?client=North"):
+        page = browser.get(path + selection)
+        assert page.status_code == 200 and "No client matched" not in page.text
+        assert "No matching assets" not in page.text and "Client ownership could not be verified" in page.text
+        assert "could not verify client ownership" in plain(block(browser, path + selection, "next"))
+        assert "Generate statement" not in page.text
+    statement = path + "/statement"
+    response = browser.post(statement, data={"csrf": csrf(browser, statement), "template": "builtin"})
+    assert response.status_code == 409 and "Content-Disposition" not in response.headers
+
+
+def test_filtered_alert_keeps_a_verified_client_outside_another_dispute(scanned):
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"),
+         Asset("b", "Acme", "DocsVerified", "2", client="West"))
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='South',client_key='south' WHERE asset_id='a'")
+    west = plain(context(browser, client="West"))
+    assert "DocsVerified" in west and "MailPrivate" not in west
+    assert "could not verify client ownership" not in west
+    assert "could not verify client ownership" in plain(context(browser))
+
+
+def test_negative_finding_does_not_show_a_disputed_owner(scanned):
+    from cvebeacon.clients import cve_scan
+
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "Mail", "1", client="North"), status=Applicability.NOT_AFFECTED)
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='South',client_key='south' WHERE asset_id='a'")
+    status = {}
+    _, _, clients, findings, ticket = cve_scan(config.database_path, CVE, filter_status=status)
+    assert status.get("ownership_unknown") and not clients and not ticket
+    assert findings[0]["applicability"] == "not_affected" and findings[0]["client"] is None
+    table = plain(block(browser, f"/watch/cve/{CVE}", "findings"))
+    assert "Ownership unknown" in table and "South" not in table
+
+
+def test_all_client_review_never_attributes_a_finding_to_another_asset(scanned):
+    config, _, browser = scanned
+    scan(config, Asset("indexed-id", "Acme", "Mail", "1", client="North"))
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_finding_details SET payload_json=json_set(payload_json, "
+                   "'$.asset.asset_id','other-id','$.asset.product','OtherSoftware',"
+                   "'$.asset.system_id','other-host')")
+    steps = block(browser, f"/watch/cve/{CVE}", "next")
+    link = unescape(re.search(r'href="(/findings[^"]+)">Review findings for all clients', steps)[1])
+    review = browser.get(link)
+    assert review.status_code == 200 and "Ownership unknown" in review.text
+    assert "ID · indexed-id" in plain(review.text) and "Saved asset IDs disagree" in review.text
+    assert not any(word in review.text for word in ("other-id", "OtherSoftware", "other-host"))
+    assert "ID · indexed-id" in plain(browser.get(link + "&exact_asset=indexed-id").text)
+    assert "ID · indexed-id" not in plain(browser.get(link + "&exact_asset=other-id").text)
+
+
+def test_disputed_cve_links_to_the_same_all_client_review(scanned):
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"))
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client_key='south' WHERE asset_id='a'")
+    steps = block(browser, f"/watch/cve/{CVE}?client=North", "next")
+    link = unescape(re.search(r'href="(/findings[^"]+)">Review findings for all clients', steps)[1])
+    assert "scan_run=" in link and f"exact_cve={CVE}" in link and "successful=yes" in link
+    clients = block(browser, f"/watch/cve/{CVE}?client=North", "clients")
+    assert f'href="{link}">View stored findings for all clients' in unescape(clients)
+    review = browser.get(link)
+    assert "scan_client=" not in link and review.status_code == 200 and "Ownership unknown" in review.text
+    scan(config, Asset("b", "Other", "Replacement", "1"))
+    assert browser.get(link).status_code == 410
+
+
+def test_disputed_alert_client_is_distinct_from_an_invalid_selection(scanned):
+    config, _, browser = scanned
+    scan(config, Asset("a", "Acme", "MailPrivate", "1", client="North"))
+    with StateStore(config.database_path).transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client_key='south' WHERE asset_id='a'")
+    for client in ("North", "South"):
+        page = browser.get("/watch/events", query_string={"client": client})
+        assert page.status_code == 200 and "Results incomplete" in page.text
+        assert "client ownership" in page.text and "MailPrivate" not in page.text
+    assert browser.get("/watch/events?client=Unrelated").status_code == 400
+
+
+def test_hidden_disputed_detail_does_not_mark_visible_findings_incomplete(scanned):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config, _, browser = scanned
+    asset = Asset("a", "Acme", "HiddenMail", "1", client="North")
+    item = Finding(asset, Vulnerability(CVE), Applicability.NEEDS_REVIEW, "limited", CVEDB_ONLY_REASON)
+    store = StateStore(config.database_path)
+    store.record_scan([QueryResult(asset, (item,), ())])
+    with store.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client_key='south' WHERE asset_id='a'")
+    review = browser.get("/findings?successful=yes")
+    assert review.status_code == 200 and "HiddenMail" not in review.text
+    assert "Totals are incomplete" not in review.text and "Could not check all findings" not in review.text
+
+
+def test_detail_conflict_uses_visible_mixed_case_advisory_for_all_filters(scanned):
+    from cvebeacon.clients import affected_clients_and_unassigned, client_cve_filter
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config, _, _ = scanned
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    item = Finding(asset, Vulnerability(CVE, advisory_id="Pkg-Mixed"), Applicability.NEEDS_REVIEW, "limited", CVEDB_ONLY_REASON)
+    store = StateStore(config.database_path)
+    store.record_scan([QueryResult(asset, (item,), ())])
+    with store.transaction() as db:
+        db.execute("UPDATE scan_finding_details SET advisory_id='Pkg-Mixed', "
+                   "payload_json=json_set(payload_json,'$.asset.client','South') WHERE asset_id='a'")
+        db.execute("UPDATE scan_findings SET advisory_id='PKG-MIXED' WHERE asset_id='a'")
+    for visible in (False, True):
+        status = {}
+        assert affected_clients_and_unassigned(config.database_path, (CVE,), include_cvedb_only=visible,
+                                               filter_status=status) == ({}, {})
+        assert bool(status.get("ownership_unknown")) == visible
+        for chosen in ("North", "South", "Other"):
+            for exact in (None, CVE):
+                status = {}
+                assert client_cve_filter(config.database_path, chosen, cve_id=exact, include_cvedb_only=visible,
+                                         filter_status=status) == ((), False)
+                assert bool(status.get("ownership_unknown")) == (visible and chosen != "Other")
+
+
+def test_filtered_findings_keep_one_client_spelling(scanned):
+    config, _, _ = scanned
+    scan(config, Asset("a", "Acme", "Mail", "1", client="North"),
+         Asset("b", "Acme", "Web", "1", client="north"))
+    store = StateStore(config.database_path)
+    with store.reading() as db:
+        data = store.dashboard_snapshot(db=db)
+        data["cvedb_on"] = False
+        rows = store.client_scan_findings(db, data, "North", identifier=CVE)
+    assert len(rows) == 2 and {row["display_client"] for row in rows} == {"North"}
+
+
+def test_ticket_distinguishes_named_and_unassigned_assets(scanned):
+    config, _, browser = scanned
+    scan(config, Asset("one", "Acme", "Mail", "1", client="No client"), Asset("two", "Acme", "Docs", "2"))
+    page = browser.get(f"/watch/cve/{CVE}")
+    assert page.status_code == 200
+    ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    review = plain(page.text.split("Assets in this ticket")[1].split("</details>")[0])
+    for text in (ticket, review):
+        assert "Client “No client” · one" in text and "No client · two" in text
+    for section in ("clients", "findings"):
+        assert "Client “No client”" in plain(block(browser, f"/watch/cve/{CVE}", section))
+    groups = browser.get("/findings?successful=yes").text
+    assert "Client “No client”" in groups and ">No client</span>" in groups
+
+
+def test_ticket_names_only_selected_software_beyond_the_findings_page(tmp_path):
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    others = [Asset(f"a{i}", "Other", "OutOfScope", "9", client="South") for i in range(100)]
+    target = Asset("z-182", "Acme", "Mail & Files", "1.5", client="North", system_id="mail-central")
+    scan(config, *others, target)
+    page = browser.get(f"/watch/cve/{CVE}", query_string={"client": "North"})
+    ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    assert "North · z-182 · Affected" in ticket
+    assert not any(word in ticket for word in ("South", "OutOfScope", "Mail & Files", "mail-central"))
+    review = plain(page.text.split("Assets in this ticket")[1].split("</details>")[0])
+    assert "Acme Mail & Files 1.5 · mail-central · North · z-182" in review
+    assert "South" not in review and "OutOfScope" not in review
+
+
+def test_ticket_keeps_exact_id_when_software_is_unknown(tmp_path):
+    config, _, _, _, browser = with_scan(tmp_path)
+    login(browser, "ops")
+    scan(config, Asset("asset-7", "Acme", "Mail", "", system_id="asset-7"))
+    page = browser.get(f"/watch/cve/{CVE}")
+    ticket = plain(page.text.split("Plain text for a ticket")[1].split("</pre>")[0])
+    assert "No client · asset-7 · Affected" in ticket and "Acme Mail" not in ticket
+    review = plain(page.text.split("Assets in this ticket")[1].split("</details>")[0])
+    assert "Acme Mail (version unknown) · No client · asset-7" in review
+    assert review.count("asset-7") == 1
+
+
+@pytest.mark.parametrize("prior,damage", [("", False), ("North", False), ("North", True)])
+def test_saved_owner_agrees_across_findings_alerts_and_export(scanned, prior, damage):
+    from cvebeacon.clients import affected_clients_and_unassigned
+    config, _, browser = scanned
+    scan(config, Asset("unique-test", "Sample", "TrackedWidget", "1", client=prior))
+    if damage:
+        with StateStore(config.database_path).transaction() as db:
+            db.execute("UPDATE scan_asset_clients SET client='',client_key='' WHERE asset_id='unique-test'")
+    by_client, unassigned = affected_clients_and_unassigned(config.database_path, (CVE,))
+    snapshot = read_latest_successful_scan(config.database_path)
+    assert len(snapshot.findings) == 1
+    assert (snapshot.findings[0].client == "") == (damage or not prior)
+    assert (CVE in unassigned) == (not damage and not prior)
+    if damage:
+        assert not by_client
+    response = browser.get("/findings", query_string=dict(successful="unassigned", scan_run=snapshot.run_id))
+    assert response.status_code == 200
+    assert ("TrackedWidget" in response.text) == (not damage and not prior)
+    if damage:
+        assert "Scanned for North" not in response.text and "Could not check all findings" in response.text
+        review = browser.get("/findings", query_string=dict(successful="yes", scan_run=snapshot.run_id))
+        assert "TrackedWidget" in review.text and "Saved client details disagree" in review.text
+        assert "Ownership unknown" in review.text and "Totals are incomplete" in review.text
+
+
 def test_alert_names_software_clients_reason_and_next_step(scanned):
     _, _, client = scanned
     markup = context(client)
@@ -227,6 +510,62 @@ def test_alert_lookup_uses_the_advisory_index_and_preserves_package_aliases(tmp_
     assert not result[CVE]["needs_review"] and not result[CVE]["clients"]
     assert all(result[key]["needs_review"] == 1 for key in sample)
     assert len(work) < 1000
+
+
+@pytest.mark.parametrize("state", ["affected", "needs_review"])
+def test_explicit_impact_batch_normalizes_only_requested_asset_aliases_once(state):
+    from cvebeacon.clients import affected_clients_and_unassigned
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    try:
+        StateStore._initialize(db)
+        db.execute("INSERT INTO runs VALUES ('r','2026-01-01','2026-01-01','completed',2,2000,0)")
+        db.execute("INSERT INTO scan_asset_clients VALUES('r','a','North','north')")
+        db.execute("""INSERT INTO scan_assets VALUES('r','a',
+                   json_object('asset',json_object('asset_id','a','client','North')))""")
+        names = [f"CVE-2026-{i:05}" for i in range(2000)]
+        db.executemany("INSERT INTO scan_findings VALUES ('r','a',?,?,?)",
+                       ((name, f"PACKAGE-{i}", state) for i, name in enumerate(names)))
+        db.executemany("""INSERT INTO scan_finding_details VALUES ('r','a',?,'','',
+                       json_object('reason',?,'asset',json_object('asset_id','a','client',?)))""",
+                       ((f"Package-{i}", CVEDB_ONLY_REASON if i == 1500 else "Check version",
+                         "South" if i == 1501 else "North") for i in range(2000)))
+        db.executemany("INSERT INTO scan_finding_details VALUES ('r','unrelated',?,'','','{}')",
+                       ((str(i),) for i in range(20000)))
+        work, status = [], {}
+        db.set_progress_handler(lambda: work.append(1) or len(work) > 1000, 1000)
+        impacts, blank = affected_clients_and_unassigned(db, names[1000:], include_cvedb_only=False,
+                                                         filter_status=status)
+        assert not blank and not status.get("unreadable") and status["ownership_unknown"]
+        assert names[1501] not in impacts and (names[1500] in impacts) == (state == "affected")
+        assert len(impacts) == (999 if state == "affected" else 998)
+        assert len(work) < 1000
+    finally:
+        db.close()
+
+
+def test_bulk_owner_check_matches_mixed_case_advisories_once():
+    from cvebeacon.clients import filter_ownership
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    db = sqlite3.connect(":memory:")
+    try:
+        StateStore._initialize(db)
+        db.execute("INSERT INTO scan_asset_clients VALUES('r','a','North','north')")
+        db.execute("""INSERT INTO scan_assets VALUES('r','a',
+                   json_object('asset',json_object('asset_id','a','client','South')))""")
+        db.executemany("INSERT INTO scan_findings VALUES ('r','a',?,?,'needs_review')",
+                       ((f"CVE-2026-{i:05}", f"PACKAGE-{i}") for i in range(2000)))
+        db.executemany("""INSERT INTO scan_finding_details VALUES ('r','a',?,'','',json_object('reason',?))""",
+                       ((f"Package-{i}", CVEDB_ONLY_REASON if i else "Check version") for i in range(2000)))
+        work = []
+        db.set_progress_handler(lambda: work.append(1) or len(work) > 1000, 1000)
+        assert filter_ownership(db, "r", ("south",), False) == {"CVE-2026-00000"}
+        assert len(work) < 1000
+    finally:
+        db.close()
 
 
 def test_cve_guidance_uses_the_same_scan_as_findings(scanned, monkeypatch):
@@ -544,6 +883,63 @@ def test_findings_name_the_source_of_known_exploitation(tmp_path, enabled):
     assert ("Shodan CVEDB: Yes" in cell) is enabled
     detail = browser.get("/findings").text.split('class="row-details"')[1].split("</details>")[0]
     assert ("Shodan CVEDB: Yes" in detail) is enabled
+
+
+@pytest.mark.parametrize("index", ["South", ""])
+def test_conflicting_index_cannot_assign_or_hide_an_alert(scanned, index):
+    from cvebeacon.stix import select_findings
+
+    config, _, browser = scanned
+    asset = Asset("a", "Acme", "MailPrivate", "1", client="North")
+    other = replace(asset, asset_id="b", product="Other")
+    item = Finding(asset, Vulnerability(CVE), Applicability.AFFECTED, "high", "Saved")
+    store = StateStore(config.database_path)
+    run, _ = store.record_scan([QueryResult(asset, (item,), ()), QueryResult(other, (), ())])
+    with store.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client=?,client_key=? WHERE run_id=? AND asset_id='a'",
+                   (index, index.casefold(), run))
+    for selection in ("client=North", "client=South" if index else "unassigned=yes"):
+        routes = ["/watch/cves?" + selection]
+        if index or selection == "client=North":
+            routes.extend(["/watch/events?" + selection, f"/watch/events?cve={CVE}&" + selection])
+        for route in routes:
+            page = browser.get(route)
+            assert page.status_code == 200 and "Results incomplete" in page.text, route
+            assert "client ownership" in page.text and "MailPrivate" not in page.text
+            assert 'class="alert-context"' not in page.text and f'/watch/cve/{CVE}' not in page.text
+    for selection in ("scan_client=North", "scan_client=South" if index else "successful=unassigned"):
+        for suffix in ("", f"&exact_cve={CVE}"):
+            page = browser.get("/findings?" + selection + suffix)
+            assert page.status_code == 200 and "Could not check all findings" in page.text
+            assert "MailPrivate" not in page.text and "No findings match these filters" not in page.text
+    review = browser.get("/findings?successful=yes").text
+    assert "Ownership unknown" in review and "Saved client details disagree" in review and "MailPrivate" in review
+    snapshot = read_latest_successful_scan(config.database_path)
+    for name in ("North", "South"):
+        assert not select_findings(snapshot.findings, client=name)
+        assert not select_findings(snapshot.run_history, client=name)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_filtered_ownership_check_uses_only_visible_review_sources(tmp_path, enabled):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config, _, _, _, _ = seeded(tmp_path)
+    config = replace(config, sources=replace(config.sources, shodan_cvedb_enabled=enabled))
+    browser = dashboard.create_app(config).test_client()
+    login(browser, "reader")
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    item = Finding(asset, Vulnerability(CVE), Applicability.NEEDS_REVIEW, "limited", CVEDB_ONLY_REASON)
+    store = StateStore(config.database_path)
+    store.record_scan([QueryResult(asset, (item,), ()), QueryResult(replace(asset, asset_id="b"), (), ())])
+    with store.transaction() as db:
+        db.execute("UPDATE scan_asset_clients SET client='South',client_key='south' WHERE asset_id='a'")
+    for route in ("/watch/cves?client=North", "/watch/events?client=North",
+                  f"/watch/events?client=North&cve={CVE}"):
+        page = browser.get(route)
+        assert ("Results incomplete" in page.text) is enabled, route
+    page = browser.get("/findings?scan_client=North")
+    assert ("Could not check all findings" in page.text) is enabled
 
 
 def test_missing_owner_warns_in_client_filters_without_assigning_an_asset(scanned):

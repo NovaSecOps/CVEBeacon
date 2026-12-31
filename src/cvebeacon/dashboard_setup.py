@@ -40,7 +40,7 @@ SCHEDULE_TITLE = "Run CVEBeacon automatically"
 BACKUP_TITLE = "Make a backup"
 WATCH_UNREADABLE = "The watch data could not be read. Open the Watch overview for details."
 INVENTORY_UNREADABLE = "Inventory information could not be read. Open Inventory for details."
-INVENTORY_PRESENT = "An inventory is set up."
+INVENTORY_PRESENT = "Inventory file found."
 
 
 @dataclass(frozen=True, slots=True)

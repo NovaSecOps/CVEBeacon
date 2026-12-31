@@ -1804,6 +1804,31 @@ def test_statement_includes_supplemental_provider_scores():
     assert fields["cvss_all"] == "9.6 v4.0 (CISA-ADP)\n7 v3.1 (NVD)"
 
 
+@pytest.mark.parametrize("damage", ["owner", "unreadable"])
+def test_cli_statement_refuses_unverified_ownership_even_without_client_fields(tmp_path, capsys, damage):
+    from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
+    from cvebeacon.state import StateStore
+
+    config = write_config(tmp_path, sources=("nvd",))
+    populate(WatchStore(config.watch.database, clock=lambda: NOW))
+    state = StateStore(config.database_path)
+    asset = Asset("a", "Acme", "Widget", "1", client="North")
+    item = Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "Saved")
+    state.record_scan([QueryResult(asset, (item,), ())])
+    with state.transaction() as db:
+        if damage == "unreadable":
+            db.execute("ALTER TABLE scan_asset_clients RENAME TO unavailable_index")
+        else:
+            db.execute("UPDATE scan_asset_clients SET client='South',client_key='south'")
+    out = tmp_path / "report.md"
+    out.write_bytes(b"previous")
+    template = tmp_path / "fields.md"
+    template.write_text("Advisory", encoding="utf-8")
+    assert cli.main(["--config", str(config.config_path), "watch", "statement", "CVE-2026-0001",
+                     "--template", str(template), "--out", str(out), "--force"]) == 2
+    assert "client ownership" in capsys.readouterr().err and out.read_bytes() == b"previous"
+
+
 @pytest.mark.parametrize("previous", [False, True])
 def test_cli_statement_warns_after_incomplete_scan(tmp_path, previous):
     from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability

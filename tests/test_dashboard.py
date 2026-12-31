@@ -718,6 +718,48 @@ def test_pending_inventory_without_accounts_renders_home_or_error(setup, path, s
     assert marker.exists()
 
 
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("suffix", ["json", "yaml"])
+def test_report_availability_tracks_manifest_only_changes(tmp_path, monkeypatch, managed, suffix):
+    import hashlib
+
+    path = tmp_path / f"inventory.{suffix}"
+    sidecar = tmp_path / f"{path.name}.manifest.json"
+    data = b'[{"asset_id":"a","purl":"pkg:pypi/example@1"}]'
+    path.write_bytes(data)
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(f"[inventory]\npath='{path.name}'\nmanaged={str(managed).lower()}\n"
+                           "[state]\ndatabase='state.db'\n", encoding="utf-8")
+    config = load_config(config_path)
+    app = dashboard.create_app(config)
+    client = app.test_client()
+    monkeypatch.setattr(cli, "_run_query", lambda *args: pytest.fail("unexpected report query"))
+    manifest = dict(contract="cvebeacon.inventory.v1", collector="merge", source_id="automation-merged",
+                    collector_version="0.7.0", generated_at="2025-01-02T00:00:00+00:00",
+                    observed_at="2025-01-01T00:00:00+00:00", record_count=1,
+                    status="success", omissions=[], sha256=hashlib.sha256(data).hexdigest())
+    sidecar.write_text(json.dumps(manifest), encoding="utf-8")
+    ready = client.get("/reports").text
+    assert "Some sources or records were skipped" not in client.get("/").text
+    assert "Generate and download" in ready
+    token = re.search(r'name="csrf" value="([^"]+)"', ready)[1]
+    sidecar.write_text(json.dumps(dict(manifest, status="partial", omissions=["office"])), encoding="utf-8")
+    blocked = client.get("/reports").text
+    assert "Some sources or records were skipped" in blocked and "Generate and download" not in blocked
+    home = client.get("/").text
+    assert "Some sources or records were skipped" in home and "An inventory source could not be read" not in home
+    assert "Some sources or records were skipped" in client.get("/inventory").text
+    response = client.post("/reports", data={"format": "json", "csrf": token})
+    assert response.status_code == 409 and "Content-Disposition" not in response.headers
+    sidecar.write_text(json.dumps(manifest), encoding="utf-8")
+    assert "Generate and download" in client.get("/reports").text
+    assert "Some sources or records were skipped" not in client.get("/").text
+    assert "Some sources or records were skipped" not in client.get("/inventory").text
+    path.write_bytes(data + b" ")
+    inventory = client.get("/inventory").text
+    assert "Could not read" in inventory.split("Set in the configuration file")[1].split("</tr>")[0]
+
+
 @pytest.mark.parametrize("kind", ["json", "xlsx"])
 def test_report_download_omits_disabled_source_health(setup, monkeypatch, kind):
     _, _, client = setup

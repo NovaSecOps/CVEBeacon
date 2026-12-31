@@ -26,11 +26,30 @@ process death. External systemd timers, cron, Windows Task Scheduler and
 Kubernetes CronJobs provide scheduling. No embedded scheduling daemon is used.
 
 Every source has explicit `required`, `max_age_seconds` and `allow_partial`
-policy. Required failures stop before scan and preserve the previous good
-inventory. Optional failures are recorded as degradation; surviving inputs
-produce an explicitly partial merged manifest. A prior remote source may be
+policy. Automation rechecks each source’s age before merging and again before
+publishing. A private copy that goes missing during the merge counts as a
+failed source. A failed or expired required source stops the scan and
+preserves the previous good inventory. If an optional source fails or expires,
+Automation records the failure and merges the remaining valid inputs into a
+partial inventory. With no valid inputs it stops before the scan. A prior remote source may be
 used only while its original observations remain fresh; recollection failure
 is still reported. Snapshot dates and identity semantics come from Extensions.
+
+When the merged inventory declares omissions, Automation invokes Core with
+`scan --partial-inventory`. Core records the observations it has and returns
+a coverage warning. The previous successful scan remains the baseline for
+Watch and client reports. A missing input cannot make an affected asset
+look removed. Older Core versions that lack this option reject a partial run.
+Upgrade Core alongside Automation before using partial inventories.
+
+Keep the published JSON file and its `.manifest.json` together. A scan
+started in the dashboard or directly in Core also checks the manifest,
+including for JSON read through the YAML parser. If it lists omissions, the
+scan keeps the previous baseline until a complete snapshot arrives. Core
+stops if the files disagree or change during the read. Choose a separate
+path for report and STIX exports. If you copy only the
+JSON file, Core cannot infer that the inventory was partial. Use
+`scan --partial-inventory` in that case.
 
 Exit 0 means the configured pipeline completed. Core exits 2/3/4 are preserved;
 4 means incomplete coverage. Automation failure returns 2, and a completed
@@ -38,6 +57,22 @@ scan with degraded optional operations returns 5. Operational health does not
 assert vulnerability absence. `health.json` and the independent integration
 ledgers reside under `state_dir`; Automation never stores operational state in
 Core SQLite.
+
+## Checking a scheduled run
+
+Use `status --max-age-seconds 90000` or `doctor --max-age-seconds 90000`
+for a daily job with one hour of grace. Choose a positive limit that fits
+your schedule. Both commands return 4 if the last run was not operational
+or the completion time is missing, invalid, in the future or too old.
+Without the option, only run status controls the exit code.
+
+The JSON keeps the saved `status` and `ended_at`. Check `age_seconds`
+and `freshness` for timing. A valid past completion is `unchecked` until
+you specify a limit. `partial_sources` lists inputs that reported omissions,
+and `unavailable_sources` lists missing, stale or invalid inputs.
+`needs_attention` includes those conditions even when a permitted partial
+input produced an operational run. These checks only read the saved run.
+They do not recheck individual sources or write to the health file.
 
 Integration credentials use `{env = "VARIABLE_NAME"}` or
 `{file = "/run/secrets/integration-token"}` references. POSIX secret files must
@@ -51,8 +86,9 @@ backup plan. Do not edit generation files or reset pointers to bypass replay
 protection. Retention requires an explicit administrator policy; the service
 does not automatically delete historical evidence.
 
-The merged inventory and its v1 manifest are two files. Ordinary publication
-errors restore their previous bytes. An abrupt process or power failure between
+Automation replaces the v1 manifest first, so even the first partial inventory
+carries its omissions as soon as it appears. Ordinary publication errors
+restore the previous pair. An abrupt process or power failure between
 the two replacements can leave a hash mismatch: the frozen reader refuses that
 pair, and the next successful pipeline rebuilds it from accepted source
 generations. This boundary does not provide crash-atomic two-file rollback.

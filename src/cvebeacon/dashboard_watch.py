@@ -51,7 +51,7 @@ from .clients import (
     impacts_for,
     inventory_snapshot,
     latest_successful_scan,
-    missing_owners,
+    unverified_owners,
     newer_scan_attempt,
     scan_report_warning,
     scanned_client_keys,
@@ -359,7 +359,7 @@ def _software(assets):
 def _scan_assets(path, run_id, asset_ids):
     """Read the software behind the listed findings from the same scan."""
     def read(db):
-        return {row["asset_id"]: _software([_match_asset(row["asset"], row["asset_id"])]) for row in db.execute(
+        return {row["asset_id"]: _match_asset(row["asset"], row["asset_id"]) for row in db.execute(
             "SELECT asset_id,CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.asset') END AS asset "
             "FROM scan_assets WHERE run_id=? AND asset_id IN (SELECT value FROM json_each(?))",
             (run_id, json.dumps(list(asset_ids))))}
@@ -368,7 +368,7 @@ def _scan_assets(path, run_id, asset_ids):
 
 
 def _scan_matches(path, run_id, identifiers, *, include_cvedb_only, clients=(), unassigned=False, owners=False,
-                  filter_status=None):
+                  filter_status=None, ticket=False):
     """Describe the software behind each CVE in one successful scan.
 
     Counts and software follow the selected clients. ``owners`` also lists every
@@ -380,8 +380,10 @@ def _scan_matches(path, run_id, identifiers, *, include_cvedb_only, clients=(), 
     scope = ("AND trim(sac.client_key) IN (" + ",".join("?" for _ in keys) + ") ") if keys else ""
 
     def read(db):
-        source = _scan_source(db, include_cvedb_only, filter_status, clients=keys)
-        unknown = missing_owners(db, run_id, names, source)
+        source = _scan_source(db, include_cvedb_only, filter_status, clients=keys, batch=len(names) > 1)
+        # A ticket includes the all-client table. A filtered alert names only
+        # the selected client, even if another client has the same advisory.
+        unknown = unverified_owners(db, run_id, names, source, selected=() if ticket else set(keys))
         matches = {key: {"affected": 0, "needs_review": 0, "assets": [], "ownership_unknown": key in unknown}
                    for key in names}
         for row in db.execute(
@@ -401,11 +403,15 @@ def _scan_matches(path, run_id, identifiers, *, include_cvedb_only, clients=(), 
             (*source.parameters, run_id, json.dumps(list(names)), *keys, run_id, MATCH_SAMPLE),
         ):
             match = matches[row["identifier"]]
+            if keys and match["ownership_unknown"]:
+                continue
             match.update(affected=row["affected"], needs_review=row["needs_review"],
                          owner_missing=row["owner_missing"])
-            match["assets"].append(_match_asset(row["asset"], row["asset_id"]))
-        impacts = _affected_from_run(db, run_id, names, source=source) if owners else {}
-        unowned = _unassigned_from_run(db, run_id, names, source=source) if owners else {}
+            if not match["ownership_unknown"]:
+                match["assets"].append(_match_asset(row["asset"], row["asset_id"]))
+        verified = {key: key for key in names if key not in unknown}
+        impacts = _affected_from_run(db, run_id, verified, source=source) if owners else {}
+        unowned = _unassigned_from_run(db, run_id, verified, source=source) if owners else {}
         for key, match in matches.items():
             found = impacts.get(key, ())
             assets = match.pop("assets")
@@ -554,7 +560,9 @@ def _next_steps(identifier, status, scan, match, mark, *, clients=(), unassigned
             "The last successful scan could not be read. Exposure is still possible.", findings(), findings_label)
     elif match.get("ownership_unknown"):
         add("attention", "Check the stored findings",
-            "The scan could not verify client ownership. Run a complete scan before reporting this CVE.")
+            "The scan could not verify client ownership. Run a complete scan before reporting this CVE.",
+            url_for("findings", exact_cve=identifier, successful="yes", scan_run=scan.run_id),
+            "Review findings for all clients")
     elif not match["affected"] and not match["needs_review"]:
         add("todo", "Check whether you use this software",
             "No match in the last successful scan. Exposure is still possible.",
@@ -645,8 +653,17 @@ def _cve_context(
         selected_status = {} if clients or unassigned else filter_status
         matches = _scan_matches(inventory, scan.run_id, (identifier,),
                                 include_cvedb_only=config.cvedb_active(), clients=clients,
-                                unassigned=bool(unassigned), filter_status=selected_status) if scan else None
-        software = _scan_assets(inventory, scan.run_id, {row["asset_id"] for row in findings}) if findings else {}
+                                unassigned=bool(unassigned), filter_status=selected_status, ticket=True) if scan else None
+        # A filtered ticket may list assets beyond the first page of findings.
+        asset_ids = {row["asset_id"] for row in (*findings, *ticket_assets)}
+        assets = _scan_assets(inventory, scan.run_id, asset_ids) if asset_ids else {}
+        software = {key: _software([asset]) for key, asset in assets.items()}
+        for row in ticket_assets:
+            asset = assets.get(row["asset_id"])
+            if asset and row["client"] is not None and asset["client"].casefold() == row["client"].strip().casefold():
+                row["system"] = asset["system_id"]
+                if asset["product"] or asset["commit"]:
+                    row["software"] = software[row["asset_id"]]
     match = matches[identifier] if matches else None
     report_warning = scan_report_warning(scan, attempt)
     banner_key = _text(request.args, "mark")
@@ -712,7 +729,7 @@ def _cve_context(
         banner=banner,
         error=error,
         can_report=_can_report(),
-        can_statement=_can_statement(),
+        can_statement=_can_statement() and not filter_status.get("ownership_unknown"),
         nvd_url=nvd_url, cve_org_url=cve_url, euvd_url=euvd_url,
     ), status
 
@@ -866,18 +883,18 @@ def _events(config, store, inventory, filter_status):
     results_incomplete = False
     if filters["client"]:
         chosen = client_name(inventory, filters["client"], status=filter_status)
-        if chosen is None:
-            if not filter_status.get("unreadable"):
-                return invalid("Choose a client from the list.")
-            chosen = filters["client"]
-            filter_status["incomplete"] = True
-        filters["client"] = chosen
-        if chosen not in available_clients:
-            available_clients = (*available_clients, chosen)
+        selection = chosen or filters["client"]
         client_cves_filter, results_incomplete = client_cve_filter(
-            inventory, chosen, cve_id=cve, include_cvedb_only=config.cvedb_active(),
+            inventory, selection, cve_id=cve, include_cvedb_only=config.cvedb_active(),
             filter_status=filter_status,
         )
+        if chosen is None:
+            if not (filter_status.get("unreadable") or filter_status.get("ownership_unknown")):
+                return invalid("Choose a client from the list.")
+            filter_status["incomplete"] = True
+        filters["client"] = selection
+        if selection not in available_clients:
+            available_clients = (*available_clients, selection)
     pending = (
         None
         if filters["pending"] == "no"
@@ -998,6 +1015,8 @@ def client_progress():
         abort(404)
     if excel:
         from .client_reports import workbook
+        if report and report.get("ownership_unknown"):
+            abort(503, description="Check client ownership in the selected scans before exporting.")
         if not report or not report["clients"]:
             abort(503 if report is None else 404)
         name, data = workbook(report, report["clients"][0])

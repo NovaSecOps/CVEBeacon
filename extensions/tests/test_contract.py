@@ -39,6 +39,26 @@ def test_roundtrip_matches_real_core(tmp_path):
     assert observed.records[1]["version"] == "01.020"
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_partial_snapshot_publishes_omissions_before_inventory(tmp_path, monkeypatch, existing):
+    path = tmp_path / "a.json"
+    if existing:
+        snapshot(tmp_path)
+    original = contract._atomic
+    observed = []
+
+    def observe(destination, data):
+        original(destination, data)
+        if path.exists():
+            warnings = []
+            load_inventory(InventoryConfig(path), managed_warnings=warnings)
+            observed.append(bool(warnings))
+
+    monkeypatch.setattr(contract, "_atomic", observe)
+    snapshot(tmp_path, omissions=["missing"])
+    assert observed == ([True, True] if existing else [True])
+
+
 def test_inventory_v1_includes_the_optional_client_label():
     assert "client" in contract.FIELDS
     records = contract.canonical_records(
@@ -86,7 +106,10 @@ def test_stale_partial_missing_and_freshness_propagation(tmp_path):
     with pytest.raises(ExtensionError, match="missing required"):
         merge_snapshots([a], out, source_id="central", expected_sources=["b"])
     assert not out.exists()
-    merge_snapshots([a, tmp_path / "absent.json"], out, source_id="central", expected_sources=["b"], allow_partial=True)
+    missing = set()
+    merge_snapshots([a, tmp_path / "absent.json"], out, source_id="central", expected_sources=["b"],
+                    allow_partial=True, missing_inputs=missing)
+    assert missing == {tmp_path / "absent.json"}
     with pytest.raises(ExtensionError, match="partial"):
         read_snapshot(out)
     result = read_snapshot(out, allow_partial=True)
@@ -125,18 +148,23 @@ def test_duplicate_sources_input_overwrite_and_corrupt_partial(tmp_path):
         merge_snapshots([a], tmp_path / "out.json", source_id="central", allow_partial=True)
 
 
-def test_interrupted_pair_cannot_look_fresh(tmp_path, monkeypatch):
+@pytest.mark.parametrize("first", [True, False])
+def test_interrupted_pair_cannot_look_fresh(tmp_path, monkeypatch, first):
     path = snapshot(tmp_path)
+    before = read_snapshot(path)
     original = contract._atomic
     def interrupt(destination, data):
-        if destination == manifest_path(path):
+        if destination == (manifest_path(path) if first else path):
             raise OSError("synthetic interruption")
         return original(destination, data)
     monkeypatch.setattr(contract, "_atomic", interrupt)
     with pytest.raises(OSError):
         write_snapshot(path, [row(version="2")], source_id="a", collector="test")
-    with pytest.raises(ExtensionError, match="hash"):
-        read_snapshot(path)
+    if first:
+        assert read_snapshot(path) == before
+    else:
+        with pytest.raises(ExtensionError, match="hash"):
+            read_snapshot(path)
 
 
 def test_lock_and_symlink_no_overwrite(tmp_path):

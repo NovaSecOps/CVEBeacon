@@ -341,7 +341,7 @@ footer { padding: var(--space-5); text-align: center; font-size: .85rem; color: 
 }
 .page-header-text { min-width: 0; flex: 1 1 320px; }
 .page-header .eyebrow { margin: 0 0 var(--space-1); font-size: .82rem; color: var(--text-muted); }
-.page-header .lead { margin: var(--space-2) 0 0; color: var(--text-muted); max-width: 70ch; }
+.page-header .lead { margin: var(--space-2) 0 0; color: var(--text-muted); max-width: 70ch; overflow-wrap: anywhere; }
 .page-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 
 /* Buttons */
@@ -443,6 +443,11 @@ a.stat:hover { border-color: var(--accent); }
 .stat-critical { border-left: 4px solid var(--critical-text); }
 .stat-warning { border-left: 4px solid var(--warning-text); }
 .stat-success { border-left: 4px solid var(--success-text); }
+.home-shortcut-choice:not([hidden]), .home-shortcut-links:not([hidden]) {
+  display: flex; flex-flow: row wrap; gap: var(--space-2); align-items: center; min-width: 0;
+}
+.home-shortcut-choice[hidden] { display: none; }
+.home-shortcut-choice { color: var(--text-muted); }
 .home-run { text-wrap: balance; }
 
 /* Lead with the decision and the affected software. */

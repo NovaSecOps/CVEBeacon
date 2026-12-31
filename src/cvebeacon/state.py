@@ -16,6 +16,7 @@ from typing import Collection, Iterator, Sequence
 
 from . import restore_marker
 from .alert_groups import VersionSummary, risk, version_group
+from .clients import filter_ownership
 from .errors import StateError
 from .finding_decisions import KEV, binding, decision_identity, review_observation
 from .identity import validate_client_name
@@ -1335,6 +1336,10 @@ class StateStore:
         scan = data["successful"]
         if not scan:
             return []
+        conflicts = filter_ownership(db, scan["run_id"], (client.casefold(),) if client else (),
+                                     data["cvedb_on"], cve_id=identifier, by_asset=True)
+        if conflicts:
+            data["findings_incomplete"] = True
         scope = " AND client_key=?" if client else ""
         args = (scan["run_id"], client.casefold()) if client else (scan["run_id"],)
         # The run records known aliases even if the latest source omits one.
@@ -1343,13 +1348,13 @@ class StateStore:
         keys = {}
         # A missing ownership record must not look like a known blank client.
         selected = " AND (client_key=? OR client_key IS NULL)" if client else scope
-        for asset, advisory, status, owner in db.execute(f"""
-                SELECT DISTINCT asset_id, advisory_id, applicability, client_key FROM scan_findings
+        for asset, advisory, status, owner, name in db.execute(f"""
+                SELECT DISTINCT asset_id, advisory_id, applicability, client_key, client FROM scan_findings
                 LEFT JOIN scan_asset_clients USING (run_id, asset_id) WHERE run_id=?{selected}{exact}""", membership):
-            if owner is None:
-                data["findings_incomplete"] = True
-            else:
-                keys[asset, advisory] = status
+            # Keep the evidence for all-client review. Defer warnings until
+            # we know whether this finding is visible with the enabled sources.
+            verified = isinstance(name, str) and owner == name.casefold()
+            keys[asset, advisory] = status, name.strip() if verified else None
         results = []
         if keys:
             # A partial scan may have changed the evidence, even on a tied clock.
@@ -1369,16 +1374,18 @@ class StateStore:
                          AND upper(trim(advisory_id))=json_extract(k.value,'$[1]')))""",
                     (json.dumps(list(keys)), scan["run_id"], scan["run_id"], scan["run_id"]))
             else:
+                membership_join = "JOIN scan_asset_clients USING (run_id, asset_id)" if client else ""
                 details = db.execute(f"""
-                    SELECT asset_id, advisory_id, last_seen, {_SUMMARY_PAYLOAD} FROM scan_asset_clients
-                    JOIN scan_finding_details USING (run_id, asset_id) WHERE run_id=?{scope}""", args)
+                    SELECT asset_id, advisory_id, last_seen, {_SUMMARY_PAYLOAD} FROM scan_finding_details
+                    {membership_join} WHERE run_id=?{scope}""", args)
             for asset, advisory, stamp, encoded, payload in details:
                 key = asset, advisory.strip().upper()
                 if key not in keys:
                     continue
                 saved_asset = _decode(encoded)
                 finding = _list_finding(payload, saved_asset) if _valid_asset(saved_asset) else None
-                if not finding or finding["applicability"] != keys[key]:
+                status, owner = keys[key]
+                if not finding or finding["applicability"] != status:
                     continue
                 del keys[key]
                 if not data["cvedb_on"] and is_cvedb_only(finding):
@@ -1386,7 +1393,18 @@ class StateStore:
                 item = dict(key=(asset, advisory), current_inventory=False,
                             superseded=data["latest"]["run_id"] != scan["run_id"],
                             last_seen=stamp, finding=finding, scan_run=scan["run_id"])
-                item["display_client"] = client or finding["asset"].get("client", "")
+                item["display_client"] = client or owner or ""
+                if finding["asset"]["asset_id"] != asset:
+                    # Keep the indexed observation, never identify it with
+                    # software or a host saved under a different asset ID.
+                    item["asset_conflict"] = True
+                    finding["asset"] = Asset(asset).to_dict()
+                if (item.get("asset_conflict") or asset in conflicts or owner is None
+                        or owner.casefold() != finding["asset"].get("client", "").strip().casefold()):
+                    data["findings_incomplete"] = True
+                    if client:
+                        continue
+                    item.update(owner_conflict=True, display_client="")
                 results.append(item)
             if keys:
                 data["findings_incomplete"] = True
@@ -1421,7 +1439,10 @@ class StateStore:
             elif "scan_run" in row:
                 saved = db.execute("SELECT payload_json FROM scan_finding_details WHERE run_id=? AND asset_id=? "
                                    "AND advisory_id=?", (row["scan_run"], *row["key"])).fetchone()
-                yield _display_finding(saved[0], row) if saved else None
+                finding = _display_finding(saved[0], row) if saved else None
+                if finding and row.get("asset_conflict"):
+                    finding["asset"] = row["finding"]["asset"]
+                yield finding
             else:
                 yield _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
 

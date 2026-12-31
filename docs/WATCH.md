@@ -855,10 +855,23 @@ timestamps. Alerts follow message order. Notices come last.
   and `affected` or `needs_review` status. Watch trims details across the document
   toward 32,768 UTF-8 bytes. `affected_clients_omitted` counts omitted names even
   if none fit. If the document already exceeds that size without client details,
-  Watch sends it with the original details.
+  Watch keeps the original details only when no inventory warning is needed.
 - `unassigned_assets` adds only integer counts if either is nonzero and the final
   document fits. It never drives trimming or appears on notices. Notices can include
-  clients. With neither impact, version 2 output is unchanged.
+  clients.
+- The optional top-level `inventory_note` gives the successful scan time in UTC
+  and flags incomplete or outdated coverage. When space is tight, the time
+  alone can be omitted. Watch drops client names and omission counts before
+  dropping a warning. If the warning cannot fit, Watch omits the inventory
+  details with it. An absent field never proves there is no exposure.
+
+Watch alerts, initial digests and `watch events` use the last successful
+inventory scan at the time of preparation. If a newer scan is incomplete,
+the named clients can be historical. Check current owners and installed
+versions before contacting anyone. An unreadable scan leaves exposure unknown.
+New messages filter reviews from disabled sources as the dashboard does.
+[Teams bot retries](TEAMS.md) reuse the saved cards, including their original
+inventory details, even if source settings have changed since then.
 
 Impact uses one SQLite `mode=ro` transaction on live scan state. SQLite can need
 directory writes for WAL sidecars. If unreadable, impact fields and lines disappear.
@@ -1107,7 +1120,9 @@ before decoding and flag truncation. Full records remain. Later absent checks ap
 retained evidence. Older absent checks cannot displace newer observations.
 An older check of one CVE cannot hide a later failed sync. Check **Evidence**
 for source dates and links. Review any client names and asset IDs before
-sharing **Plain text for a ticket**.
+sharing **Plain text for a ticket**. Both the dashboard and the command line
+stop statement generation when saved client assignments cannot be verified,
+even if the template omits the client fields.
 
 ### Refresh one CVE
 

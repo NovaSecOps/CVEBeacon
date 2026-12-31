@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from functools import lru_cache, partial
 import math
 import random
 import time
@@ -11,14 +12,14 @@ import uuid
 from ..common import AutomationError, digest, lock
 from ..http import HTTPS
 from cvebeacon.alert_groups import VersionSummary, version_group
-from cvebeacon.clients import affected_clients_on_connection
+from cvebeacon.clients import affected_clients_and_unassigned
 from cvebeacon.optional_sources import cvedb_active, is_cvedb_only, vulncheck_active
-from .adapters import Outcome, bind, split_message, validate_channels
+from .adapters import Outcome, bind, message_limit, split_message, validate_channels
 from .ledger import (
     LedgerFull, available_rows, check_paths, claim, defer, destination, due, enforce_replay_scope,
     finish, ledger, next_due, prepare, recover, summary, waiting,
 )
-from .reader import core_reader, decode_event, event_batch, event_text
+from .reader import core_reader, decode_event, event_batch, event_text, waiting_event, with_clients
 
 
 MAX_ATTEMPTS_PER_RUN = 32
@@ -121,15 +122,57 @@ def _prepare_group(connection, target, summary, members, clock):
         raise LedgerFull(0)
 
 
-def _prepare_events(reader, connection, target, cursor, clock, core_config):
+def _client_context(reader, identifiers, cvedb):
+    """Keep warnings scoped to each advisory in this bounded group."""
+    status = {}
+    clients, _ = affected_clients_and_unassigned(
+        reader, identifiers, include_cvedb_only=cvedb, filter_status=status)
+    disputed = status.get("unverified_identifiers", set())
+    uncertain = disputed | status.get("uncertain", set())
+    # An unscoped warning still applies to missing owners after labels are removed.
+    incomplete_batch = status.get("incomplete") and not uncertain
+    # Older Core versions supplied labels without checking saved ownership.
+    if clients and not (status.get("ownership_verified") or disputed):
+        uncertain.update(clients)
+        clients = {}
+    result = {}
+    for identifier in identifiers:
+        warnings = [status.get("report_warning") or ""]
+        if status.get("unreadable") or identifier in uncertain or incomplete_batch:
+            warnings.append("Client impact could not be verified. Check the inventory before reporting.")
+        result[identifier] = (None if identifier in disputed else clients.get(identifier),
+                              "\n".join(filter(None, warnings)))
+    return result
+
+
+def _prepare_events(reader, connection, target, cursor, clock, core_config, client_context):
     """Read bounded pages, charging ordinary messages separately from summaries."""
     channel = target.channel
     vulncheck, cvedb = vulncheck_active(core_config), cvedb_active(core_config)
+
+    def with_parts(items):
+        # A truncated label cannot identify an advisory reliably.
+        names = tuple(dict.fromkeys(value.strip().upper() for _, _, value in items if len(value) < 160))
+        context = client_context(names, cvedb) if names else {}
+        for key, text, identifier in items:
+            clients, warning = (context[identifier.strip().upper()] if len(identifier) < 160
+                                else (None, "Verify current owners."))
+            yield key, split_message(with_clients(text, clients, warning, limit=message_limit(channel)), channel)
+
     if cvedb:
-        for held in waiting(connection, target):
-            parts = split_message(held["text"], channel)
-            prepare(connection, target, held["event_key"], parts, _timestamp(clock),
-                    other=True, waiting_row=held["rowid"])
+        held = []
+        failure = None
+        try:
+            for row in waiting(connection, target):
+                held.append((row, *waiting_event(row["text"])))
+        except AutomationError as exc:
+            # Release the valid prefix and leave the damaged row untouched.
+            failure = exc
+        for row, parts in with_parts(held):
+            prepare(connection, target, row["event_key"], parts, _timestamp(clock),
+                    other=True, waiting_row=row["rowid"])
+        if failure:
+            raise failure
     position = (cursor["cursor_id"], cursor["cursor_run"])
     resume = None
     confirmed, other, deferred, groups = [], [], [], {}
@@ -162,25 +205,27 @@ def _prepare_events(reader, connection, target, cursor, clock, core_config):
                     cve = summary.add(vuln.get("advisory_id") or row["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
                     members.append((key, cve, summary.priorities[cve]))
                 else:
-                    clients = affected_clients_on_connection(reader, (row["cve_id"],))
-                    text = event_text(row, payload, clients.get(str(row["cve_id"]).strip().upper()))
+                    text = event_text(row, payload, None)
                     if not cvedb and is_cvedb_only(payload):
                         deferred.append((key, text))
                         continue
+                    # Validate in event order before prioritizing the valid prefix.
+                    # Optional client context never adds another part.
+                    split_message(text, channel)
                     queue = confirmed if payload["applicability"] == "affected" else other
-                    queue.append((key, split_message(text, channel)))
+                    queue.append((key, text, row["cve_id"]))
                     if len(confirmed) + len(other) == channel.batch_size:
                         break
     except (ValueError, TypeError) as exc:
         # Keep the valid prefix, but never move the cursor beyond a damaged event.
         failure = exc
 
-    for key, parts in confirmed:
+    for key, parts in with_parts(confirmed):
         prepare(connection, target, key, parts, _timestamp(clock))
     for summary, members in sorted(groups.values(), key=lambda pair: not pair[0].exploited):
         if members:
             _prepare_group(connection, target, summary, members, clock)
-    for key, parts in other:
+    for key, parts in with_parts(other):
         prepare(connection, target, key, parts, _timestamp(clock), other=True)
     if deferred:
         defer(connection, target, deferred, _timestamp(clock))
@@ -223,12 +268,15 @@ def _deliver(config, *, core_db=None, core_config=None, messages=(), selected=No
             try:
                 with ExitStack() as resources:
                     reader = resources.enter_context(core_reader(core_db)) if core_db is not None else None
+                    # A lookup is valid only inside this read-only Core snapshot.
+                    # Reuse the two most recent batches across destinations.
+                    client_context = lru_cache(maxsize=2)(partial(_client_context, reader))
                     for target in targets:
                         cursor = destination(connection, target)
                         enforce_replay_scope(connection, target, _timestamp(clock))
                         try:
                             if reader is not None:
-                                _prepare_events(reader, connection, target, cursor, clock, core_config)
+                                _prepare_events(reader, connection, target, cursor, clock, core_config, client_context)
                             for event_key, text in messages:
                                 prepare(connection, target, event_key, split_message(text, target.channel), _timestamp(clock),
                                         purpose="test" if selected is not None else "operational")

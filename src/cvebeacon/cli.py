@@ -24,16 +24,18 @@ from types import SimpleNamespace
 from . import __version__, scheduling
 from .config import AppConfig, ConfigurationError, InventoryConfig, load_config
 from .clients import (
-    OWNER_CHECK,
-    affected_clients,
     affected_clients_and_unassigned,
     format_affected_clients,
+    inventory_note,
     unassigned_impacts_for,
 )
 from .engine import QueryEngine
 from .errors import CVEBeaconError, InventoryValidationError, SchedulingError, SourceError
 from .http import HttpClient
-from .inventory import EmptyInventoryError, inspect_inventory, load_inventory, normalize_version, version_note
+from .inventory import (
+    PARTIAL_SNAPSHOT, EmptyInventoryError, configured_manifest_path, inspect_inventory, load_inventory,
+    normalize_version, version_note,
+)
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id, dashboard_scan_id
 from .models import Applicability, Asset, HealthStatus
@@ -64,6 +66,8 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="scan the configured inventory and commit monitoring state")
     scan.add_argument("--report", choices=("xlsx", "json"), help="write this scan's report, including dismissed findings")
+    scan.add_argument("--partial-inventory", action="store_true",
+                      help="record available observations and keep the last successful inventory scan")
     run_all = commands.add_parser("run", help="scan configured inventory, then run Watch if enabled")
     run_all.add_argument("--yes", action="store_true", help="skip the full-history confirmation")
     run_all.add_argument("--if-due", action="store_true", help="run only when the saved schedule is due")
@@ -784,11 +788,11 @@ def _run_watch(args, config: AppConfig) -> int:
         # Client impacts and no-client counts come from the same scan run.
         status = {}
         client_impacts, unassigned = affected_clients_and_unassigned(
-            config.database_path, (args.cve_id,), filter_status=status
+            config.database_path, (args.cve_id,), include_cvedb_only=config.cvedb_active(), filter_status=status
         )
-        warning = status.get("report_warning", "")
         if status.get("incomplete") or status.get("unreadable"):
-            warning = "The inventory scan could not be verified. " + OWNER_CHECK
+            raise CVEBeaconError("Could not verify scan details or client ownership. Run a complete scan before reporting.")
+        warning = status.get("report_warning", "")
         print(
             write_statement(
                 store,
@@ -837,9 +841,13 @@ def _run_watch(args, config: AppConfig) -> int:
         display = {rule.name.casefold(): rule.name for rule in config.watch.rules}
         rows = store.events(limit=args.limit, rule=args.rule, pending=args.pending)
         marks = store.reported_marks(row.cve_id for row in rows)
-        row_clients = affected_clients(
-            config.database_path, (row.cve_id for row in rows)
+        status = {}
+        row_clients, _ = affected_clients_and_unassigned(
+            config.database_path, (row.cve_id for row in rows),
+            include_cvedb_only=config.cvedb_active(), filter_status=status,
         )
+        if note := inventory_note(status):
+            print(note)
         for row in rows:
             print(
                 _event_line(
@@ -1013,6 +1021,8 @@ def _run_stix_export(args, config: AppConfig) -> int:
         )
     if config.inventory is not None and config.inventory.path is not None:
         protected.add(config.inventory.path)
+        if manifest := configured_manifest_path(config.inventory):
+            protected.add(manifest)
     if destination in protected or destination.is_relative_to(config.inventory_directory):
         raise CVEBeaconError(
             "STIX output cannot overwrite the configuration, inventory or "
@@ -1413,10 +1423,10 @@ class _ScanWarning(int):
         return code
 
 
-def _run_scan(config: AppConfig, *, report: str | None = None) -> int:
+def _run_scan(config: AppConfig, *, report: str | None = None, partial_inventory: bool = False) -> int:
     store = StateStore(config.database_path)
     attempt_id = store.start_scan()
-    args = SimpleNamespace(command="scan", report=report)
+    args = SimpleNamespace(command="scan", report=report, partial_inventory=partial_inventory)
     try:
         code = _run_configured(args, config, store, attempt_id=attempt_id)
     except BaseException:
@@ -1776,7 +1786,7 @@ def run(args: argparse.Namespace) -> int:
                 and not args.path):
             _inventory_config(config)
         if args.command == "scan":
-            return _run_scan(config, report=args.report)
+            return _run_scan(config, report=args.report, partial_inventory=args.partial_inventory)
         store = StateStore(config.database_path)
         return _run_configured(args, config, store)
     except (CVEBeaconError, OSError, sqlite3.Error) as exc:
@@ -1876,6 +1886,9 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         except InventoryValidationError:
             if not warnings:
                 raise
+        if PARTIAL_SNAPSHOT in warnings:
+            print(PARTIAL_SNAPSHOT, file=sys.stderr)
+            return 4
         if warnings:
             print(
                 "Inventory is incomplete. Run detection again if the warning names a "
@@ -1912,6 +1925,9 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             if args.command != "export" or not managed_warnings:
                 raise
         if managed_warnings and args.command == "export":
+            if PARTIAL_SNAPSHOT in managed_warnings:
+                print(PARTIAL_SNAPSHOT, file=sys.stderr)
+                return 4
             print(
                 "Report unavailable because an inventory is unreadable. Run detection "
                 "again if the warning names a saved web detection. Restore the "
@@ -1933,7 +1949,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             )
             channels = configured_channels(config)
             observations = list(results)
-            incomplete = bool(managed_warnings or stored_warning)
+            partial_inventory = getattr(args, "partial_inventory", False) or PARTIAL_SNAPSHOT in managed_warnings
+            incomplete = bool(managed_warnings or stored_warning or partial_inventory)
             while True:
                 try:
                     run_id, events = store.record_scan(
@@ -1957,8 +1974,12 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                         delivered = _notify_pending(config, store, http, channel)
                         LOG.info("%s channel accepted %d pending event(s)", channel, delivered)
                     except CVEBeaconError as exc: failures.append(str(exc))
+            if partial_inventory:
+                print("Partial inventory. The last successful scan remains the comparison baseline.", file=sys.stderr)
             if args.report:
-                if managed_warnings:
+                if partial_inventory:
+                    print("Report not written because the inventory is partial.", file=sys.stderr)
+                elif managed_warnings:
                     print("Report not written because an inventory is unreadable.", file=sys.stderr)
                 else:
                     path = _report_path(config, args.report)
@@ -1988,10 +2009,11 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             if warnings:
                 return _ScanWarning(ASSET_WARNINGS)
             return _ScanWarning(OPTIONAL_WARNINGS) if failed or partial else 0
-        results = _run_query(config, assets)
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
-        if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):
+        protected = {inventory_config.path, configured_manifest_path(inventory_config), config.config_path, config.database_path}
+        if path in protected or path.is_relative_to(config.inventory_directory):
             raise CVEBeaconError("report output cannot overwrite inventory, configuration or state")
+        results = _run_query(config, assets)
         (write_xlsx if args.format == "xlsx" else write_json)(
             results, path, vulncheck=config.vulncheck_active(),
             cvedb=config.cvedb_active(),

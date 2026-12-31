@@ -131,7 +131,7 @@ Create the administrator with a unique password of at least 12 characters and si
 6. **Backups → Create backup**. Wait for completion, return to **Backups**
    and choose **Verify**. [Copy the backup and omitted keys](BACKUP.md) off the server.
 
-“An inventory is set up.” means a file exists. If a snapshot folder cannot be listed, Home shows Unknown;
+“Inventory file found.” means a file exists. If a snapshot folder cannot be listed, Home shows Unknown;
 individual snapshots that fail validation are skipped and make the scan incomplete.
 Check [Home](DASHBOARD.md#home-setup-checklist) for scan and Watch status.
 

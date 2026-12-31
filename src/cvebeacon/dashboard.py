@@ -31,7 +31,10 @@ from .clients import scan_is_old as _old, scanned_client_keys
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
-from .inventory import MAX_CONTRACT_TEXT, has_control_characters, load_inventory, validate_records
+from .inventory import (
+    MAX_CONTRACT_TEXT, PARTIAL_SNAPSHOT, configured_manifest_path, has_control_characters, load_inventory,
+    validate_records,
+)
 from .managed_inventory import ManagedInventoryCollision, client_key, inventory_files
 from .models import Applicability, Asset, QueryCVE, QueryResult
 from .optional_sources import (
@@ -352,7 +355,9 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
     clients: dict[str | None, dict] = {}
     for row in rows:
         asset = row["finding"]["asset"]
-        client_group = clients.setdefault(row["display_client"] or None, {"assets": {}})
+        # Keep a disputed owner separate from an explicitly unassigned asset.
+        name = "" if row.get("owner_conflict") else row["display_client"] or None
+        client_group = clients.setdefault(name, {"assets": {}})
         asset_id = str(asset.get("asset_id") or "")
         asset_group = client_group["assets"].setdefault(
             asset_id, {"rows": []})
@@ -395,6 +400,7 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
             assets.append(asset_group)
         groups.append({
             "name": name,
+            "owner_conflict": name == "",
             "assets": assets,
             "asset_count": len(assets),
             "finding_count": sum(asset["count"] for asset in assets),
@@ -408,6 +414,8 @@ def _report_inventory_stamp(inventory, snapshot_directory):
     paths = []
     if inventory.path is not None:
         paths.append(inventory.path)
+        if manifest := configured_manifest_path(inventory):
+            paths.append(manifest)
     if inventory.managed_directory is not None:
         paths.append(inventory.managed_directory)
         for path in inventory_files(inventory.managed_directory, configured=inventory.path):
@@ -802,6 +810,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         else:
             assets = {}
             data["inventory_error"] = snapshot_unreadable
+        data["partial_snapshot"] = PARTIAL_SNAPSHOT in data["inventory_warnings"]
         data["inventory_incomplete"] = bool(
             data["inventory_error"] or data["inventory_warnings"]
         )
@@ -1014,7 +1023,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             elif "dismiss_findings" in g.permissions:
                 row["blocked"] = decisions.blocked(data, row, Asset(**row["finding"]["asset"]), confirm_in=db)
             observed = (row["finding"]["asset"].get("client") or "").strip()
-            if row["display_client"] != observed:
+            if row.get("owner_conflict"):
+                row["current_inventory"] = False
+            elif row["display_client"] != observed:
                 row["scanned_for"] = observed or "No client"
             row["stale"] = _old(row["last_seen"], now)
         return rows
@@ -1256,6 +1267,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         def matches(row):
             finding = row["finding"]
             vuln = finding["vulnerability"]
+            if row.get("owner_conflict") and (client or filters["successful"] == "unassigned"):
+                return False
             if filters["successful"] == "unassigned" and row["display_client"].strip():
                 return False
             if filters["current"] and not row["current_inventory"]:
@@ -1683,9 +1696,12 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if inventory is None:
             return inventory_required("Report export", status=400 if is_post else 200)
         if not is_post:
-            # Static report pages do not need to parse a standalone configured file.
+            # A standalone inventory only needs a preflight when a snapshot
+            # manifest can change whether the report is available.
             warnings = []
-            if inventory.managed_directory is not None or inventory.web_snapshots:
+            manifest = configured_manifest_path(inventory)
+            if (inventory.managed_directory is not None or inventory.web_snapshots
+                    or (manifest and os.path.lexists(manifest))):
                 with report_cache_lock:
                     try:
                         stamp = _report_inventory_stamp(inventory, report_snapshots)

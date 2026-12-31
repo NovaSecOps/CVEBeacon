@@ -7,7 +7,7 @@ import json
 import smtplib
 import ssl
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
@@ -21,9 +21,10 @@ from ..clients import (
     ClientImpacts,
     UnassignedAssetImpacts,
     affected_clients_and_unassigned,
+    inventory_note,
     unassigned_impacts_for,
 )
-from ..errors import ConfigurationError
+from ..errors import ConfigurationError, StateError
 from ..http import HttpClient, HttpResult
 from .channels import ChannelConfig, channel_map, validate_webhook_url
 from .messages import (
@@ -39,9 +40,10 @@ from .messages import (
     test_message,
     webhook_payload,
 )
-from .records import DeliveryEvent
+from .records import DeliveryEvent, InitialDigest
 from .reported import NOTICE_KINDS
 from .store import (
+    DeliveryClaim,
     DeliveryStatusRow,
     WatchStore,
 )
@@ -410,6 +412,31 @@ def _send_gotify(
     _accepted(result, (200,), "Gotify rejected the message")
 
 
+def _inventory_context(config, events, language):
+    """Attach transient scan context without modifying stored events or delivery identities."""
+    status = {}
+    clients, unassigned = affected_clients_and_unassigned(
+        config.database_path, (event.cve_id for event in events),
+        include_cvedb_only=config.cvedb_active(), filter_status=status,
+    )
+    disputed = status.get("unverified_identifiers", set())
+    uncertain = status.get("uncertain", set())
+
+    def annotate(event):
+        # The lookup batches several outgoing messages. Only scan-wide
+        # warnings apply to every event in the batch.
+        scope = status
+        if disputed or uncertain:
+            owner = event.cve_id in disputed
+            scope = dict(status, ownership_unknown=owner, incomplete=owner or event.cve_id in uncertain)
+        warning = bool(scope.get("report_warning") or scope.get("incomplete") or scope.get("unreadable"))
+        if not warning and event.cve_id not in clients and event.cve_id not in unassigned:
+            return event
+        return replace(event, inventory_note=inventory_note(scope, language), inventory_warning=warning)
+
+    return tuple(map(annotate, events)), clients, unassigned
+
+
 def _webhook_body(
     events: Sequence[DeliveryEvent],
     names: Mapping[str, str],
@@ -422,11 +449,23 @@ def _webhook_body(
         ).encode("utf-8")
 
     payload = webhook_payload(events, names, clients)
-    if clients and len(serialize(webhook_payload(events, names, None))) > CHANNEL_LIMITS["webhook"]:
-        # The budget governs only client details. When the document is over
-        # it even without them, trimming cannot help: send it unchanged, as
-        # documents were sent before client correlation existed.
-        return serialize(payload)
+    warnings = dict.fromkeys(event.inventory_note for event in events if event.inventory_warning and event.inventory_note)
+    if warnings:
+        # A longer note can already contain the scan-wide warning.
+        note = " ".join(line for line in warnings
+                        if not any(other != line and other.startswith(line) for other in warnings))
+    else:
+        note = next((event.inventory_note for event in events if event.inventory_note), "")
+    warning = bool(warnings)
+    if clients or warning:
+        bare = webhook_payload(events, names)
+        base = serialize(bare)
+        if len(base) > CHANNEL_LIMITS["webhook"]:
+            # Preserve the existing oversized document policy for verified results.
+            # Historical names must never travel without their warning.
+            return base if warning else serialize(payload)
+    if warning:
+        payload["inventory_note"] = note
     while True:
         body = serialize(payload)
         if len(body) <= CHANNEL_LIMITS["webhook"]:
@@ -464,6 +503,14 @@ def _webhook_body(
         candidate = serialize(payload)
         if len(candidate) <= CHANNEL_LIMITS["webhook"]:
             body = candidate
+    if warning and len(body) > CHANNEL_LIMITS["webhook"]:
+        # Drop even the omission counts before dropping a coverage warning.
+        warning_only = serialize(dict(bare, inventory_note=note))
+        return warning_only if len(warning_only) <= CHANNEL_LIMITS["webhook"] else base
+    if note and not warning:
+        candidate = serialize(dict(payload, inventory_note=note))
+        if len(candidate) <= CHANNEL_LIMITS["webhook"]:
+            return candidate
     return body
 
 
@@ -486,6 +533,10 @@ def _webhook_url(channel: ChannelConfig) -> str:
     return value
 
 
+class _WebhookDeadline(Exception):
+    """The request was prepared but never sent."""
+
+
 def _send_webhook(
     channel: ChannelConfig,
     events: Sequence[DeliveryEvent],
@@ -494,6 +545,9 @@ def _send_webhook(
     names: Mapping[str, str],
     clients: Mapping[str, ClientImpacts] | None = None,
     unassigned_assets: Mapping[str, UnassignedAssetImpacts] | None = None,
+    *,
+    deadline: float | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> None:
     url = _webhook_url(channel)
     body = _webhook_body(events, names, clients, unassigned_assets)
@@ -501,6 +555,11 @@ def _send_webhook(
     header_name = channel.options.get("header_name")
     if header_name:
         headers[str(header_name)] = _secret(channel, "header_value")
+    if deadline is not None:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise _WebhookDeadline
+        timeout = min(timeout, remaining)
     result = _http_call(
         http,
         "POST",
@@ -818,7 +877,8 @@ def _send(
         _send_gotify(channel, message, http, timeout)
     elif channel.type == "webhook":
         _send_webhook(
-            channel, events, http, timeout, names, clients, unassigned_assets
+            channel, events, http, timeout, names, clients, unassigned_assets,
+            deadline=deadline, monotonic=monotonic or time.monotonic,
         )
     elif channel.type == "graph":
         _send_graph(channel, message, http, timeout)
@@ -868,17 +928,25 @@ def _channel_messages(
     clients: Mapping[str, ClientImpacts] | None = None,
     unassigned_assets: Mapping[str, UnassignedAssetImpacts] | None = None,
     store: WatchStore | None = None,
+    initial: InitialDigest | None = None,
 ) -> tuple[OutgoingMessage, ...]:
+    if initial and initial.saved_messages:
+        # Retry and count the original cards even when inventory context changed.
+        return initial.saved_messages
     saved = ()
-    if channel.type == "teams_bot" and store is not None:
-        saved = store.teams_bot_saved_messages(
-            channel.name, channel.options["tenant_id"], channel.options["app_id"],
-            (event.event_id for event in events),
-        )
+    if initial is None and channel.type == "teams_bot" and store is not None:
+        try:
+            saved = store.teams_bot_saved_messages(
+                channel.name, channel.options["tenant_id"], channel.options["app_id"],
+                (event.event_id for event in events),
+            )
+        except Exception:
+            raise DeliveryFailure("Teams bot batch state could not be read") from None
         covered = {identifier for message in saved for identifier in message.event_ids}
         events = tuple(event for event in events if event.event_id not in covered)
     return saved + build_messages(
-        events,
+        () if initial else events,
+        initial=initial,
         channel_type=channel.type,
         grouping=channel.grouping,
         max_items=channel.max_items,
@@ -991,13 +1059,6 @@ def deliver_pending(
             nonlocal jira_ticket
             try:
                 if channel.type == "teams_bot":
-                    if messages and messages[0].initial:
-                        saved = store.teams_bot_saved_messages(
-                            channel.name, channel.options["tenant_id"], channel.options["app_id"],
-                            messages[0].event_ids,
-                        )
-                        if saved:
-                            messages = saved
                     store.save_teams_bot_messages(
                         channel.name, channel.options["tenant_id"], channel.options["app_id"], messages,
                     )
@@ -1048,6 +1109,9 @@ def deliver_pending(
                         recipient_results=recipient_results,
                         wall_time=lambda: now.timestamp(),
                     )
+                except _WebhookDeadline:
+                    expired = True
+                    break
                 except DeliveryFailure as exc:
                     failure = exc
                     if jira_channels and exc.retry_after:
@@ -1108,15 +1172,15 @@ def deliver_pending(
                         store.release_initial(channel.name, now=now)
                         stop_channel = True
                         break
-                    timeout = max(0.5, min(channel.timeout_seconds, remaining))
                     failure: DeliveryFailure | None = None
                     try:
-                        chunk_clients, chunk_unassigned = (
-                            affected_clients_and_unassigned(
-                                config.database_path,
-                                (event.cve_id for event in chunk),
-                            )
-                        )
+                        chunk, chunk_clients, chunk_unassigned = _inventory_context(config, chunk, "en")
+                        remaining = deadline - monotonic()
+                        if remaining <= 0:
+                            store.release_initial(channel.name, now=now)
+                            stop_channel = True
+                            break
+                        timeout = max(0.5, min(channel.timeout_seconds, remaining))
                         _send_webhook(
                             channel,
                             chunk,
@@ -1125,7 +1189,13 @@ def deliver_pending(
                             names,
                             chunk_clients,
                             chunk_unassigned,
+                            deadline=deadline,
+                            monotonic=monotonic,
                         )
+                    except _WebhookDeadline:
+                        store.release_initial(channel.name, now=now)
+                        stop_channel = True
+                        break
                     except DeliveryFailure as exc:
                         failure = exc
                     except ConfigurationError as exc:
@@ -1156,45 +1226,36 @@ def deliver_pending(
                     events_sent += len(chunk)
                     pace_needed = True
             else:
-                digest = store.claim_initial_digest(
-                    channel.name,
-                    catalogs=config.watch.sources,
-                    now=now,
-                    max_items=channel.max_items,
-                    include_ambiguous=include_ambiguous,
-                    **({"bot_identity": (channel.options["tenant_id"], channel.options["app_id"])}
-                       if channel.type == "teams_bot" else {}),
-                )
-                if digest is not None:
-                    digest_clients, digest_unassigned = (
-                        affected_clients_and_unassigned(
-                            config.database_path,
-                            (event.cve_id for event in digest.events),
-                        )
+                try:
+                    digest = store.claim_initial_digest(
+                        channel.name,
+                        catalogs=config.watch.sources,
+                        now=now,
+                        max_items=channel.max_items,
+                        include_ambiguous=include_ambiguous,
+                        **({"bot_identity": (channel.options["tenant_id"], channel.options["app_id"])}
+                           if channel.type == "teams_bot" else {}),
                     )
+                except StateError:
+                    if channel.type != "teams_bot":
+                        raise
+                    error = "Teams bot batch state could not be read"
+                    stop_channel = True
+                    digest = None
+                if digest is not None:
+                    sample, digest_clients, digest_unassigned = _inventory_context(config, digest.events, language)
+                    digest = replace(digest, events=sample)
                     try:
-                        initial_messages = build_messages(
-                            (),
-                            channel_type=channel.type,
-                            grouping=channel.grouping,
-                            max_items=channel.max_items,
-                            names=names,
-                            since=since,
-                            initial=digest,
-                            language=language,
-                            format=channel.format,
-                            clients=digest_clients,
-                            unassigned_assets=digest_unassigned,
+                        initial_messages = _channel_messages(
+                            channel, digest.events, initial=digest, store=store,
+                            names=names, since=since, language=language,
+                            clients=digest_clients, unassigned_assets=digest_unassigned,
                         )
-                    except MessageTooLarge:
-                        store.mark_initial_failed(
-                            channel.name,
-                            now=now,
-                            error=MESSAGE_TOO_LARGE,
-                        )
+                    except (MessageTooLarge, DeliveryFailure) as exc:
+                        error = exc.category if isinstance(exc, DeliveryFailure) else MESSAGE_TOO_LARGE
+                        store.mark_initial_failed(channel.name, now=now, error=error)
                         ambiguous += digest.ambiguous
                         failed += digest.total - digest.ambiguous
-                        error = MESSAGE_TOO_LARGE
                         stop_channel = True
                     else:
                         if len(initial_messages) > MAX_MESSAGES_PER_CHANNEL:
@@ -1284,13 +1345,9 @@ def deliver_pending(
             elif alerts:
                 batches.append(alerts)
             for batch in batches:
+                batch, batch_clients, batch_unassigned = _inventory_context(
+                    config, batch, "en" if channel.type == "webhook" else language)
                 index = _event_index(batch)
-                batch_clients, batch_unassigned = (
-                    affected_clients_and_unassigned(
-                        config.database_path,
-                        (event.cve_id for event in batch),
-                    )
-                )
                 claim_statuses = (
                     ("ambiguous",)
                     if batch
@@ -1308,7 +1365,14 @@ def deliver_pending(
                         unassigned_assets=batch_unassigned,
                         store=store,
                     )
+                except DeliveryFailure as exc:
+                    # No group could be selected from the saved cards. Leave all
+                    # rows due, including those beyond this run's message cap.
+                    error = exc.category
+                    stop_channel = True
+                    break
                 except MessageTooLarge:
+                    error = MESSAGE_TOO_LARGE
                     identifiers = tuple(event.event_id for event in batch)
                     was_ambiguous = any(
                         event.status == "ambiguous" for event in batch
@@ -1323,7 +1387,7 @@ def deliver_pending(
                                 identifiers,
                                 channel.name,
                                 "ambiguous",
-                                error=MESSAGE_TOO_LARGE,
+                                error=error,
                             )
                             ambiguous += len(identifiers)
                         else:
@@ -1331,10 +1395,9 @@ def deliver_pending(
                                 identifiers,
                                 channel.name,
                                 "failed",
-                                error=MESSAGE_TOO_LARGE,
+                                error=error,
                             )
                             failed += len(identifiers)
-                    error = MESSAGE_TOO_LARGE
                     stop_channel = True
                     break
                 for group in _group_messages(channel_messages):
@@ -1359,6 +1422,7 @@ def deliver_pending(
                     covered = [index[value] for value in event_ids if value in index]
                     if not covered:
                         continue
+                    claim = DeliveryClaim()
                     if (
                         len(event_ids) == 1
                         and covered[0].kind in NOTICE_KINDS
@@ -1371,7 +1435,7 @@ def deliver_pending(
                         claimed = store.claim_notice(
                             event_ids[0],
                             channel.name,
-                            statuses=claim_statuses,
+                            statuses=claim_statuses, claim=claim,
                         )
                     else:
                         claim_statuses = (
@@ -1380,7 +1444,7 @@ def deliver_pending(
                             else ("pending", "failed")
                         )
                         claimed = store.claim_delivery(
-                            event_ids, channel.name, statuses=claim_statuses,
+                            event_ids, channel.name, statuses=claim_statuses, claim=claim,
                             jira_cve=covered[0].cve_id if jira_channels else None,
                             jira_channels=jira_channels,
                         )
@@ -1405,16 +1469,11 @@ def deliver_pending(
                     if expired:
                         # Nothing left this run: undo the claim without an
                         # attempt or a failure.
-                        store.release_delivery(
-                            event_ids,
-                            channel.name,
-                            status=claim_statuses[0],
-                        )
+                        store.release_delivery(claim)
                         stop_channel = True
                         break
                     if failure is not None and failure.deferred:
-                        store.release_delivery(event_ids, channel.name,
-                                               status="ambiguous" if claim_statuses == ("ambiguous",) else "pending")
+                        store.release_delivery(claim)
                         error = failure.category
                         stop_channel = True
                         break
@@ -1451,7 +1510,12 @@ def deliver_pending(
                     store.mark_delivery(event_ids, channel.name, "sent", jira_ticket=jira_ticket)
                     events_sent += len(event_ids)
         if channel.type == "teams_bot":
-            store.prune_teams_bot_batches(channel.name, channel.options["tenant_id"], channel.options["app_id"])
+            try:
+                store.prune_teams_bot_batches(channel.name, channel.options["tenant_id"], channel.options["app_id"])
+            except (StateError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                # Cleanup rolls back separately. Preserve prior outcomes and
+                # let other channels continue without replaying sent cards.
+                error = error or "Teams bot batch cleanup failed"
         final_status = _channel_status(store, channel.name)
         summaries.append(
             ChannelSummary(

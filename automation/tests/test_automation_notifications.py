@@ -426,6 +426,256 @@ def test_changed_matrix_token_pauses_an_attempted_transaction(tmp_path, secrets,
     assert len(wire.calls) == 2
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_only_visible_reviews_contribute_client_names_to_notifications(tmp_path, secrets, enabled):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg = config(tmp_path, ("discord",))
+    path = tmp_path / "core.db"
+    results = []
+    for owner, state, reason in (("North", Applicability.AFFECTED, "Test"),
+                                 ("South", Applicability.NEEDS_REVIEW, CVEDB_ONLY_REASON)):
+        asset = Asset(owner.lower(), "Acme", "Widget", "1", client=owner)
+        finding = Finding(asset, Vulnerability("CVE-2026-1234"), state, "high", reason)
+        results.append(QueryResult(asset, (finding,), ()))
+    StateStore(path).record_scan(results)
+    wire, clock = Wire(), Clock()
+    result = service.dispatch(cfg, path, SimpleNamespace(cvedb_active=lambda: enabled),
+                              transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+    assert not result["unhealthy"]
+    bodies = [call[3].decode() for call in wire.calls]
+    assert any("Affected clients: North" in body for body in bodies)
+    assert any("South" in body for body in bodies) is enabled
+    if not enabled:
+        result = service.dispatch(cfg, path, SimpleNamespace(cvedb_active=lambda: True),
+                                  transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+        assert result["attempted"] == 1
+        assert "Affected clients: North, South" in json.loads(wire.calls[-1][3])["content"]
+
+
+def test_legacy_incomplete_warning_survives_suppression_of_another_label(monkeypatch):
+    from cvebeacon.clients import ClientImpact, ClientImpacts
+
+    def legacy(reader, identifiers, *, include_cvedb_only, filter_status):
+        # Earlier versions reported missing owners only for the whole batch.
+        filter_status["incomplete"] = True
+        return {"TWO": ClientImpacts((ClientImpact("North", 1, "affected"),))}, {}
+
+    monkeypatch.setattr(service, "affected_clients_and_unassigned", legacy)
+    context = service._client_context(None, ("ONE", "TWO"), False)
+    assert all(owners is None and "could not be verified" in note for owners, note in context.values())
+
+
+def test_legacy_warning_still_applies_with_another_uncertain_advisory(monkeypatch):
+    from cvebeacon.clients import ClientImpact, ClientImpacts
+
+    def legacy(reader, identifiers, *, include_cvedb_only, filter_status):
+        filter_status.update(uncertain={"TWO"}, incomplete=True)
+        return {"ONE": ClientImpacts((ClientImpact("North", 1, "affected"),))}, {}
+
+    monkeypatch.setattr(service, "affected_clients_and_unassigned", legacy)
+    context = service._client_context(None, ("ONE", "TWO", "THREE"), False)
+    assert context["ONE"][0] is None
+    assert "could not be verified" in context["ONE"][1]
+    assert "could not be verified" in context["TWO"][1]
+    assert context["THREE"] == (None, "")
+
+
+@pytest.mark.parametrize("damaged", ["bad", b"bad"])
+def test_valid_held_alert_precedes_unreadable_alert_without_replay(tmp_path, secrets, damaged):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg = replace(config(tmp_path), notifications=(channel("discord", batch_size=2),))
+    path, clock, wire = core(tmp_path, count=2), Clock(), Wire()
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE events SET cve_id='CVE-2026-120'||event_id, "
+                   "payload_json=json_set(payload_json,'$.reason',?)", (CVEDB_ONLY_REASON,))
+    assert dispatch(cfg, path, wire, clock)["channels"]["discord"]["waiting_for_source"] == 2
+    with ledger(cfg) as db, db:
+        row, saved = db.execute("SELECT rowid,text FROM deliveries ORDER BY rowid DESC LIMIT 1").fetchone()
+        db.execute("UPDATE deliveries SET text=? WHERE rowid=?", (damaged, row))
+
+    def resume():
+        enabled = SimpleNamespace(cvedb_active=lambda: True)
+        return service.dispatch(cfg, path, enabled, transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+
+    for attempts in (1, 0):
+        result = resume()
+        assert result["attempted"] == attempts
+        assert result["errors"] == {"discord": "event_preparation_failed"}
+        assert result["channels"]["discord"]["waiting_for_source"] == 1
+    with ledger(cfg) as db, db:
+        assert db.execute("SELECT text FROM deliveries WHERE rowid=?", (row,)).fetchone()[0] == damaged
+        db.execute("UPDATE deliveries SET text=? WHERE rowid=?", (saved, row))
+    result = resume()
+    assert result["attempted"] == 1 and not result["errors"]
+    assert resume()["attempted"] == 0
+    assert len(wire.calls) == 2
+    for index, call in enumerate(wire.calls, 1):
+        assert f"CVE-2026-120{index}" in json.loads(call[3])["content"]
+
+
+def test_held_alert_omits_labels_from_core_without_owner_verification(tmp_path, secrets, monkeypatch):
+    from cvebeacon.clients import ClientImpact, ClientImpacts
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg, clock, wire = config(tmp_path, ("discord",)), Clock(), Wire()
+    path = tmp_path / "core.db"
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.NEEDS_REVIEW, "high", CVEDB_ONLY_REASON)
+    StateStore(path).record_scan([QueryResult(asset, (finding,), ())])
+    assert dispatch(cfg, path, wire, clock)["channels"]["discord"]["waiting_for_source"] == 1
+
+    def legacy(reader, identifiers, *, include_cvedb_only, filter_status):
+        assert include_cvedb_only
+        filter_status["report_warning"] = ""
+        return {identifiers[0]: ClientImpacts((ClientImpact("South", 1, "needs_review"),))}, {}
+
+    monkeypatch.setattr(service, "affected_clients_and_unassigned", legacy)
+    enabled = SimpleNamespace(cvedb_active=lambda: True)
+    sent = service.dispatch(cfg, path, enabled, transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+    assert sent["attempted"] == 1
+    text = json.loads(wire.calls[0][3])["content"]
+    assert "South" not in text and "Client impact could not be verified" in text
+
+
+@pytest.mark.parametrize("change", ["same", "moved", "legacy"])
+def test_waiting_alert_refreshes_owners_before_first_attempt(tmp_path, secrets, change):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg, clock, wire = config(tmp_path, ("discord",)), Clock(), Wire()
+    path = tmp_path / "core.db"
+    store = StateStore(path)
+
+    def save(owner):
+        asset = Asset("a", "Acme", "Mail", "1", client=owner)
+        finding = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.NEEDS_REVIEW, "high", CVEDB_ONLY_REASON)
+        store.record_scan([QueryResult(asset, (finding,), ())])
+
+    save("North")
+    assert dispatch(cfg, path, wire, clock)["channels"]["discord"]["waiting_for_source"] == 1
+    if change != "same":
+        save("South")
+    if change == "legacy":
+        with ledger(cfg) as db, db:
+            db.execute("UPDATE deliveries SET text=text || char(10) || 'Affected clients: North'")
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM events")
+    enabled = SimpleNamespace(cvedb_active=lambda: True)
+    for count in (1, 0):
+        result = service.dispatch(cfg, path, enabled, transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+        assert not result["errors"] and result["attempted"] == count
+    text = json.loads(wire.calls[0][3])["content"]
+    assert ("Affected clients: North" in text) == (change == "same")
+    assert ("Affected clients: South" in text) == (change != "same")
+
+
+@pytest.mark.parametrize("max_parts", [1, 4])
+def test_long_client_list_keeps_warning_and_whole_names_in_first_message(tmp_path, secrets, max_parts):
+    cfg = replace(config(tmp_path), notifications=(channel("discord", batch_size=1, max_parts=max_parts),))
+    path = tmp_path / "core.db"
+    store = StateStore(path)
+    results = []
+    for i in range(10):
+        asset = Asset(f"a{i}", "Acme", "Mail", "1", client=f"North{i}" + "🌏" * 90)
+        finding = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "Match")
+        results.append(QueryResult(asset, (finding,), ()))
+    store.record_scan(results)
+    store.record_scan([], inventory_incomplete=True)
+    clock, wire = Clock(), Wire()
+    for _ in range(2):
+        result = dispatch(cfg, path, wire, clock)
+        assert not result["errors"] and result["attempted"] == 1
+        text = json.loads(wire.calls[-1][3])["content"]
+        assert text.index("Verify current owners") < text.index("Affected clients: North0")
+        assert "🌏" * 90 in text and "more" in text and "[1/" not in text
+    assert "Asset: a0" in json.loads(wire.calls[0][3])["content"]
+    assert "Asset: a1" in json.loads(wire.calls[1][3])["content"]
+
+
+def test_warning_cannot_block_a_previously_fitting_alert_or_its_successor(tmp_path, secrets):
+    cfg = replace(config(tmp_path), notifications=(channel("discord", max_parts=1),))
+    path = tmp_path / "core.db"
+    store = StateStore(path)
+    asset = Asset("a", "Acme", "Mail", "1")
+    findings = tuple(Finding(asset, Vulnerability(cve), Applicability.AFFECTED, "high", "Match")
+                     for cve in ("CVE-2026-1234", "CVE-2026-1235"))
+    store.record_scan([QueryResult(asset, findings, ())])
+    store.record_scan([], inventory_incomplete=True)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE events SET asset_id=?,payload_json=json_set(payload_json,'$.asset.product',?,"
+                   "'$.asset.version',?) WHERE event_id=1", ("🌏" * 160, "🌏" * 160, "1" * 70))
+    with core_reader(path) as db:
+        _, body = render_event(event_batch(db)[0])
+    assert 830 < len(body.encode("utf-16-le")) // 2 <= 900
+    wire = Wire()
+    result = dispatch(cfg, path, wire, Clock())
+    assert result["attempted"] == 2 and not result["errors"]
+    assert "Verify" in json.loads(wire.calls[0][3])["content"]
+    assert "Verify current owners" in json.loads(wire.calls[1][3])["content"]
+
+
+def test_client_lookup_batches_distinct_alerts_and_scopes_ownership_warnings(tmp_path, secrets, monkeypatch):
+    cfg = replace(config(tmp_path), notifications=tuple(channel(p, batch_size=256) for p in ("slack", "discord")))
+    path = tmp_path / "core.db"
+    asset = Asset("a", "Acme", "Mail", "1", client="North")
+    names = [f"CVE-2026-{i}" for i in range(1000, 1256)]
+    findings = tuple(Finding(asset, Vulnerability(name), Applicability.AFFECTED, "high", "exact") for name in names)
+    StateStore(path).record_scan([QueryResult(asset, findings, ())])
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE scan_finding_details SET advisory_id=lower(advisory_id)")
+        db.execute("UPDATE scan_finding_details SET payload_json=json_set(payload_json,'$.asset.client','Other') "
+                   "WHERE advisory_id='cve-2026-1111'")
+    calls = []
+    original = service.affected_clients_and_unassigned
+
+    def counted(reader, identifiers, **kwargs):
+        calls.append(identifiers)
+        return original(reader, identifiers, **kwargs)
+
+    monkeypatch.setattr(service, "affected_clients_and_unassigned", counted)
+    result = dispatch(cfg, path, Wire(), Clock())
+    assert result["attempted"] == service.MAX_ATTEMPTS_PER_RUN and not result["errors"]
+    assert len(calls) == 1 and sorted(calls[0]) == names
+    with ledger(cfg, readonly=True) as db:
+        messages = [row[0] for row in db.execute("SELECT text FROM deliveries")]
+    assert len(messages) == 512
+    assert sum("could not be verified" in text for text in messages) == 2
+    for text in messages:
+        assert ("Affected clients: North" in text) == ("CVE-2026-1111" not in text)
+        assert "Other" not in text
+
+
+def test_repeated_events_share_one_client_lookup_per_read_snapshot(tmp_path, secrets, monkeypatch):
+    cfg, clock, wire = config(tmp_path, ("discord", "slack")), Clock(), Wire()
+    path = core(tmp_path, count=3)
+    calls = []
+    original = service.affected_clients_and_unassigned
+
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "affected_clients_and_unassigned", counted)
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 6
+    assert calls == [("CVE-2026-1234",)]
+
+
+def test_automation_marks_historical_client_names_after_incomplete_scan(tmp_path, secrets):
+    cfg = config(tmp_path, ("discord",))
+    path = tmp_path / "core.db"
+    asset = Asset("a1", "Acme", "Mail", "1", client="North")
+    finding = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "Saved")
+    store = StateStore(path)
+    store.record_scan([QueryResult(asset, (finding,), ())])
+    store.record_scan([], inventory_incomplete=True)
+    wire = Wire()
+    assert dispatch(cfg, path, wire, Clock())["attempted"] == 1
+    text = wire.calls[-1][3].decode()
+    assert "Affected clients: North" in text and "A newer scan is incomplete" in text
+    assert "Verify current owners" in text
+
+
 def test_render_event_includes_affected_clients(tmp_path):
     path = tmp_path / "core.db"
     store = StateStore(path)
@@ -954,7 +1204,8 @@ def test_invalid_event_text_preserves_retry_and_valid_prefix(tmp_path, secrets, 
     assert result["channels"]["matrix"]["states"]["accepted"] == 4
 
 
-def test_part_limit_preserves_earlier_summary_and_confirmation(tmp_path, secrets):
+@pytest.mark.parametrize("oversized,confirmed", [(3, (2,)), (3, (2, 3)), (2, (3,))])
+def test_part_limit_preserves_earlier_summary_and_confirmation(tmp_path, secrets, oversized, confirmed):
     from cvebeacon.applicability import VERSION_UNKNOWN_REASON
 
     cfg = replace(config(tmp_path), notifications=(channel("discord", max_parts=1),))
@@ -965,17 +1216,21 @@ def test_part_limit_preserves_earlier_summary_and_confirmation(tmp_path, secrets
             "asset": {"product": "Widget"}, "vulnerability": {"cisa_kev": True},
             "applicability": "needs_review", "reason": VERSION_UNKNOWN_REASON,
         }),))
-        db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.applicability','affected') WHERE event_id=2")
+        db.executemany("UPDATE events SET payload_json=json_set(payload_json,'$.applicability','affected') "
+                       "WHERE event_id=?", [(i,) for i in confirmed])
         db.execute("UPDATE events SET asset_id=?,cve_id=?,payload_json=json_set(payload_json,'$.asset.product',?) "
-                   "WHERE event_id=3", ("🌏" * 160,) * 3)
+                   "WHERE event_id=?", ("🌏" * 160,) * 3 + (oversized,))
     result = dispatch(cfg, path, wire, clock)
-    assert result["errors"] == {"discord": "event_preparation_failed"} and result["attempted"] == 2
-    assert b"Applicability: affected" in wire.calls[0][3] and b"1 known exploited" in wire.calls[1][3]
+    assert result["errors"] == {"discord": "event_preparation_failed"}
+    assert result["attempted"] == oversized - 1
+    assert b"1 known exploited" in wire.calls[-1][3]
+    if oversized == 3:
+        assert b"Applicability: affected" in wire.calls[0][3]
     with ledger(cfg, readonly=True) as db:
-        assert db.execute("SELECT cursor_id FROM destinations").fetchone()[0] < 3
+        assert db.execute("SELECT cursor_id FROM destinations").fetchone()[0] < oversized
     assert dispatch(cfg, path, wire, clock)["attempted"] == 0
     result = dispatch(config(tmp_path, ("discord",)), path, wire, clock)
-    assert not result["errors"] and result["attempted"] == 2
+    assert not result["errors"] and result["attempted"] == 5 - oversized
     assert result["channels"]["discord"]["states"]["accepted"] == 4
 
 

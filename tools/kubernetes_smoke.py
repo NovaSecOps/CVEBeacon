@@ -114,13 +114,17 @@ import fcntl,json,pathlib,sqlite3,subprocess,sys
 expected=int(sys.argv[1])
 with sqlite3.connect('/persistent/state.db') as db:
     assert db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
-    assert db.execute('SELECT count(*) FROM runs').fetchone()[0]==expected
+    rows=db.execute("""
+        SELECT r.status,r.asset_count,count(a.asset_id),
+               sum(json_extract(a.payload_json,'$.coverage') IS 'coverage_unknown')
+        FROM runs r LEFT JOIN scan_assets a USING(run_id) GROUP BY r.run_id
+    """).fetchall()
+    assert len(rows)==expected,rows
+    assert all(status=='failed' and total==saved==unknown and saved>0
+               for status,total,saved,unknown in rows),rows
     assert db.execute('SELECT count(*) FROM deliveries').fetchone()[0]==0
-reports=list(pathlib.Path('/persistent/reports').glob('*.json'))
-assert reports
-for report in reports:
-    rows=json.loads(report.read_text())
-    assert rows and all(row['coverage']=='coverage_unknown' for row in rows)
+# This partial inventory must never publish a complete-looking report.
+assert not list(pathlib.Path('/persistent/reports').glob('*.json'))
 assert json.loads(pathlib.Path('/persistent/last-execution.json').read_text())['core_exit_code']==4
 with open('/persistent/.cvebeacon.lock','a') as lock:
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)

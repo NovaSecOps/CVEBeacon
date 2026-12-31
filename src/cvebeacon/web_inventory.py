@@ -539,13 +539,10 @@ def _timestamp(value):
     return stamp
 
 
-def read_web_snapshot(path: Path, *, preserve_client=False):
-    data = read_bytes(path)
-    manifest = decode_json(read_bytes(Path(str(path) + ".manifest.json"), 65536))
+def _check_manifest(data, manifest):
     if (not isinstance(manifest, dict) or set(manifest) != MANIFEST_KEYS
-            or manifest["contract"] != "cvebeacon.inventory.v1"
-            or manifest["collector"] != "web-detect"):
-        raise ValueError("invalid web snapshot manifest")
+            or manifest["contract"] != "cvebeacon.inventory.v1"):
+        raise ValueError("invalid snapshot manifest")
     for field in ("collector", "collector_version", "source_id"):
         _label(manifest[field])
     if manifest["sha256"] != hashlib.sha256(data).hexdigest():
@@ -562,8 +559,44 @@ def read_web_snapshot(path: Path, *, preserve_client=False):
     generated, observed = (_timestamp(manifest[key]) for key in ("generated_at", "observed_at"))
     if observed > generated or generated > datetime.now(timezone.utc):
         raise ValueError("invalid future timestamp")
+    if type(manifest["record_count"]) is not int:
+        raise ValueError("invalid snapshot record count")
+
+
+def configured_snapshot_partial(path: Path, data: bytes, count: int) -> bool:
+    """Check a structured inventory against its optional exchange manifest."""
+    sidecar = path.with_name(path.name + ".manifest.json")
+    try:
+        try:
+            descriptor = private_file(sidecar, readonly=True, owner_only=False)
+        except FileNotFoundError:
+            return False
+        with os.fdopen(descriptor, "rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("manifest exceeds size limit")
+        manifest = decode_json(raw)
+        if (isinstance(manifest, dict) and "omissions" not in manifest and manifest.get("status") != "partial"
+                and not str(manifest.get("contract", "")).startswith("cvebeacon.inventory.")):
+            return False  # A different tool can use the same sidecar name.
+        _check_manifest(data, manifest)
+        if manifest["record_count"] != count:
+            raise ValueError("snapshot record count mismatch")
+        return manifest["status"] == "partial"
+    except (OSError, ValueError, CVEBeaconError) as exc:
+        raise InventoryValidationError([ValidationIssue(
+            "Cannot verify the inventory manifest. Publish the snapshot and its manifest together."
+        )]) from exc
+
+
+def read_web_snapshot(path: Path, *, preserve_client=False):
+    data = read_bytes(path)
+    manifest = decode_json(read_bytes(Path(str(path) + ".manifest.json"), 65536))
+    _check_manifest(data, manifest)
+    if manifest["collector"] != "web-detect":
+        raise ValueError("invalid web snapshot manifest")
     assets = read_contract(data, preserve_client=preserve_client)
-    if type(manifest["record_count"]) is not int or manifest["record_count"] != len(assets):
+    if manifest["record_count"] != len(assets):
         raise ValueError("snapshot record count mismatch")
     return assets, manifest
 
