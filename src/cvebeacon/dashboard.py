@@ -352,7 +352,9 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
     clients: dict[str | None, dict] = {}
     for row in rows:
         asset = row["finding"]["asset"]
-        client_group = clients.setdefault(row["display_client"] or None, {"assets": {}})
+        # Keep a disputed owner separate from an explicitly unassigned asset.
+        name = "" if row.get("owner_conflict") else row["display_client"] or None
+        client_group = clients.setdefault(name, {"assets": {}})
         asset_id = str(asset.get("asset_id") or "")
         asset_group = client_group["assets"].setdefault(
             asset_id, {"rows": []})
@@ -395,6 +397,7 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
             assets.append(asset_group)
         groups.append({
             "name": name,
+            "owner_conflict": name == "",
             "assets": assets,
             "asset_count": len(assets),
             "finding_count": sum(asset["count"] for asset in assets),
@@ -1258,6 +1261,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         def matches(row):
             finding = row["finding"]
             vuln = finding["vulnerability"]
+            if row.get("owner_conflict") and (client or filters["successful"] == "unassigned"):
+                return False
             if filters["successful"] == "unassigned" and row["display_client"].strip():
                 return False
             if filters["current"] and not row["current_inventory"]:

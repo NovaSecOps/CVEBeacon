@@ -179,7 +179,7 @@ path = "inventory.csv"</pre>
 {% for client in groups %}{% set client_index = loop.index %}
 <details class="product-group finding-group" open>
 <summary>
-{% if client.profile %}<a class="client-profile" href="{{ client.profile }}" aria-label="Client profile for {{ client.name }}">{% endif %}<span class="group-title">{{ client.name or 'No client' }}</span>{% if client.profile %}</a>{% endif %}
+{% if client.profile %}<a class="client-profile" href="{{ client.profile }}" aria-label="Client profile for {{ client.name }}">{% endif %}<span class="group-title">{{ 'Ownership unknown' if client.owner_conflict else client.name or 'No client' }}</span>{% if client.profile %}</a>{% endif %}
 <span class="group-meta">{{ client['asset_count'] }} asset{{ '' if client['asset_count'] == 1 else 's' }} · {{ client['finding_count'] }} finding{{ '' if client['finding_count'] == 1 else 's' }}</span>{% if not focused %}{% for item in client['badges'] %}<span class="badge badge-{{ item['tone'] }}">{{ item['label'] }}</span>{% endfor %}{% endif %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <div class="group-body">
 {% for asset in client['assets'] %}{% set table_id = 'findings-' ~ client_index ~ '-' ~ loop.index %}

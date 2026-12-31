@@ -1184,6 +1184,37 @@ def test_export_rejects_retained_evidence_after_client_removed(tmp_path, monkeyp
     assert output.read_bytes() == b"previous"
 
 
+@pytest.mark.parametrize("damage", ["key", "label", "missing", "asset", "detail", "index_table", "asset_table"])
+def test_conflicting_clients_warn_and_stay_out_of_named_exports(tmp_path, damage):
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Example", "PrivateWidget", "1", client="North")
+    item = _finding(asset, cve_id="CVE-2026-1200", state=Applicability.AFFECTED)
+    store.record_scan([QueryResult(asset, (item,), ())])
+    with store.transaction() as db:
+        if damage == "index_table":
+            db.execute("ALTER TABLE scan_asset_clients RENAME TO unavailable_index")
+        elif damage == "asset_table":
+            db.execute("ALTER TABLE scan_assets RENAME TO unavailable_assets")
+        elif damage == "missing":
+            db.execute("DELETE FROM scan_asset_clients")
+        elif damage == "key":
+            db.execute("UPDATE scan_asset_clients SET client_key='south'")
+        elif damage == "label":
+            db.execute("UPDATE scan_asset_clients SET client='South',client_key='south'")
+        else:
+            table = "scan_assets" if damage == "asset" else "scan_finding_details"
+            db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.client','South')")
+    snapshot = read_latest_successful_scan(store.path)
+    assert len(snapshot.findings) == 1 and not snapshot.findings[0].client
+    for name in ("North", "South"):
+        warnings = []
+        output = export_stix(store.path, tmp_path / "bundle.json", client=name, include_clients=True,
+                             warning=warnings.append)
+        assert any("client ownership" in message for message in warnings)
+        body = output.read_text(encoding="utf-8")
+        assert "PrivateWidget" not in body and "North" not in body and "South" not in body
+
+
 def test_explicit_blank_scan_client_takes_priority_over_payload(tmp_path):
     store = StateStore(tmp_path / "state.db")
     asset = Asset("a", "Example", "Widget", "1", client="North")

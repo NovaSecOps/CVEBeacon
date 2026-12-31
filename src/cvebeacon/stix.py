@@ -23,6 +23,7 @@ from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any
 
+from .clients import owner_agrees
 from .errors import CVEBeaconError, ReportingError, StateError
 from .identity import (
     PURL_ECOSYSTEMS,
@@ -62,6 +63,7 @@ class ExportFinding:
     first_seen: str
     last_seen: str
     client: str = ""
+    owner_unverified: bool = False
 
     @property
     def applicability(self) -> str:
@@ -212,9 +214,9 @@ def _run_history(
             "FROM scan_findings"
         ).fetchall()
         clients = {
-            (str(row["run_id"]), str(row["asset_id"])): str(row["client"])
+            (str(row["run_id"]), str(row["asset_id"])): (row["client_key"], row["client"])
             for row in db.execute(
-                "SELECT run_id,asset_id,client FROM scan_asset_clients"
+                "SELECT run_id,asset_id,client_key,client FROM scan_asset_clients"
             )
         }
     except sqlite3.OperationalError as exc:
@@ -244,7 +246,8 @@ def _run_history(
         clean_asset = {
             key: value for key, value in asset.items() if key != "client"
         }
-        client = clients.get((run_id, asset_id), str(asset.get("client") or ""))
+        key, label = clients.get((run_id, asset_id), (None, None))
+        client = label if asset.get("asset_id") == asset_id and owner_agrees(key, label, asset.get("client")) else ""
         by_advisory: dict[str, dict[str, object]] = {}
         for item in grouped.get((run_id, asset_id), ()):
             identifier = str(item["identifier"]).strip().upper()
@@ -287,24 +290,28 @@ def _run_history(
     return tuple(output)
 
 
-def _run_clients(db: sqlite3.Connection, run_id: str) -> dict[str, str]:
+def _run_clients(db: sqlite3.Connection, run_id: str) -> dict[str, str] | None:
     try:
         rows = db.execute(
-            "SELECT asset_id,client FROM scan_asset_clients WHERE run_id=?",
+            "SELECT a.asset_id,c.client,c.client_key,"
+            "CASE WHEN json_valid(a.payload_json) THEN CASE WHEN json_extract(a.payload_json,'$.asset.asset_id') "
+            "=a.asset_id THEN json_extract(a.payload_json,'$.asset.client') END END AS owner "
+            "FROM scan_assets a JOIN scan_asset_clients c USING (run_id,asset_id) WHERE a.run_id=?",
             (run_id,),
         )
     except sqlite3.OperationalError as exc:
-        if "no such table" in str(exc):
-            return {}
-        raise
-    return {
-        str(row["asset_id"]): str(row["client"])
-        for row in rows
-    }
+        if "no such table" not in str(exc):
+            raise
+        # A missing table in a run-scoped database is not a legacy snapshot.
+        scoped = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND "
+                            "name IN ('scan_findings','scan_finding_details','scan_asset_clients') LIMIT 1").fetchone()
+        return {} if scoped else None
+    return {str(row["asset_id"]): row["client"] for row in rows
+            if owner_agrees(row["client_key"], row["client"], row["owner"])}
 
 
 def _export_finding(
-    row: sqlite3.Row, clients: Mapping[str, str], *, legacy: bool = False
+    row: sqlite3.Row, clients: Mapping[str, str] | None, *, legacy: bool = False
 ) -> ExportFinding:
     try:
         payload = json.loads(row["payload_json"])
@@ -345,19 +352,24 @@ def _export_finding(
             if isinstance(item, dict)
         ]
     asset_id = str(row["asset_id"])
-    # An explicitly unassigned asset must never inherit an earlier client.
-    client = clients.get(asset_id, str(asset.get("client") or ""))
+    # Only databases predating saved membership may use a payload alone.
+    observed = str(asset.get("client") or "")
+    client = observed if clients is None else clients.get(asset_id, "")
+    unverified = (clients is not None and asset_id not in clients
+                  or asset.get("asset_id") != asset_id
+                  or client.strip().casefold() != observed.strip().casefold())
     return ExportFinding(
         asset=clean_asset,
         finding=finding,
         first_seen=str(row["first_seen"]),
         last_seen=str(row["last_seen"]),
-        client=client,
+        client="" if unverified else client,
+        owner_unverified=unverified,
     )
 
 
 def _export_findings(
-    db: sqlite3.Connection, run_id: str, completed_at: str, clients: Mapping[str, str]
+    db: sqlite3.Connection, run_id: str, completed_at: str, clients: Mapping[str, str] | None
 ) -> tuple[ExportFinding, ...]:
     """Require evidence for each exportable asset and advisory before applying filters."""
     try:
@@ -402,7 +414,7 @@ def _export_findings(
 
 
 def _history_findings(
-    rows: Iterable[sqlite3.Row], clients: Mapping[str, str]
+    rows: Iterable[sqlite3.Row], clients: Mapping[str, str] | None
 ) -> tuple[tuple[ExportFinding, ...], int]:
     """Read advisory history, skipping and counting unrelated malformed rows."""
     output: list[ExportFinding] = []
@@ -1238,6 +1250,10 @@ def export_stix(
 ) -> Path:
     """Export the latest successful inventory run as one STIX 2.1 bundle."""
     snapshot = read_latest_successful_scan(database)
+    if (client is not None or include_clients) and any(item.owner_unverified for item in snapshot.findings):
+        _warn(warning, "Some client ownership records could not be verified. "
+              "Those findings have no client label and are excluded from named client exports. "
+              "Check the inventory and run a complete scan.")
     if snapshot.history_skipped:
         _warn(
             warning,

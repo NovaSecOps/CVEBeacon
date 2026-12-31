@@ -1120,7 +1120,9 @@ before decoding and flag truncation. Full records remain. Later absent checks ap
 retained evidence. Older absent checks cannot displace newer observations.
 An older check of one CVE cannot hide a later failed sync. Check **Evidence**
 for source dates and links. Review any client names and asset IDs before
-sharing **Plain text for a ticket**.
+sharing **Plain text for a ticket**. Both the dashboard and the command line
+stop statement generation when saved client assignments cannot be verified,
+even if the template omits the client fields.
 
 ### Refresh one CVE
 

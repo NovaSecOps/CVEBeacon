@@ -16,6 +16,7 @@ from typing import Collection, Iterator, Sequence
 
 from . import restore_marker
 from .alert_groups import VersionSummary, risk, version_group
+from .clients import filter_ownership
 from .errors import StateError
 from .finding_decisions import KEV, binding, decision_identity, review_observation
 from .identity import validate_client_name
@@ -1335,6 +1336,10 @@ class StateStore:
         scan = data["successful"]
         if not scan:
             return []
+        conflicts = filter_ownership(db, scan["run_id"], (client.casefold(),) if client else (),
+                                     data["cvedb_on"], cve_id=identifier, by_asset=True)
+        if conflicts:
+            data["findings_incomplete"] = True
         scope = " AND client_key=?" if client else ""
         args = (scan["run_id"], client.casefold()) if client else (scan["run_id"],)
         # The run records known aliases even if the latest source omits one.
@@ -1388,9 +1393,11 @@ class StateStore:
                             superseded=data["latest"]["run_id"] != scan["run_id"],
                             last_seen=stamp, finding=finding, scan_run=scan["run_id"])
                 item["display_client"] = client or owner
-                if owner.casefold() != finding["asset"].get("client", "").strip().casefold():
-                    item["owner_conflict"] = True
+                if asset in conflicts or owner.casefold() != finding["asset"].get("client", "").strip().casefold():
                     data["findings_incomplete"] = True
+                    if client:
+                        continue
+                    item.update(owner_conflict=True, display_client="")
                 results.append(item)
             if keys:
                 data["findings_incomplete"] = True

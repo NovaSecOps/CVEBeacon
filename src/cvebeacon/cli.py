@@ -24,10 +24,9 @@ from types import SimpleNamespace
 from . import __version__, scheduling
 from .config import AppConfig, ConfigurationError, InventoryConfig, load_config
 from .clients import (
-    OWNER_CHECK,
-    inventory_note,
     affected_clients_and_unassigned,
     format_affected_clients,
+    inventory_note,
     unassigned_impacts_for,
 )
 from .engine import QueryEngine
@@ -786,9 +785,9 @@ def _run_watch(args, config: AppConfig) -> int:
         client_impacts, unassigned = affected_clients_and_unassigned(
             config.database_path, (args.cve_id,), include_cvedb_only=config.cvedb_active(), filter_status=status
         )
-        warning = status.get("report_warning", "")
         if status.get("incomplete") or status.get("unreadable"):
-            warning = "The inventory scan could not be verified. " + OWNER_CHECK
+            raise CVEBeaconError("Could not verify scan details or client ownership. Run a complete scan before reporting.")
+        warning = status.get("report_warning", "")
         print(
             write_statement(
                 store,

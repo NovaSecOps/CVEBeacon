@@ -42,7 +42,9 @@ ledger.
 
 Without `--client`, the export includes findings whether or not their assets
 have a client label. `--client` selects findings for a named client only and
-does not select assets with no client.
+does not select assets with no client. If the saved client records disagree,
+the export withholds the client label and excludes that finding from named
+client exports. A warning appears when you use either client option.
 
 The export releases scan history as it builds the bundle. Large exports still
 need enough memory for the complete bundle and space for a temporary file.
@@ -239,5 +241,5 @@ before merging them.
   cache. The export checks advisory IDs without regard to case and requires
   `last_seen` to match the successful scan. It stops if a later scan shares
   that timestamp or the cache carries evidence from an earlier scan. A
-  saved blank client always means unassigned. Run a successful scan with the
+  blank client never inherits an earlier label. Run a successful scan with the
   current version to store exact per-run details.

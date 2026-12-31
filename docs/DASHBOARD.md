@@ -2453,7 +2453,9 @@ text. An empty list cannot rule out exposure.
 Client filters limit this list. Other clients may also be affected.
 If client records are missing or disagree with the saved assets for this CVE,
 the ticket withholds inventory details and statement generation stops.
-Check the inventory and complete a new scan before sharing.
+Filtered results warn when ownership is uncertain. Open Findings for all
+clients in the last successful scan to review **Ownership unknown** separately
+from **No client**. Check the inventory and complete a new scan before sharing.
 The rest of the CVE page covers all clients.
 Verify current owners and installed versions before reporting, even if
 the scan is recent. Inventory changes since the scan can affect who needs
