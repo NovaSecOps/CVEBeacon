@@ -199,6 +199,9 @@ def _prepare_events(reader, connection, target, cursor, clock, core_config, clie
                     if not cvedb and is_cvedb_only(payload):
                         deferred.append((key, text))
                         continue
+                    # Validate in event order before prioritizing the valid prefix.
+                    # Optional client context never adds another part.
+                    split_message(text, channel)
                     queue = confirmed if payload["applicability"] == "affected" else other
                     queue.append((key, text, row["cve_id"]))
                     if len(confirmed) + len(other) == channel.batch_size:

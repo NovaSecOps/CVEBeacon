@@ -1142,7 +1142,8 @@ def test_invalid_event_text_preserves_retry_and_valid_prefix(tmp_path, secrets, 
     assert result["channels"]["matrix"]["states"]["accepted"] == 4
 
 
-def test_part_limit_preserves_earlier_summary_and_confirmation(tmp_path, secrets):
+@pytest.mark.parametrize("oversized,confirmed", [(3, (2,)), (3, (2, 3)), (2, (3,))])
+def test_part_limit_preserves_earlier_summary_and_confirmation(tmp_path, secrets, oversized, confirmed):
     from cvebeacon.applicability import VERSION_UNKNOWN_REASON
 
     cfg = replace(config(tmp_path), notifications=(channel("discord", max_parts=1),))
@@ -1153,17 +1154,21 @@ def test_part_limit_preserves_earlier_summary_and_confirmation(tmp_path, secrets
             "asset": {"product": "Widget"}, "vulnerability": {"cisa_kev": True},
             "applicability": "needs_review", "reason": VERSION_UNKNOWN_REASON,
         }),))
-        db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.applicability','affected') WHERE event_id=2")
+        db.executemany("UPDATE events SET payload_json=json_set(payload_json,'$.applicability','affected') "
+                       "WHERE event_id=?", [(i,) for i in confirmed])
         db.execute("UPDATE events SET asset_id=?,cve_id=?,payload_json=json_set(payload_json,'$.asset.product',?) "
-                   "WHERE event_id=3", ("🌏" * 160,) * 3)
+                   "WHERE event_id=?", ("🌏" * 160,) * 3 + (oversized,))
     result = dispatch(cfg, path, wire, clock)
-    assert result["errors"] == {"discord": "event_preparation_failed"} and result["attempted"] == 2
-    assert b"Applicability: affected" in wire.calls[0][3] and b"1 known exploited" in wire.calls[1][3]
+    assert result["errors"] == {"discord": "event_preparation_failed"}
+    assert result["attempted"] == oversized - 1
+    assert b"1 known exploited" in wire.calls[-1][3]
+    if oversized == 3:
+        assert b"Applicability: affected" in wire.calls[0][3]
     with ledger(cfg, readonly=True) as db:
-        assert db.execute("SELECT cursor_id FROM destinations").fetchone()[0] < 3
+        assert db.execute("SELECT cursor_id FROM destinations").fetchone()[0] < oversized
     assert dispatch(cfg, path, wire, clock)["attempted"] == 0
     result = dispatch(config(tmp_path, ("discord",)), path, wire, clock)
-    assert not result["errors"] and result["attempted"] == 2
+    assert not result["errors"] and result["attempted"] == 5 - oversized
     assert result["channels"]["discord"]["states"]["accepted"] == 4
 
 
