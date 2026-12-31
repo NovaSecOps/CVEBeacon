@@ -81,39 +81,49 @@ def _input_failure(state, source, exc):
     state["failures"].append(category + ":" + source.id)
 
 
+def _drop_unavailable(inputs, state, *, omissions=()):
+    """Apply one cutoff to every source and account for files lost during merge."""
+    cutoff = contract.utc_now()
+    failed = []
+    for path, source in inputs.items():
+        entry = state["sources"][source.id]
+        age = (cutoff - contract.timestamp(entry["observed_at"])).total_seconds()
+        if age > source.max_age_seconds or contract.timestamp(entry["generated_at"]) > cutoff:
+            _input_failure(state, source, ExtensionError(_STALE_INPUT))
+        elif "missing-input" in omissions and source.id in omissions:
+            # Partial results can declare their own omissions. A missing file
+            # also leaves the expected source ID out of the merged inventory.
+            _input_failure(state, source, FileNotFoundError())
+        else:
+            continue
+        failed.append(path)
+    if any(inputs[path].required for path in failed) or len(failed) == len(inputs):
+        raise AutomationError("required_inventory_unavailable")
+    for path in failed:
+        del inputs[path]
+    return bool(failed)
+
+
 def _publish_current(config, core, state, inputs, candidate):
-    """Check all private inputs at one cutoff, rebuilding only after dropping an optional source."""
-    while inputs:
-        pair = None
+    """Exclude expired sources before checking conflicts and again before publishing."""
+    while True:
+        _drop_unavailable(inputs, state)
         try:
-            merge_snapshots(list(inputs), candidate, source_id="automation-merged",
-                            expected_sources=[source.id for source in config.sources],
-                            max_age_seconds=max(source.max_age_seconds for source in inputs.values()),
-                            allow_partial=True)
-            load_inventory(replace(core.inventory, path=candidate, web_snapshots=False))
-            pair = read_bytes(candidate), read_bytes(manifest_path(candidate), 65536)
+            manifest = merge_snapshots(
+                list(inputs), candidate, source_id="automation-merged",
+                expected_sources=[source.id for source in config.sources],
+                max_age_seconds=max(source.max_age_seconds for source in inputs.values()),
+                allow_partial=True,
+            )
         except ExtensionError as exc:
-            # Merge can detect expiry itself. Never suppress conflicts or other validation errors.
-            if str(exc) != _STALE_INPUT:
+            if str(exc) != _STALE_INPUT or not _drop_unavailable(inputs, state):
                 raise
-        cutoff = contract.utc_now()
-        expired = []
-        for path, source in inputs.items():
-            entry = state["sources"][source.id]
-            age = (cutoff - contract.timestamp(entry["observed_at"])).total_seconds()
-            if age > source.max_age_seconds or contract.timestamp(entry["generated_at"]) > cutoff:
-                _input_failure(state, source, ExtensionError(_STALE_INPUT))
-                expired.append(path)
-        if not expired:
-            if pair is None:
-                raise AutomationError("source_stale_or_future")
+            continue
+        load_inventory(replace(core.inventory, path=candidate, web_snapshots=False))
+        pair = read_bytes(candidate), read_bytes(manifest_path(candidate), 65536)
+        if not _drop_unavailable(inputs, state, omissions=manifest["omissions"]):
             publish_pair(config.inventory_path, *pair)
             return
-        if any(inputs[path].required for path in expired):
-            break
-        for path in expired:
-            del inputs[path]
-    raise AutomationError("required_inventory_unavailable")
 
 
 def run_pipeline(config: Config, *, scanner=None) -> int:

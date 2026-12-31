@@ -222,6 +222,59 @@ def test_invalid_inventory_is_classified_per_source(tmp_path, required):
         assert read_snapshot(config.inventory_path, allow_partial=True).manifest["omissions"] == ["host-a"]
 
 
+@pytest.mark.parametrize("required", [False, True])
+def test_missing_private_copy_respects_source_policy(tmp_path, monkeypatch, required):
+    from cvebeacon_extensions import merge
+
+    config, _ = setup(tmp_path)
+    config.inventory_path.write_bytes(b"last good inventory")
+    other = tmp_path / "other.json"
+    write_snapshot(other, [dict(asset_id="b", purl="pkg:pypi/other@1")], source_id="other", collector="synthetic")
+    config = replace(config, sources=(replace(config.sources[0], required=required), Source("other", snapshot=other)))
+
+    def missing(filename, **options):
+        if filename.name == "source-0.json":
+            raise FileNotFoundError()
+        return read_snapshot(filename, **options)
+
+    monkeypatch.setattr(merge, "read_snapshot", missing)
+    assert run_pipeline(config, scanner=lambda _: 0) == (2 if required else 5)
+    saved = status(config.state_dir)
+    assert saved["sources"]["host-a"]["failure_category"] == "source_missing"
+    if required:
+        assert saved["core_exit"] is None and config.inventory_path.read_bytes() == b"last good inventory"
+    else:
+        assert saved["core_exit"] == 0
+        assert read_snapshot(config.inventory_path, allow_partial=True).manifest["omissions"] == ["host-a"]
+
+
+def test_expired_optional_source_cannot_conflict_with_fresh_inventory(tmp_path, monkeypatch):
+    from cvebeacon_automation import pipeline
+    from cvebeacon_extensions import contract
+
+    start = datetime.now(timezone.utc)
+    clock = [start]
+    monkeypatch.setattr(contract, "utc_now", lambda: clock[0])
+    config, _ = setup(tmp_path)
+    other = tmp_path / "other.json"
+    write_snapshot(other, [dict(asset_id="a", purl="pkg:pypi/other@1")], source_id="other", collector="synthetic")
+    config = replace(config, sources=(replace(config.sources[0], required=False, max_age_seconds=1),
+                                      Source("other", snapshot=other)))
+
+    def advance(path, **options):
+        result = read_snapshot(path, **options)
+        if path.name == "source-1.json":
+            clock[0] += timedelta(seconds=2)
+        return result
+
+    monkeypatch.setattr(pipeline, "read_snapshot", advance)
+    assert run_pipeline(config, scanner=lambda _: 0) == 5
+    assert status(config.state_dir)["sources"]["host-a"]["failure_category"] == "source_stale_or_future"
+    merged = read_snapshot(config.inventory_path, allow_partial=True)
+    assert merged.manifest["omissions"] == ["host-a"]
+    assert [row["product"] for row in merged.records] == ["other"]
+
+
 def test_merge_expiry_leaves_no_publishable_sources(tmp_path, monkeypatch):
     from cvebeacon_automation import health, pipeline
     from cvebeacon_extensions import contract
