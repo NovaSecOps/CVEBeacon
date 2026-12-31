@@ -37,9 +37,12 @@ def collect(config, source):
         return collect_source(config, source)
 
 
-def core_scan(config: Config) -> int:
-    code, _ = run([sys.executable, "-I", "-m", "cvebeacon", "--config", str(config.core_config), "scan"],
-                  timeout=config.core_timeout, limit=1024 * 1024, extra_env=config.core_env, cwd=config.state_dir)
+def core_scan(config: Config, *, partial_inventory=False) -> int:
+    command = [sys.executable, "-I", "-m", "cvebeacon", "--config", str(config.core_config), "scan"]
+    if partial_inventory:
+        command.append("--partial-inventory")
+    code, _ = run(command, timeout=config.core_timeout, limit=1024 * 1024,
+                  extra_env=config.core_env, cwd=config.state_dir)
     return code
 
 
@@ -107,25 +110,34 @@ def _drop_unavailable(inputs, state, *, missing=()):
 def _legacy_missing(inputs, candidate, manifest, max_age):
     """Extensions 0.7.0 combines missing files and upstream omissions in one list."""
     omissions = set(manifest["omissions"])
-    if "missing-input" not in omissions:
+    suspects = {path for path, source in inputs.items() if source.id in omissions}
+    if not suspects or "missing-input" not in omissions:
         return set()
-    # Check what actually made it into the merge before rejecting a permitted
-    # partial snapshot with the same omission labels as a local source.
-    merged = read_snapshot(candidate, allow_partial=True, max_age_seconds=max_age)
-    rows = {row["asset_id"]: row for row in merged.records}
-    missing = set()
+    # A missing input adds both its name and "missing-input". Accept those
+    # labels as upstream only when declared and the source demonstrably took
+    # part. Identical records from different inputs coalesce during a merge.
+    rows = {row["asset_id"]: row for row in read_snapshot(
+        candidate, allow_partial=True, max_age_seconds=max_age).records}
+    declared, owners, missing = set(), {}, set()
     for path, source in inputs.items():
-        if source.id not in omissions:
-            continue
         try:
             snapshot = read_snapshot(path, allow_partial=source.allow_partial, max_age_seconds=max_age)
         except FileNotFoundError:
             missing.add(path)
             continue
-        if (snapshot.manifest["source_id"] != source.id
-                or any(rows.get(row["asset_id"]) != row for row in snapshot.records)):
+        if snapshot.manifest["source_id"] != source.id:
             missing.add(path)
-    return missing
+            continue
+        declared.update(snapshot.manifest["omissions"])
+        for row in snapshot.records:
+            key = row["asset_id"]
+            if rows.get(key) != row:
+                missing.add(path)
+            else:
+                owners[key] = path if key not in owners else None
+    proven = set(owners.values())
+    return missing | {path for path in suspects if path not in proven
+                      or inputs[path].id not in declared or "missing-input" not in declared}
 
 
 def _publish_current(config, core, state, inputs, candidate):
@@ -144,6 +156,15 @@ def _publish_current(config, core, state, inputs, candidate):
             if not _TRACK_MISSING_INPUTS:
                 missing = _legacy_missing(inputs, candidate, manifest, max_age)
         except _INPUT_ERRORS:
+            if not _TRACK_MISSING_INPUTS:
+                # A merge with no surviving records cannot return an omissions list.
+                for path, source in inputs.items():
+                    try:
+                        read_snapshot(path, allow_partial=source.allow_partial, max_age_seconds=max_age)
+                    except FileNotFoundError:
+                        missing.add(path)
+                    except _INPUT_ERRORS:
+                        pass  # Keep the original merge error.
             # An optional source can expire while merging and cause a conflict.
             # Retry only on a strictly smaller set. All survivors must validate again.
             if not _drop_unavailable(inputs, state, missing=missing):
@@ -153,7 +174,7 @@ def _publish_current(config, core, state, inputs, candidate):
         pair = read_bytes(candidate), read_bytes(manifest_path(candidate), 65536)
         if not _drop_unavailable(inputs, state, missing=missing):
             publish_pair(config.inventory_path, *pair)
-            return
+            return bool(manifest["omissions"])
 
 
 def run_pipeline(config: Config, *, scanner=None) -> int:
@@ -230,8 +251,8 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                             raise
                         continue
                     inputs[private] = source
-                _publish_current(config, core, state, inputs, Path(scratch) / "merged.json")
-            code = (scanner or core_scan)(config)
+                partial = _publish_current(config, core, state, inputs, Path(scratch) / "merged.json")
+            code = scanner(config) if scanner else core_scan(config, partial_inventory=partial)
             state["core_exit"] = code
             if code != 0:
                 state["failures"].append("core_scan_coverage_warning" if code == 4 else "core_scan_failure")

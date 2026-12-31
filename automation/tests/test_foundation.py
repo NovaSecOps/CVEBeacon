@@ -112,6 +112,38 @@ def test_declared_nested_omissions_are_not_missing_private_inputs(tmp_path, monk
     assert read_snapshot(config.inventory_path, allow_partial=True).manifest["omissions"] == ["host-a", "missing-input"]
 
 
+@pytest.mark.parametrize("partial", ["omitted", "declared", "complete"])
+def test_only_complete_merges_advance_the_successful_core_scan(tmp_path, monkeypatch, partial):
+    from cvebeacon import cli
+    from cvebeacon.clients import latest_successful_scan
+    from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
+    from cvebeacon.state import StateStore
+    from cvebeacon_automation import pipeline
+
+    config, source = setup(tmp_path)
+    write_snapshot(source, [dict(asset_id="a", purl="pkg:pypi/example@1.0", client="Alder")],
+                   source_id="host-a", collector="synthetic", omissions=["package"] if partial == "declared" else [])
+    sources = (replace(config.sources[0], allow_partial=True),)
+    if partial == "omitted":
+        sources += (Source("other", required=False, snapshot=tmp_path / "absent.json"),)
+    config = replace(config, sources=sources)
+    path = tmp_path / "core.db"
+    previous = Asset("b", "Acme", "Mail", "1", client="Alder")
+    finding = Finding(previous, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "Saved")
+    first, _ = StateStore(path).record_scan([QueryResult(previous, (finding,), ())])
+
+    def invoke(command, **kwargs):
+        return cli.main(command[4:]), b""
+
+    monkeypatch.setattr(pipeline, "run", invoke)
+    monkeypatch.setattr(cli, "_run_query", lambda _, assets, **kwargs: [QueryResult(a, (), ()) for a in assets])
+    assert run_pipeline(config) == (0 if partial == "complete" else 4)
+    assert (latest_successful_scan(path).run_id == first) is (partial != "complete")
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT status FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()[0] == (
+            "completed" if partial == "complete" else "failed")
+
+
 def test_health_waits_for_the_final_notification(tmp_path, monkeypatch, capsys):
     from cvebeacon_automation import cli, config as configuration, pipeline
     from cvebeacon_automation.notifications import service
@@ -239,7 +271,8 @@ def test_invalid_inventory_is_classified_per_source(tmp_path, required):
 
 @pytest.mark.parametrize("required", [False, True])
 @pytest.mark.parametrize("legacy", [False, True])
-def test_missing_private_copy_respects_source_policy(tmp_path, monkeypatch, required, legacy):
+@pytest.mark.parametrize("overlap", ["distinct", "identical", "nested"])
+def test_missing_private_copy_respects_source_policy(tmp_path, monkeypatch, required, legacy, overlap):
     from cvebeacon_automation import pipeline
     from cvebeacon_extensions import merge
 
@@ -249,8 +282,12 @@ def test_missing_private_copy_respects_source_policy(tmp_path, monkeypatch, requ
     config, _ = setup(tmp_path)
     config.inventory_path.write_bytes(b"last good inventory")
     other = tmp_path / "other.json"
-    write_snapshot(other, [dict(asset_id="b", purl="pkg:pypi/other@1")], source_id="other", collector="synthetic")
-    config = replace(config, sources=(replace(config.sources[0], required=required), Source("other", snapshot=other)))
+    record = (dict(asset_id="b", purl="pkg:pypi/other@1") if overlap == "distinct"
+              else dict(asset_id="a", purl="pkg:pypi/example@1.0"))
+    omissions = ["host-a", "missing-input"] if overlap == "nested" else []
+    write_snapshot(other, [record], source_id="other", collector="synthetic", omissions=omissions)
+    config = replace(config, sources=(replace(config.sources[0], required=required),
+                                      Source("other", snapshot=other, allow_partial=bool(omissions))))
 
     def missing(filename, **options):
         if filename.name == "source-0.json":
@@ -265,7 +302,32 @@ def test_missing_private_copy_respects_source_policy(tmp_path, monkeypatch, requ
         assert saved["core_exit"] is None and config.inventory_path.read_bytes() == b"last good inventory"
     else:
         assert saved["core_exit"] == 0
-        assert read_snapshot(config.inventory_path, allow_partial=True).manifest["omissions"] == ["host-a"]
+        assert read_snapshot(config.inventory_path, allow_partial=True).manifest["omissions"] == (omissions or ["host-a"])
+
+
+@pytest.mark.parametrize("filename", ["source-0.json", "source-0.json.manifest.json"])
+def test_legacy_merge_records_a_lost_last_private_input(tmp_path, monkeypatch, filename):
+    from cvebeacon_automation import pipeline
+    from cvebeacon_extensions import contract
+
+    config, _ = setup(tmp_path)
+    monkeypatch.setattr(pipeline, "_TRACK_MISSING_INPUTS", False)
+    real_merge = pipeline.merge_snapshots
+    read = contract.read_bytes
+
+    def missing(path, *args, **kwargs):
+        if path.name == filename:
+            raise FileNotFoundError()
+        return read(path, *args, **kwargs)
+
+    def merge(*args, **kwargs):
+        monkeypatch.setattr(contract, "read_bytes", missing)
+        return real_merge(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "merge_snapshots", merge)
+    assert run_pipeline(config, scanner=lambda _: pytest.fail("unexpected scan")) == 2
+    assert status(config.state_dir)["sources"]["host-a"]["failure_category"] == "source_missing"
+    assert not config.inventory_path.exists()
 
 
 def test_last_private_copy_missing_during_merge_records_source_failure(tmp_path, monkeypatch):
@@ -564,7 +626,7 @@ def test_explicit_container_coverage_policy_preserves_health(tmp_path, monkeypat
     from cvebeacon_automation import cli, config as configuration, pipeline
     config, source = setup(tmp_path)
     monkeypatch.setattr(configuration, "load_config", lambda _: config)
-    monkeypatch.setattr(pipeline, "core_scan", lambda _: 4)
+    monkeypatch.setattr(pipeline, "core_scan", lambda _, **kwargs: 4)
     assert cli.main(["run", "--accept-coverage-warning"]) == 0
     assert status(config.state_dir)["core_exit"] == 4
     assert status(config.state_dir)["status"] == "coverage_warning"

@@ -35,6 +35,13 @@ partial inventory. With no valid inputs it stops before the scan. A prior remote
 used only while its original observations remain fresh; recollection failure
 is still reported. Snapshot dates and identity semantics come from Extensions.
 
+When the merged inventory declares omissions, Automation invokes Core with
+`scan --partial-inventory`. Core records the observations it has and returns
+a coverage warning. The previous successful scan remains the baseline for
+Watch and client reports. A missing input cannot make an affected asset
+look removed. Older Core versions that lack this option reject a partial run.
+Upgrade Core alongside Automation before using partial inventories.
+
 Exit 0 means the configured pipeline completed. Core exits 2/3/4 are preserved;
 4 means incomplete coverage. Automation failure returns 2, and a completed
 scan with degraded optional operations returns 5. Operational health does not

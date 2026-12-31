@@ -63,6 +63,8 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="scan the configured inventory and commit monitoring state")
     scan.add_argument("--report", choices=("xlsx", "json"), help="write this scan's report, including dismissed findings")
+    scan.add_argument("--partial-inventory", action="store_true",
+                      help="record available observations and keep the last successful inventory scan")
     run_all = commands.add_parser("run", help="scan configured inventory, then run Watch if enabled")
     run_all.add_argument("--yes", action="store_true", help="skip the full-history confirmation")
     run_all.add_argument("--if-due", action="store_true", help="run only when the saved schedule is due")
@@ -1416,10 +1418,10 @@ class _ScanWarning(int):
         return code
 
 
-def _run_scan(config: AppConfig, *, report: str | None = None) -> int:
+def _run_scan(config: AppConfig, *, report: str | None = None, partial_inventory: bool = False) -> int:
     store = StateStore(config.database_path)
     attempt_id = store.start_scan()
-    args = SimpleNamespace(command="scan", report=report)
+    args = SimpleNamespace(command="scan", report=report, partial_inventory=partial_inventory)
     try:
         code = _run_configured(args, config, store, attempt_id=attempt_id)
     except BaseException:
@@ -1779,7 +1781,7 @@ def run(args: argparse.Namespace) -> int:
                 and not args.path):
             _inventory_config(config)
         if args.command == "scan":
-            return _run_scan(config, report=args.report)
+            return _run_scan(config, report=args.report, partial_inventory=args.partial_inventory)
         store = StateStore(config.database_path)
         return _run_configured(args, config, store)
     except (CVEBeaconError, OSError, sqlite3.Error) as exc:
@@ -1936,7 +1938,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             )
             channels = configured_channels(config)
             observations = list(results)
-            incomplete = bool(managed_warnings or stored_warning)
+            partial_inventory = getattr(args, "partial_inventory", False)
+            incomplete = bool(managed_warnings or stored_warning or partial_inventory)
             while True:
                 try:
                     run_id, events = store.record_scan(
@@ -1960,8 +1963,12 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                         delivered = _notify_pending(config, store, http, channel)
                         LOG.info("%s channel accepted %d pending event(s)", channel, delivered)
                     except CVEBeaconError as exc: failures.append(str(exc))
+            if partial_inventory:
+                print("Partial inventory. The last successful scan remains the comparison baseline.", file=sys.stderr)
             if args.report:
-                if managed_warnings:
+                if partial_inventory:
+                    print("Report not written because the inventory is partial.", file=sys.stderr)
+                elif managed_warnings:
                     print("Report not written because an inventory is unreadable.", file=sys.stderr)
                 else:
                     path = _report_path(config, args.report)
