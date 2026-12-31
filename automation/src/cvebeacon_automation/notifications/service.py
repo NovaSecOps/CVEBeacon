@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from functools import lru_cache, partial
 import math
 import random
 import time
@@ -13,12 +14,12 @@ from ..http import HTTPS
 from cvebeacon.alert_groups import VersionSummary, version_group
 from cvebeacon.clients import affected_clients_and_unassigned
 from cvebeacon.optional_sources import cvedb_active, is_cvedb_only, vulncheck_active
-from .adapters import Outcome, bind, split_message, validate_channels
+from .adapters import Outcome, bind, message_limit, split_message, validate_channels
 from .ledger import (
     LedgerFull, available_rows, check_paths, claim, defer, destination, due, enforce_replay_scope,
     finish, ledger, next_due, prepare, recover, summary, waiting,
 )
-from .reader import core_reader, decode_event, event_batch, event_text
+from .reader import core_reader, decode_event, event_batch, event_text, waiting_event, with_clients
 
 
 MAX_ATTEMPTS_PER_RUN = 32
@@ -121,13 +122,32 @@ def _prepare_group(connection, target, summary, members, clock):
         raise LedgerFull(0)
 
 
-def _prepare_events(reader, connection, target, cursor, clock, core_config):
+def _client_context(reader, identifier, cvedb):
+    status = {}
+    clients, _ = affected_clients_and_unassigned(
+        reader, (identifier,), include_cvedb_only=cvedb, filter_status=status)
+    warnings = [status.get("report_warning") or ""]
+    if status.get("incomplete") or status.get("unreadable"):
+        warnings.append("Client impact could not be verified. Check the inventory before reporting.")
+    return clients.get(identifier), "\n".join(filter(None, warnings))
+
+
+def _prepare_events(reader, connection, target, cursor, clock, core_config, client_context):
     """Read bounded pages, charging ordinary messages separately from summaries."""
     channel = target.channel
     vulncheck, cvedb = vulncheck_active(core_config), cvedb_active(core_config)
+
+    def parts_for(text, identifier):
+        # A truncated label cannot identify an advisory reliably.
+        if len(identifier) >= 160:
+            clients, warning = None, "Verify current owners."
+        else:
+            clients, warning = client_context(identifier.strip().upper(), cvedb)
+        return split_message(with_clients(text, clients, warning, limit=message_limit(channel)), channel)
+
     if cvedb:
         for held in waiting(connection, target):
-            parts = split_message(held["text"], channel)
+            parts = parts_for(*waiting_event(held["text"]))
             prepare(connection, target, held["event_key"], parts, _timestamp(clock),
                     other=True, waiting_row=held["rowid"])
     position = (cursor["cursor_id"], cursor["cursor_run"])
@@ -162,19 +182,12 @@ def _prepare_events(reader, connection, target, cursor, clock, core_config):
                     cve = summary.add(vuln.get("advisory_id") or row["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
                     members.append((key, cve, summary.priorities[cve]))
                 else:
-                    context = {}
-                    clients, _ = affected_clients_and_unassigned(
-                        reader, (row["cve_id"],), include_cvedb_only=cvedb, filter_status=context)
-                    text = event_text(row, payload, clients.get(str(row["cve_id"]).strip().upper()))
-                    if context.get("report_warning"):
-                        text += "\n" + context["report_warning"]
-                    if context.get("incomplete") or context.get("unreadable"):
-                        text += "\nClient impact could not be verified. Check the inventory before reporting."
+                    text = event_text(row, payload, None)
                     if not cvedb and is_cvedb_only(payload):
                         deferred.append((key, text))
                         continue
                     queue = confirmed if payload["applicability"] == "affected" else other
-                    queue.append((key, split_message(text, channel)))
+                    queue.append((key, parts_for(text, row["cve_id"])))
                     if len(confirmed) + len(other) == channel.batch_size:
                         break
     except (ValueError, TypeError) as exc:
@@ -229,12 +242,14 @@ def _deliver(config, *, core_db=None, core_config=None, messages=(), selected=No
             try:
                 with ExitStack() as resources:
                     reader = resources.enter_context(core_reader(core_db)) if core_db is not None else None
+                    # A lookup is valid only inside this read-only Core snapshot.
+                    client_context = lru_cache(maxsize=128)(partial(_client_context, reader))
                     for target in targets:
                         cursor = destination(connection, target)
                         enforce_replay_scope(connection, target, _timestamp(clock))
                         try:
                             if reader is not None:
-                                _prepare_events(reader, connection, target, cursor, clock, core_config)
+                                _prepare_events(reader, connection, target, cursor, clock, core_config, client_context)
                             for event_key, text in messages:
                                 prepare(connection, target, event_key, split_message(text, target.channel), _timestamp(clock),
                                         purpose="test" if selected is not None else "operational")

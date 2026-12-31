@@ -106,17 +106,42 @@ def event_text(row, payload, client_impacts):
                 + "Advisory: " + _label(row["cve_id"]) + "\n"
                 + "Event: " + row["event_type"] + "\nApplicability: " + applicability + "\nCVSS: " + cvss
                 + "\nKEV: CISA=" + flag(vulnerability.get("cisa_kev")) + "; EU=" + flag(vulnerability.get("eu_kev")))
-        safe_clients = ClientImpacts(
-            tuple(ClientImpact(_label(item.name, MAX_CLIENT_LENGTH), item.assets, item.status)
-                  for item in (client_impacts or ())),
-            getattr(client_impacts, "omitted", 0),
-        )
-        clients = format_affected_clients(safe_clients, limit=10)
-        if clients:
-            text += "\n" + clients
-        return text
+        return with_clients(text, client_impacts) if client_impacts else text
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         raise AutomationError("invalid_core_event") from None
+
+
+def waiting_event(text):
+    """Read the fixed, single-line fields saved by this and earlier ledgers."""
+    # Labels are flattened before deferral. Discard any old client lines and
+    # warnings after KEV, even when retention has removed the original event.
+    lines = text.split("\n", 8)
+    if len(lines) < 8 or not lines[3].startswith("Advisory: ") or not lines[7].startswith("KEV: "):
+        raise AutomationError("invalid_waiting_event")
+    identifier = lines[3].removeprefix("Advisory: ")
+    return "\n".join(lines[:8]), identifier
+
+
+def with_clients(text, impacts, warning="", *, limit=None):
+    """Optional context must fit alongside the event without adding another part."""
+    def fits(value):
+        return limit is None or len(value.encode("utf-16-le")) <= 2 * limit
+
+    if warning:
+        if not fits(text + "\n" + warning):
+            return text.replace("CVEBeacon vulnerability alert", "CVEBeacon · Verify owners", 1)
+        text += "\n" + warning
+    if not impacts:
+        return text
+    safe = ClientImpacts(
+        tuple(ClientImpact(_label(item.name, MAX_CLIENT_LENGTH), item.assets, item.status) for item in impacts),
+        getattr(impacts, "omitted", 0),
+    )
+    for count in range(min(10, len(safe)), 0, -1):
+        message = text + "\n" + format_affected_clients(safe, limit=count)
+        if fits(message):
+            return message
+    return text
 
 
 def event_batch(connection, cursor_id=0, cursor_run="", limit=64):

@@ -288,11 +288,15 @@ def bind(channel: Channel) -> BoundChannel:
     return BoundChannel(channel, url, token, digest(json_bytes(identity)), replay_scope)
 
 
+def message_limit(channel: Channel) -> int:
+    # Reserve room for part labels, Discord escaping and Slack's plain_text block cap.
+    return 900 if channel.provider == "discord" else 2400 if channel.provider == "slack" else 3800
+
+
 def split_message(text: str, channel: Channel) -> tuple[str, ...]:
     if not isinstance(text, str) or len(text) > 32768 or any(0xD800 <= ord(c) <= 0xDFFF for c in text):
         raise AutomationError("notification_text_limit")
-    # Reserve room for part labels, Discord escaping and Slack's plain_text block cap.
-    limit = 900 if channel.provider == "discord" else 2400 if channel.provider == "slack" else 3800
+    limit = message_limit(channel)
     chunks, current, used = [], [], 0
     for character in text:
         weight = 2 if ord(character) > 0xFFFF else 1
