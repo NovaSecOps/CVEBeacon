@@ -128,6 +128,58 @@ def finish_script(body):
             + body + "\n})();\n")
 
 
+@pytest.mark.parametrize("storage", ["available", "blocked"])
+def test_home_shortcuts_change_only_the_links(tmp_path, setup, storage):
+    _, store, client = setup
+    store.record_scan([scan_result()])
+    harness = finish_script("""
+      var key = "cvebeacon-home-shortcuts";
+      var blocked = BLOCKED;
+      if (blocked) {
+        Object.defineProperty(window, "localStorage", {get: function () { throw Error(); }});
+      } else {
+        localStorage.setItem(key, "business");
+      }
+      document.addEventListener("DOMContentLoaded", function () {
+        var menu = document.getElementById("home-shortcuts");
+        function links(value) {
+          if (value) {
+            menu.value = value;
+            menu.dispatchEvent(new Event("change"));
+          }
+          return Array.from(document.querySelectorAll("[data-shortcuts] a"))
+            .filter(function (a) { return a.offsetWidth; }).map(function (a) { return a.textContent; });
+        }
+        var result = {visible: !!menu.offsetWidth, initial: links(), personal: links("personal"),
+                      business: links("business"), clients: links("clients")};
+        if (!blocked) result.saved = localStorage.getItem(key);
+        result.reset = links("default");
+        if (!blocked) {
+          result.cleared = localStorage.getItem(key) === null;
+          localStorage.setItem(key, "invalid");
+          window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted: true}));
+          result.invalid = links();
+        }
+        result.finding = document.querySelector(".attention-item").innerText;
+        finish(result);
+      });
+    """.replace("BLOCKED", json.dumps(storage == "blocked")))
+    url = render_page(tmp_path, client, {}, harness, path="/")
+    result = report(dump_dom(url, width=540, height=800))
+    assert result["visible"]
+    assert result["personal"] == ["My assets", "Check coverage"]
+    assert result["business"] == ["Current findings", "Reports"]
+    assert result["clients"] == ["Client progress", "Reported to clients"]
+    assert result["reset"] == ["Client progress"]
+    assert "CVE-2026-1234" in result["finding"]
+    if storage == "available":
+        assert result["initial"] == result["business"]
+        assert result["saved"] == "clients" and result["cleared"]
+        assert result["invalid"] == result["reset"]
+    else:
+        assert result["initial"] == result["reset"]
+
+
 BULK_HARNESS = finish_script("""
   function state() {
     var form = document.querySelector('form[data-bulk-form]');

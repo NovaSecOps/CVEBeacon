@@ -92,6 +92,21 @@ destination.
 
 ## Home
 
+Use **Shortcuts** beside the Home heading to choose what you do most often.
+
+- **Home / personal** links to assets and gaps in scan coverage.
+- **Small business** links to current findings and reports. Viewers without
+  report access get scan history. With accounts, the findings link opens
+  outstanding work.
+- **Multiple clients** links to client progress and previous reports to clients.
+
+Without an inventory, the first two choices link to Inventory and Alerts.
+The choice changes only these links. All warnings, totals and access rules
+stay the same. The browser remembers the choice for this site across logins.
+Select **Default** to clear it and restore the Client progress shortcut.
+With browser storage blocked the choice lasts for the page visit. Without
+JavaScript the default shortcut remains available.
+
 **Needs attention** shows up to three open findings for the current inventory.
 Affected findings come first, followed by possible matches that need review.
 Within each group, known exploitation takes priority, then higher CVSS scores.

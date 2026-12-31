@@ -69,6 +69,40 @@
             else if (submitted) focusTarget(submitted.querySelector("h1"));
         });
 
+        var shortcuts = document.getElementById("home-shortcuts");
+        if (shortcuts) {
+            var key = "cvebeacon-home-shortcuts";
+            var groups = document.querySelectorAll("[data-shortcuts]");
+            function showShortcuts(value) {
+                shortcuts.value = value;
+                if (!shortcuts.value) shortcuts.value = "default";
+                groups.forEach(function (group) {
+                    group.hidden = !group.dataset.shortcuts.split(" ").includes(shortcuts.value);
+                });
+            }
+            function restoreShortcuts() {
+                try {
+                    showShortcuts(window.localStorage.getItem(key) || "default");
+                } catch (error) {
+                    showShortcuts("default");
+                }
+            }
+            restoreShortcuts();
+            shortcuts.parentElement.hidden = false;
+            shortcuts.addEventListener("change", function () {
+                showShortcuts(shortcuts.value);
+                try {
+                    if (shortcuts.value === "default") window.localStorage.removeItem(key);
+                    else window.localStorage.setItem(key, shortcuts.value);
+                } catch (error) {
+                    // The shortcuts still work on this page.
+                }
+            });
+            window.addEventListener("pageshow", function (event) {
+                if (event.persisted) restoreShortcuts();
+            });
+        }
+
         var themeButton = document.querySelector(".theme-toggle");
         if (themeButton) {
             syncToggle(themeButton);

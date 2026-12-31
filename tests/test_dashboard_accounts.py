@@ -37,6 +37,17 @@ def accounts(tmp_path):
     return config, users, app, app.test_client()
 
 
+def test_home_shortcuts_respect_view_only_access(accounts):
+    client = accounts[3]
+    login(client)
+    header = client.get("/").text.split('class="page-actions">', 1)[1].split("</div>", 1)[0]
+    assert 'class="home-shortcut-choice" hidden' in header
+    assert 'data-shortcuts="default clients">' in header
+    assert 'data-shortcuts="business" hidden' in header
+    assert "Open findings" in header and "Scan history" in header
+    assert 'href="/reports"' not in header
+
+
 def test_accounts_replace_shared_login(accounts):
     _, users, app, client = accounts
     response = submit(client, "/login", username="reader", password=PASSWORD)
